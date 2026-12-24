@@ -1,0 +1,88 @@
+package com.shubhamy.paisalens.core
+
+enum class Category(val label: String, val emoji: String, val isSpending: Boolean = true) {
+    FOOD("Food & dining", "🍔"),
+    GROCERIES("Groceries", "🛒"),
+    SHOPPING("Shopping", "🛍️"),
+    TRAVEL("Travel & transport", "🚕"),
+    FUEL("Fuel", "⛽"),
+    BILLS("Bills & utilities", "💡"),
+    RECHARGE("Mobile & DTH", "📱"),
+    ENTERTAINMENT("Entertainment", "🎬"),
+    HEALTH("Health", "💊"),
+    EDUCATION("Education", "📚"),
+    RENT("Rent & housing", "🏠"),
+    EMI("EMI & loans", "🏦"),
+    INVESTMENT("Investments", "📈"),
+    PEOPLE("Sent to people", "👥"),
+    CASH("Cash withdrawal", "💵"),
+    OTHER("Other", "🧾"),
+    // Not spending:
+    INCOME("Income", "💰", isSpending = false),
+    REFUND("Refunds & cashback", "↩️", isSpending = false),
+    CARD_BILL("Credit card bill", "💳", isSpending = false),
+    WALLET("Wallet top-up", "👛", isSpending = false),
+    TRANSFER("Own-account transfer", "🔁", isSpending = false),
+}
+
+/**
+ * Rule-based, fully offline categorisation. User overrides (merchant key -> category)
+ * are applied first and always win.
+ */
+object Categorizer {
+
+    private val RULES: List<Pair<Category, Regex>> = listOf(
+        Category.FOOD to "swiggy|zomato|eatsure|domino|pizza|mcdonald|kfc|burger|starbucks|cafe|restaurant|dhaba|chai|biryani|haldiram|subway|baskin|box8|faasos|bakery|sweets",
+        Category.GROCERIES to "blinkit|grofers|zepto|bigbasket|instamart|dmart|jiomart|reliance fresh|more retail|spencer|nature.?s basket|kirana|grocery|milkbasket|country delight",
+        Category.SHOPPING to "amazon|flipkart|myntra|ajio|meesho|nykaa|tata ?cliq|snapdeal|decathlon|ikea|croma|reliance digital|lenskart|firstcry|shoppers stop|lifestyle|westside|max fashion|zara|h&m|uniqlo",
+        Category.TRAVEL to "uber|\\bola\\b|rapido|irctc|redbus|makemytrip|goibibo|cleartrip|ixigo|indigo|air ?india|vistara|akasa|spicejet|metro|fastag|namma yatri|blusmart|yulu|parking|toll",
+        Category.FUEL to "petrol|fuel|hpcl|bpcl|indian ?oil|iocl|\\bshell\\b|nayara|hp pay",
+        Category.BILLS to "electricity|bescom|msedcl|tata power|adani|torrent power|bses|water|\\bgas\\b|indane|bharat gas|broadband|act fibernet|hathway|excitel|bill ?desk|billdesk|insurance|\\blic\\b|policy|municipal|property tax",
+        Category.RECHARGE to "recharge|jio|airtel|vodafone|\\bvi\\b|bsnl|tata ?play|dish ?tv|sun direct|d2h",
+        Category.ENTERTAINMENT to "netflix|hotstar|prime video|spotify|youtube|bookmyshow|pvr|inox|sony ?liv|zee5|jiocinema|gaana|wynk|steam|playstation|xbox|apple\\.com|google ?play|audible",
+        Category.HEALTH to "pharm|apollo|medplus|netmeds|1mg|tata 1mg|pharmeasy|hospital|clinic|diagnostic|\\blab\\b|practo|cult\\.?fit|cultfit|gym|dental",
+        Category.EDUCATION to "school|college|university|byju|unacademy|udemy|coursera|vedantu|tuition|fees|academy|books",
+        Category.RENT to "\\brent\\b|nobroker|nestaway|housing|society|maintenance|landlord|pg ",
+        Category.EMI to "\\bemi\\b|loan|bajaj ?fin|home ?credit|lazypay|\\bsimpl\\b|slice|kreditbee|moneyview|navi|zestmoney|hdfc ?ltd",
+        Category.INVESTMENT to "zerodha|groww|upstox|kuvera|paytm money|\\bcoin\\b|mutual fund|\\bsip\\b|nps|ppf|indmoney|smallcase|angel ?one|5paisa|etmoney|\\bgold\\b",
+    ).map { (c, p) -> c to Regex(p, RegexOption.IGNORE_CASE) }
+
+    /** "9876543210@ybl", "rahul.k@okaxis", "Rahul Kumar" -> a person, not a merchant. */
+    private val PERSONAL_VPA = Regex("""^(?:\d{10}|[a-z]+(?:[._][a-z]+)*\d{0,4})@(?:ybl|ibl|axl|okaxis|okhdfcbank|okicici|oksbi|paytm|apl|upi|yapl|ptyes|ptsbi|ptaxis|pthdfc)$""", RegexOption.IGNORE_CASE)
+    private val PERSON_NAME = Regex("""^[A-Z][a-z]+(?: [A-Z][a-z]*\.?){1,3}$""")
+
+    fun categorize(
+        counterparty: String?,
+        direction: Direction,
+        kind: Kind,
+        isTransfer: Boolean = false,
+        overrides: Map<String, Category> = emptyMap(),
+    ): Category {
+        if (isTransfer) return Category.TRANSFER
+        when (kind) {
+            Kind.REFUND, Kind.REVERSAL, Kind.CASHBACK -> return Category.REFUND
+            Kind.BILL_PAYMENT -> return Category.CARD_BILL
+            Kind.WALLET_TOPUP -> return Category.WALLET
+            Kind.CASH_WITHDRAWAL -> return Category.CASH
+            else -> {}
+        }
+        val name = counterparty?.trim().orEmpty()
+        if (name.isNotEmpty()) overrides[Similarity.key(name)]?.let { return it }
+        if (direction == Direction.CREDIT) return Category.INCOME
+        if (name.isEmpty()) return Category.OTHER
+        RULES.firstOrNull { (_, r) -> r.containsMatchIn(name) }?.let { return it.first }
+        if (PERSONAL_VPA.matches(name) || PERSON_NAME.matches(name) && !Regex("""\b(store|mart|shop|traders|enterprises|services|foods|ltd|pvt)\b""", RegexOption.IGNORE_CASE).containsMatchIn(name)) return Category.PEOPLE
+        return Category.OTHER
+    }
+
+    /** Human-friendly merchant label: "swiggy8@ybl" -> "Swiggy", "AMAZON PAY INDIA" -> "Amazon Pay India". */
+    fun displayName(counterparty: String?): String {
+        val n = counterparty?.trim().orEmpty()
+        if (n.isEmpty()) return "Unknown"
+        val base = if ('@' in n) n.substringBefore('@').replace(Regex("""\d+$"""), "").replace(Regex("""[._]"""), " ") else n
+        if (base.isBlank()) return n
+        return base.trim().split(Regex("""\s+""")).joinToString(" ") { w ->
+            if (w.length <= 3 && w.all { it.isUpperCase() }) w else w.lowercase().replaceFirstChar { it.uppercase() }
+        }
+    }
+}
