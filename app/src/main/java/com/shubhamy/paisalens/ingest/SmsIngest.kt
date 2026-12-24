@@ -1,0 +1,96 @@
+package com.shubhamy.paisalens.ingest
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.provider.Telephony
+import com.shubhamy.paisalens.app
+import com.shubhamy.paisalens.core.ParsedRecord
+import com.shubhamy.paisalens.core.SmsParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+/** Live bank alerts. Only business senders are parsed; personal SMS are dropped untouched. */
+class SmsReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
+        val app = context.app
+        if (!app.prefs.smsEnabled) return
+        val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
+        val sender = parts.firstOrNull()?.originatingAddress ?: return
+        if (!SmsParser.isBusinessSender(sender)) return
+        val body = parts.joinToString("") { it.messageBody ?: "" }
+        // Receive time, the same value the SMS app stores in the inbox's DATE column, so a later
+        // inbox scan recognises this exact message (the PDU's carrier timestamp can be hours off).
+        val ts = System.currentTimeMillis()
+        val pending = goAsync()
+        scope.launch {
+            try { SmsScanner.handle(context, sender, body, ts); Alerts.checkBudgets(context) } finally { pending.finish() }
+        }
+    }
+    companion object { val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+}
+
+object SmsScanner {
+    data class Progress(val scanned: Int, val added: Int)
+
+    suspend fun handle(context: Context, sender: String, body: String, ts: Long): Boolean {
+        val repo = context.app.repo
+        return when (val r = SmsParser.parse(sender, body, ts)) {
+            is SmsParser.Result.Parsed -> { repo.ingest(r.record); true }
+            is SmsParser.Result.Unparsed -> { repo.addUnparsed(sender, ts, body); false }
+            SmsParser.Result.Ignored -> false
+        }
+    }
+
+    /**
+     * Reads the SMS inbox since the last scan (first time: [days] back). Bodies of personal
+     * messages are never read into memory: senders are filtered first.
+     */
+    suspend fun scanInbox(context: Context, days: Int = 180, onProgress: (Progress) -> Unit = {}): Progress {
+        val prefs = context.app.prefs
+        val since = maxOf(prefs.lastSmsScan - 86_400_000L, System.currentTimeMillis() - days * 86_400_000L)
+        val parsed = mutableListOf<ParsedRecord>()
+        var scanned = 0
+        val cursor = context.contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.DATE),
+            "${Telephony.Sms.DATE} >= ?", arrayOf(since.toString()), "${Telephony.Sms.DATE} ASC",
+        )
+        val wanted = mutableListOf<Pair<String, Long>>()
+        cursor?.use { c ->
+            while (c.moveToNext()) {
+                val addr = c.getString(0) ?: continue
+                if (SmsParser.isBusinessSender(addr)) wanted += addr to c.getLong(1)
+            }
+        }
+        // Second pass reads bodies only for business senders.
+        val senders = wanted.map { it.first }.distinct()
+        for (chunk in senders.chunked(50)) {
+            val sel = "${Telephony.Sms.DATE} >= ? AND ${Telephony.Sms.ADDRESS} IN (${chunk.joinToString(",") { "?" }})"
+            context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE),
+                sel, arrayOf(since.toString()) + chunk, "${Telephony.Sms.DATE} ASC",
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    scanned++
+                    val addr = c.getString(0) ?: continue
+                    val body = c.getString(1) ?: continue
+                    val ts = c.getLong(2)
+                    when (val r = SmsParser.parse(addr, body, ts)) {
+                        is SmsParser.Result.Parsed -> parsed += r.record
+                        is SmsParser.Result.Unparsed -> context.app.repo.addUnparsed(addr, ts, body)
+                        SmsParser.Result.Ignored -> {}
+                    }
+                    if (scanned % 100 == 0) onProgress(Progress(scanned, parsed.size))
+                }
+            }
+        }
+        val res = context.app.repo.ingestAll(parsed)
+        prefs.lastSmsScan = System.currentTimeMillis()
+        val added = (res[com.shubhamy.paisalens.data.Repository.Outcome.ADDED] ?: 0)
+        return Progress(scanned, added).also(onProgress)
+    }
+}

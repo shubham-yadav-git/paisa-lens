@@ -146,7 +146,7 @@ object SmsParser {
         return null
     }
 
-    private val NOT_A_NAME = Regex("""^(?:your|you|a/?c|acct|account|card|bank|upi|the|ur|rs\.?|inr|vpa|atm|\d+.*)$""", I)
+    private val NOT_A_NAME = Regex("""^(?:your|you|a/?c|acct|account|card|bank|upi|the|ur|rs\.?|inr|vpa|atm|imps|neft|rtgs|nach|ecs|net ?banking|mobile ?banking|\d+.*)$""", I)
 
     internal fun findCounterparty(text: String): String? {
         for (p in COUNTERPARTY_PATTERNS) {

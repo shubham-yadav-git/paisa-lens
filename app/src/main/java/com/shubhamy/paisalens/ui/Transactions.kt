@@ -1,0 +1,280 @@
+package com.shubhamy.paisalens.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.shubhamy.paisalens.core.*
+import com.shubhamy.paisalens.data.TxnEntity
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+private fun TxnEntity.date(): LocalDate = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
+    val all by vm.txns.collectAsState()
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf<Category?>(null) }
+    var showImport by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
+    val list = remember(all, query, filter) {
+        all.filter { t ->
+            (filter == null || t.category == filter) &&
+                (query.isBlank() || Categorizer.displayName(t.counterparty).contains(query, true) || t.counterparty?.contains(query, true) == true ||
+                    Amounts.format(t.amountPaise).contains(query) || t.note?.contains(query, true) == true)
+        }
+    }
+    val grouped = remember(list) { list.groupBy { it.date() } }
+    val usedCats = remember(all) { all.map { it.category }.distinct().sortedBy { it.ordinal } }
+
+    run {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = { Text("Search merchant, amount, note") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+                Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = { showImport = true }) { Icon(Icons.Default.UploadFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Import statement") }
+                    OutlinedButton(onClick = { showAdd = true }) { Icon(Icons.Default.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add cash") }
+                }
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { FilterChip(filter == null, { filter = null }, label = { Text("All") }) }
+                    items(usedCats) { c -> FilterChip(filter == c, { filter = if (filter == c) null else c }, label = { Text("${c.emoji} ${c.label}") }) }
+                }
+            }
+            if (all.isEmpty()) item { EmptyState("Nothing here yet", "Import a bank or UPI statement (CSV), or turn on SMS / notification reading in Privacy.") }
+            grouped.forEach { (day, txns) ->
+                item(key = "h$day") {
+                    Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
+                }
+                items(txns, key = { it.id }) { t -> TxnRow(t) { open(t.id) } }
+            }
+        }
+    }
+    if (showImport) ImportSheet(vm) { showImport = false }
+    if (showAdd) AddManualDialog(vm) { showAdd = false }
+}
+
+@Composable
+fun TxnRow(t: TxnEntity, onClick: () -> Unit) {
+    val credit = t.direction == Direction.CREDIT
+    ListItem(
+        modifier = Modifier.clickable(onClick = onClick),
+        leadingContent = { CategoryDot(t.category) },
+        headlineContent = { Text(Categorizer.displayName(t.counterparty), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Text(buildString {
+                append(t.category.label)
+                if (t.kind == Kind.FAILED) append(" · Failed")
+                if (t.excluded) append(" · Excluded")
+                if (t.timeKnown) append(" · " + Instant.ofEpochMilli(t.timestamp).atZone(ZoneId.systemDefault()).format(TIME_FMT))
+            }, maxLines = 1)
+        },
+        trailingContent = {
+            Text((if (credit) "+" else "") + Amounts.format(t.amountPaise), fontWeight = FontWeight.SemiBold,
+                color = when { t.kind == Kind.FAILED || t.excluded -> MaterialTheme.colorScheme.outline; credit -> MaterialTheme.colorScheme.secondary; else -> MaterialTheme.colorScheme.onSurface })
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
+    var last4 by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) vm.importStatement(uri, last4.ifBlank { null })
+        onDismiss()
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
+            Text("Import a statement", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("Pick a CSV exported from your bank, PhonePe, Google Pay or Paytm. The file is read on this phone; rows already known are matched, not doubled.",
+                style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(last4, { if (it.length <= 4 && it.all(Char::isDigit)) last4 = it }, label = { Text("Account last 4 digits (optional)") },
+                supportingText = { Text("Helps match rows to the right account's SMS.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = { picker.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/csv", "application/vnd.ms-excel", "application/pdf")) },
+                modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Choose file") }
+            Spacer(Modifier.height(16.dp))
+            Text("Orders: share an order confirmation email (Amazon, Flipkart, Swiggy…) to Paisa Lens from your mail app. It's linked to its payment, never counted twice.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun AddManualDialog(vm: AppViewModel, onDismiss: () -> Unit) {
+    var amount by remember { mutableStateOf("") }
+    var who by remember { mutableStateOf("") }
+    var credit by remember { mutableStateOf(false) }
+    val paise = Amounts.toPaise(amount)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a cash payment") },
+        text = {
+            Column {
+                OutlinedTextField(amount, { amount = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Amount (₹)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                OutlinedTextField(who, { who = it }, label = { Text("Paid to / received from") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(credit, { credit = it }); Text("Money received") }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = paise != null && paise > 0, onClick = {
+                vm.addManual(paise!!, if (credit) Direction.CREDIT else Direction.DEBIT, who, System.currentTimeMillis()); onDismiss()
+            }) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
+    val t by vm.observeTxn(id).collectAsState(initial = null)
+    val records by vm.observeRecords(id).collectAsState(initial = emptyList())
+    val txn = t ?: return
+    var pickCategory by remember { mutableStateOf(false) }
+    var note by remember(txn.id) { mutableStateOf(txn.note ?: "") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CategoryDot(txn.category)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(Categorizer.displayName(txn.counterparty), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(Instant.ofEpochMilli(txn.timestamp).atZone(ZoneId.systemDefault()).let { it.format(DAY_FMT) + if (txn.timeKnown) " · " + it.format(TIME_FMT) else "" },
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text((if (txn.direction == Direction.CREDIT) "+" else "−") + Amounts.format(txn.amountPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AssistChip(onClick = { pickCategory = true }, label = { Text("${txn.category.emoji} ${txn.category.label}") }, trailingIcon = { Icon(Icons.Default.Edit, null, Modifier.size(16.dp)) })
+            AssistChip(onClick = {}, label = { Text(txn.channel.name.replace("NETBANKING", "Net banking")) })
+            if (txn.accountLast4 != null) AssistChip(onClick = {}, label = { Text("A/c ••${txn.accountLast4}") })
+            if (txn.kind != Kind.PAYMENT) AssistChip(onClick = {}, label = { Text(txn.kind.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }) })
+            if (txn.transferPeerId != null && txn.category != Category.TRANSFER) AssistChip(onClick = {}, label = { Text("Own-account transfer") })
+        }
+        if (txn.ref != null) Text("Reference ${txn.ref}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Count in my spending")
+                Text("Turn off for things like money you'll get back.", style = MaterialTheme.typography.bodySmall)
+            }
+            Switch(!txn.excluded, { vm.setExcluded(txn.id, !it) })
+        }
+        OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Note") },
+            trailingIcon = { if (note != (txn.note ?: "")) IconButton(onClick = { vm.setNote(txn.id, note) }) { Icon(Icons.Default.Check, "Save note") } })
+
+        SectionTitle("Seen in ${records.size} place${if (records.size > 1) "s" else ""}")
+        Text("Paisa Lens combined these into one transaction. If one is a different payment, separate it.", style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        records.forEach { r ->
+            OutlinedCard(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(when (r.source) { Source.SMS -> "SMS · ${r.sender}"; Source.NOTIFICATION -> "Notification · ${NotificationParser.APPS[r.sender] ?: r.sender}"
+                            Source.STATEMENT -> "Statement · ${r.sender}"; Source.ORDER -> "Order · ${r.sender}"; Source.MANUAL -> "Added by you" },
+                            style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        if (records.size > 1) TextButton(onClick = { vm.unmerge(r.id) }) { Text("Separate") }
+                    }
+                    Text(r.raw, style = MaterialTheme.typography.bodySmall, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        Spacer(Modifier.height(32.dp))
+    }
+    if (pickCategory) CategoryPicker(txn, vm) { pickCategory = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CategoryPicker(t: TxnEntity, vm: AppViewModel, onDismiss: () -> Unit) {
+    var applyAll by remember { mutableStateOf(true) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
+            Text("Category", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (!t.counterparty.isNullOrBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(applyAll, { applyAll = it }); Text("Use for all ${Categorizer.displayName(t.counterparty)} payments")
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Category.entries.forEach { c ->
+                    FilterChip(t.category == c, { vm.setCategory(t.id, c, applyAll); onDismiss() }, label = { Text("${c.emoji} ${c.label}") })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReviewScreen(vm: AppViewModel) {
+    val reviews by vm.reviews.collectAsState()
+    val txns by vm.txns.collectAsState()
+    val byId = remember(txns) { txns.associateBy { it.id } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        if (reviews.isEmpty()) item { EmptyState("All clear", "No possible duplicates to check.") }
+        items(reviews, key = { it.id }) { r ->
+            val a = byId[r.otherTxnId]; val b = byId[r.txnId]
+            if (a == null || b == null) { LaunchedEffect(r.id) { vm.resolve(r, false) }; return@items }
+            ElevatedCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(if (r.asTransfer) "Is this a transfer between your own accounts?" else "Are these the same payment?",
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    TxnRow(a) {}
+                    TxnRow(b) {}
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { vm.resolve(r, true) }) { Text(if (r.asTransfer) "Yes, a transfer" else "Yes, combine") }
+                        OutlinedButton(onClick = { vm.resolve(r, false) }) { Text(if (r.asTransfer) "No" else "No, keep both") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UnparsedScreen(vm: AppViewModel) {
+    val list by vm.unparsed.collectAsState()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
+        item {
+            Text("Messages from banks that looked like money movements but didn't match a known format. They are not counted. " +
+                "Formats improve with app updates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (list.isEmpty()) item { EmptyState("Nothing skipped", "Every bank message so far was understood.") }
+        items(list, key = { it.id }) { u ->
+            OutlinedCard(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(u.sender, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.dismissUnparsed(u.id) }) { Text("Dismiss") }
+                    }
+                    Text(u.body, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}

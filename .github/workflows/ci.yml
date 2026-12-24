@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      # The core privacy promise, enforced: the built app must not be able to use the network.
+      - name: Check the APK has no network permissions
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          perms=$("$AAPT" dump permissions app/build/outputs/apk/debug/app-debug.apk)
+          echo "$perms"
+          if echo "$perms" | grep -E "android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE)"; then
+            echo "::error::A network permission found its way into the APK"; exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paisa-lens-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

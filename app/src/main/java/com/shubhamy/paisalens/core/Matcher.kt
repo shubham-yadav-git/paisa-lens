@@ -9,7 +9,7 @@ import kotlin.math.abs
  *
  * Rules, in order:
  *  1. Exact same raw record (same hash; notifications hash on their system key so re-posts collapse),
- *     or for SMS the same text from the same sender within 5 minutes (redelivery) -> [Decision.Duplicate].
+ *     or for SMS the same text from the same sender within 30 minutes (redelivery, live vs inbox copy) -> [Decision.Duplicate].
  *  2. Same reference number (UTR/RRN):
  *       same direction     -> [Decision.Merge], even from the same source (banks can send two SMS for one debit).
  *       opposite direction -> reversal/refund offsets the original, otherwise it is a transfer between
@@ -25,7 +25,7 @@ object Matcher {
 
     const val AUTO_MERGE = 70
     const val ASK = 50
-    const val NEAR_DUP_WINDOW_MS = 5 * 60_000L
+    const val NEAR_DUP_WINDOW_MS = 30 * 60_000L
     const val LIVE_WINDOW_MS = 10 * 60_000L
 
     /** A stored transaction as the matcher sees it. */

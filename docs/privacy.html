@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paisa Lens · Privacy policy</title>
+<style>
+body{font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:720px;margin:0 auto;padding:32px 20px;color:#1C2321;background:#FAF8F3}
+h1{color:#0F5E5C;margin-bottom:4px}h2{color:#0F5E5C;margin-top:32px;font-size:20px}
+.tag{display:inline-block;background:#D5F7E8;color:#0B3D2A;border-radius:99px;padding:3px 12px;font-size:13px;font-weight:600}
+code{background:#ECE9E1;padding:1px 5px;border-radius:4px}a{color:#0F5E5C}
+</style></head><body>
+<h1>Privacy policy</h1>
+<p><span class="tag">🔒 Offline · No internet · No ads · No tracking</span></p>
+<p><em>Effective 25 December 2026. Applies to the Paisa Lens Android app (<code>com.shubhamy.paisalens</code>).</em></p>
+
+<h2>The short version</h2>
+<p>Paisa Lens analyses your spending <strong>entirely on your phone</strong>. The app is built without Android's internet permission, so it has no way to send anything anywhere. We (the developers) never receive, see, store or sell any of your data. There is no account, no server, no advertising and no analytics.</p>
+
+<h2>What the app reads, and why</h2>
+<ul>
+<li><strong>SMS (READ_SMS, RECEIVE_SMS)</strong>, only if you turn it on. Used to read transaction alerts from banks and payment services so your spending can be tracked automatically. Only messages from business sender IDs (such as <code>AD-HDFCBK</code>) are examined. Messages from personal phone numbers are skipped before their content is read. OTPs and promotional messages are discarded and never stored.</li>
+<li><strong>Notifications (notification access)</strong>, only if you turn it on in Android settings. Used to read payment confirmations from PhonePe, Google Pay, Paytm, CRED, BHIM, Amazon Pay, MobiKwik and Airtel Thanks. Notifications from every other app are ignored immediately and never stored.</li>
+<li><strong>Files you choose</strong>: bank or UPI statements (CSV) you pick with the system file picker, and order emails or invoices you share into the app.</li>
+<li><strong>Biometrics</strong>: the optional app lock uses Android's biometric / screen-lock prompt. The app never sees your fingerprint or face data.</li>
+<li><strong>Notifications permission</strong>: to show budget alerts that are calculated on the phone.</li>
+</ul>
+
+<h2>Where your data is stored</h2>
+<p>Parsed transactions and the original message text that produced them are stored in an encrypted database (SQLCipher, AES-256) on your device. The encryption key is protected by the Android Keystore. The app opts out of Android cloud backup and device-to-device transfer, so this data is not copied to Google's servers.</p>
+
+<h2>Sharing</h2>
+<p>None. Paisa Lens does not share, sell or transfer any data to anyone, and contains no third-party advertising, analytics or crash-reporting SDKs. If you export a PDF report or an encrypted backup, the file goes only where you choose to save it.</p>
+
+<h2>Retention and deletion</h2>
+<p>Data stays on your device until you delete it. <em>Privacy → Wipe all data</em> erases the database and its encryption key. Uninstalling the app also deletes everything. Because no copy exists anywhere else, deleted data cannot be recovered unless you made your own encrypted backup file.</p>
+
+<h2>Children</h2>
+<p>The app is intended for adults managing their own finances and is not directed at children under 13.</p>
+
+<h2>Verify it yourself</h2>
+<p>The full source code is public at <a href="https://github.com/shubham-yadav-git/paisa-lens">github.com/shubham-yadav-git/paisa-lens</a>. Its automated build fails if a network permission ever appears in the app.</p>
+
+<h2>Changes and contact</h2>
+<p>If this policy changes, the new version will be posted on this page with a new effective date. Questions: open an issue at <a href="https://github.com/shubham-yadav-git/paisa-lens/issues">github.com/shubham-yadav-git/paisa-lens/issues</a>.</p>
+</body></html>

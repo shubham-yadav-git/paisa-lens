@@ -1,0 +1,205 @@
+package com.shubhamy.paisalens.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.shubhamy.paisalens.core.*
+import com.shubhamy.paisalens.ingest.PaymentNotificationListener
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
+
+enum class Tab(val label: String, val icon: ImageVector, val selected: ImageVector) {
+    HOME("Home", Icons.Outlined.Home, Icons.Filled.Home),
+    TXNS("Transactions", Icons.Outlined.ReceiptLong, Icons.Filled.ReceiptLong),
+    INSIGHTS("Insights", Icons.Outlined.Insights, Icons.Filled.Insights),
+    PRIVACY("Privacy", Icons.Outlined.Shield, Icons.Filled.Shield),
+}
+
+sealed interface Overlay {
+    data class Txn(val id: Long) : Overlay
+    data object Review : Overlay
+    data object Unparsed : Overlay
+    data object Budgets : Overlay
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var overlay by remember { mutableStateOf<Overlay?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    val status by vm.status.collectAsState()
+    LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
+
+    BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) overlay = null else tab = Tab.HOME }
+
+    Scaffold(
+        topBar = {
+            Surface(color = MaterialTheme.colorScheme.background) {
+                Row(Modifier.statusBarsPadding().fillMaxWidth().height(60.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (overlay != null) IconButton(onClick = { overlay = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    else { LensMark(32.dp); Spacer(Modifier.width(10.dp)) }
+                    Text(
+                        when (overlay) { is Overlay.Txn -> "Transaction"; Overlay.Review -> "Review"; Overlay.Unparsed -> "Skipped messages"; Overlay.Budgets -> "Budgets"; null -> "Paisa Lens" },
+                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
+                    )
+                    if (overlay == null) PrivacyTag(onClick = { tab = Tab.PRIVACY }, compact = true)
+                }
+            }
+        },
+        bottomBar = {
+            if (overlay == null) NavigationBar {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(selected = tab == t, onClick = { tab = t }, icon = { Icon(if (tab == t) t.selected else t.icon, null) }, label = { Text(t.label) })
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (val o = overlay) {
+                is Overlay.Txn -> TxnDetailScreen(vm, o.id) { overlay = null }
+                Overlay.Review -> ReviewScreen(vm)
+                Overlay.Unparsed -> UnparsedScreen(vm)
+                Overlay.Budgets -> BudgetsScreen(vm)
+                null -> when (tab) {
+                    Tab.HOME -> HomeScreen(vm, open = { overlay = it }, goTo = { tab = it })
+                    Tab.TXNS -> TransactionsScreen(vm, open = { overlay = Overlay.Txn(it) })
+                    Tab.INSIGHTS -> InsightsScreen(vm, openBudgets = { overlay = Overlay.Budgets })
+                    Tab.PRIVACY -> PrivacyScreen(vm, onRequestLock, onWiped, open = { overlay = it })
+                }
+            }
+        }
+    }
+}
+
+fun YearMonth.label(): String = month.getDisplayName(TextStyle.FULL, Locale.ENGLISH) + " " + year
+
+@Composable
+fun MonthSwitcher(vm: AppViewModel) {
+    val month by vm.month.collectAsState()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { vm.month.value = month.minusMonths(1) }) { Icon(Icons.Default.ChevronLeft, "Previous month") }
+        Text(month.label(), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        IconButton(onClick = { vm.month.value = month.plusMonths(1) }, enabled = month < YearMonth.now()) { Icon(Icons.Default.ChevronRight, "Next month") }
+    }
+}
+
+@Composable
+fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
+    val ctx = LocalContext.current
+    val views by vm.views.collectAsState()
+    val month by vm.month.collectAsState()
+    val reviews by vm.reviews.collectAsState()
+    val budgets by vm.budgets.collectAsState()
+    val insights = remember { Insights() }
+    val summary = remember(views, month) { insights.summary(views, month) }
+    val trend = remember(views, month) { insights.trend(views, month, 6) }
+    val notes = remember(views, month) { insights.insights(views, month) }
+    val smsOn = remember { ctx.hasSms() }
+    val notifOn = remember { PaymentNotificationListener.isEnabled(ctx) }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        item { MonthSwitcher(vm) }
+        if (views.isEmpty()) {
+            item {
+                EmptyState("No transactions yet", "Turn on bank SMS or payment notifications, or import a statement. Everything is read on this phone.") {
+                    Button(onClick = { goTo(Tab.PRIVACY) }) { Text("Choose sources") }
+                }
+            }
+            return@LazyColumn
+        }
+        item {
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Spent in ${month.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}", style = MaterialTheme.typography.labelLarge)
+                    Text(Amounts.format(summary.netSpentPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                    val overall = budgets.firstOrNull { it.key == "ALL" }
+                    if (overall != null) {
+                        val pct = (summary.netSpentPaise.toFloat() / overall.monthlyPaise).coerceIn(0f, 1f)
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth(), color = if (pct >= 1f) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                        Text("${(pct * 100).toInt()}% of ${Amounts.format(overall.monthlyPaise)} budget", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text("${summary.txnCount} transactions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatTile("Income", Amounts.format(summary.incomePaise), Modifier.weight(1f), accent = MaterialTheme.colorScheme.secondary)
+                StatTile("Refunds", Amounts.format(summary.refundsPaise), Modifier.weight(1f))
+            }
+        }
+        if (reviews.isNotEmpty()) item {
+            Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f))) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.HelpOutline, null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("${reviews.size} possible duplicate${if (reviews.size > 1) "s" else ""} to check", Modifier.weight(1f))
+                    Icon(Icons.Default.ChevronRight, null)
+                }
+            }
+        }
+        if (!smsOn || !notifOn) item {
+            Card(onClick = { goTo(Tab.PRIVACY) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Sensors, null)
+                    Spacer(Modifier.width(12.dp))
+                    Text(when { !smsOn && !notifOn -> "Bank SMS and payment notifications are off"; !smsOn -> "Bank SMS reading is off"; else -> "Payment notifications are off" } + ": some payments may be missing.",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (notes.isNotEmpty()) {
+            item { SectionTitle("What stands out") }
+            items(notes) { n ->
+                ListItem(leadingContent = { Text(n.emoji, style = MaterialTheme.typography.titleLarge) },
+                    headlineContent = { Text(n.title, fontWeight = FontWeight.Medium) }, supportingContent = { Text(n.detail) })
+            }
+        }
+        item {
+            SectionTitle("Last 6 months")
+            ColumnChart(trend.map { (m, v) -> m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH) to v })
+        }
+        if (summary.byCategory.isNotEmpty()) {
+            item { SectionTitle("Where it went") }
+            val max = summary.byCategory.first().second
+            items(summary.byCategory) { (c, v) ->
+                BarRow(c.label, v, max, categoryColor(c), leading = c.emoji, sub = "${v * 100 / summary.spentPaise.coerceAtLeast(1)}%")
+            }
+        }
+        if (summary.topMerchants.isNotEmpty()) {
+            item { SectionTitle("Top merchants") }
+            val max = summary.topMerchants.first().second
+            items(summary.topMerchants.take(6)) { (m, v) -> BarRow(m, v, max, MaterialTheme.colorScheme.secondary) }
+        }
+        if (summary.byChannel.size > 1) {
+            item {
+                SectionTitle("How you paid")
+                val max = summary.byChannel.first().second
+                summary.byChannel.forEach { (ch, v) -> BarRow(ch.name.lowercase().replaceFirstChar { it.uppercase() }.replace("Upi", "UPI").replace("Atm", "ATM"), v, max, Brand.Series[4]) }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)
+val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)

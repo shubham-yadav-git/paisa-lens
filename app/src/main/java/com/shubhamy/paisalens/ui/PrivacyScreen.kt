@@ -1,0 +1,135 @@
+package com.shubhamy.paisalens.ui
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.shubhamy.paisalens.BuildConfig
+import com.shubhamy.paisalens.app
+import com.shubhamy.paisalens.core.Source
+
+@Composable
+fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit, open: (Overlay) -> Unit) {
+    val ctx = LocalContext.current
+    val counts by vm.sourceCounts.collectAsState()
+    val txns by vm.txns.collectAsState()
+    val unparsed by vm.unparsed.collectAsState()
+    val month by vm.month.collectAsState()
+    var lock by remember { mutableStateOf(ctx.app.prefs.lockEnabled) }
+    var passFor by remember { mutableStateOf<String?>(null) } // "export" | "restore"
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    var confirmWipe by remember { mutableStateOf(false) }
+
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri -> if (uri != null) { pendingUri = uri; passFor = "export" } }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { pendingUri = uri; passFor = "restore" } }
+    val createPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> if (uri != null) vm.exportPdf(uri, month) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.WifiOff, null); Spacer(Modifier.width(10.dp))
+                    Text("This app has no internet access", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("Paisa Lens is built without the internet permission, so it can't upload, sync or phone home. No ads, no trackers, no analytics, no account.",
+                    style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.padding(top = 8.dp)) {
+                    OutlinedButton(onClick = { ctx.openAppInfo() }, Modifier.padding(end = 8.dp)) { Text("App info") }
+                    OutlinedButton(onClick = { ctx.openUrl(SOURCE_URL) }) { Text("Source code") }
+                }
+            }
+        }
+
+        SectionTitle("Sources")
+        SmsPermissionCard(vm)
+        if (ctx.hasSms()) TextButton(onClick = { ctx.openAppInfo() }) { Text("Turn off SMS access (App info → Permissions)") }
+        NotificationAccessCard()
+
+        SectionTitle("What's stored on this phone")
+        val bySource = counts.associate { it.source to it.n }
+        ListItem(headlineContent = { Text("${txns.size} transactions") },
+            supportingContent = { Text("From ${bySource[Source.SMS] ?: 0} SMS, ${bySource[Source.NOTIFICATION] ?: 0} notifications, ${bySource[Source.STATEMENT] ?: 0} statement rows, ${bySource[Source.ORDER] ?: 0} orders") },
+            leadingContent = { Icon(Icons.Default.Storage, null) })
+        ListItem(headlineContent = { Text("Encrypted database") }, supportingContent = { Text("AES-256 (SQLCipher), key held in Android Keystore. Excluded from Google backup.") },
+            leadingContent = { Icon(Icons.Default.EnhancedEncryption, null) })
+        if (unparsed.isNotEmpty()) ListItem(headlineContent = { Text("${unparsed.size} skipped bank messages") }, supportingContent = { Text("Not understood, not counted. Tap to see.") },
+            leadingContent = { Icon(Icons.Default.HelpOutline, null) }, modifier = Modifier.padding(0.dp).let { it }, trailingContent = {
+                TextButton(onClick = { open(Overlay.Unparsed) }) { Text("View") } })
+
+        SectionTitle("Security")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Fingerprint, null); Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) { Text("App lock"); Text("Ask for fingerprint, face or screen lock", style = MaterialTheme.typography.bodySmall) }
+            Switch(lock, { on -> if (on) onRequestLock { ctx.app.prefs.lockEnabled = true; lock = true } else onRequestLock { ctx.app.prefs.lockEnabled = false; lock = false } })
+        }
+
+        SectionTitle("Your data, your files")
+        ListItem(headlineContent = { Text("Monthly report (PDF)") }, supportingContent = { Text("${month.label()}, saved where you choose") },
+            leadingContent = { Icon(Icons.Default.PictureAsPdf, null) }, trailingContent = { TextButton(onClick = { createPdf.launch("PaisaLens-${month}.pdf") }) { Text("Save") } })
+        ListItem(headlineContent = { Text("Encrypted backup") }, supportingContent = { Text("A passphrase-protected file you keep: use it to move phones.") },
+            leadingContent = { Icon(Icons.Default.Backup, null) }, trailingContent = { TextButton(onClick = { createBackup.launch("PaisaLens-backup.plb") }) { Text("Export") } })
+        ListItem(headlineContent = { Text("Restore backup") }, supportingContent = { Text("Replaces what's on this phone") },
+            leadingContent = { Icon(Icons.Default.Restore, null) }, trailingContent = { TextButton(onClick = { openBackup.launch(arrayOf("*/*")) }) { Text("Restore") } })
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = { confirmWipe = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.DeleteForever, null); Spacer(Modifier.width(8.dp)); Text("Wipe all data")
+        }
+
+        SectionTitle("About")
+        Text("Paisa Lens ${BuildConfig.VERSION_NAME} · open source (MIT)", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { ctx.openUrl("https://shubham-yadav-git.github.io/paisa-lens/privacy.html") }) { Text("Privacy policy") }
+        Spacer(Modifier.height(32.dp))
+    }
+
+    passFor?.let { mode ->
+        PassphraseDialog(confirm = mode == "export", onDismiss = { passFor = null }) { pass ->
+            val uri = pendingUri ?: return@PassphraseDialog
+            if (mode == "export") vm.exportBackup(uri, pass) else vm.restoreBackup(uri, pass)
+            passFor = null
+        }
+    }
+    if (confirmWipe) AlertDialog(
+        onDismissRequest = { confirmWipe = false },
+        title = { Text("Wipe all data?") },
+        text = { Text("Every transaction, rule and budget on this phone is deleted, along with the encryption key. This can't be undone unless you have a backup file.") },
+        confirmButton = { TextButton(onClick = { confirmWipe = false; vm.wipeAll(onWiped) }) { Text("Wipe", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = { confirmWipe = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun PassphraseDialog(confirm: Boolean, onDismiss: () -> Unit, onOk: (CharArray) -> Unit) {
+    var p1 by remember { mutableStateOf("") }
+    var p2 by remember { mutableStateOf("") }
+    val ok = p1.length >= 8 && (!confirm || p1 == p2)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (confirm) "Choose a passphrase" else "Backup passphrase") },
+        text = {
+            Column {
+                if (confirm) Text("At least 8 characters. There's no way to recover it if you forget.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(p1, { p1 = it }, label = { Text("Passphrase") }, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
+                if (confirm) OutlinedTextField(p2, { p2 = it }, label = { Text("Repeat") }, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
+            }
+        },
+        confirmButton = { TextButton(enabled = ok, onClick = { onOk(p1.toCharArray()) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

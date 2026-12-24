@@ -1,0 +1,98 @@
+name: Deploy to Google Play
+
+# Manual only: Actions → Deploy to Google Play → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      track:
+        description: Release track
+        required: true
+        default: internal
+        type: choice
+        options: [internal, alpha, beta, production]
+      status:
+        description: "Release status ('draft' until the app's first release is published in Play Console)"
+        required: true
+        default: draft
+        type: choice
+        options: [draft, completed]
+
+concurrency:
+  group: deploy-playstore
+  cancel-in-progress: false
+
+env:
+  PACKAGE_NAME: com.shubhamy.paisalens
+  VERSION_CODE_OFFSET: 100
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: play-store
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SA_JSON: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          missing=0
+          for name in KEYSTORE_BASE64 SA_JSON; do
+            if [ -z "${!name}" ]; then echo "::error::Secret for $name is not set (see docs/DEPLOY.md)"; missing=1; fi
+          done
+          exit $missing
+
+      - name: Version
+        run: |
+          code=$(( GITHUB_RUN_NUMBER + VERSION_CODE_OFFSET ))
+          echo "VERSION_CODE=$code" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=1.0.$code" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Decode keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed bundle
+        run: ./gradlew :app:bundleRelease --stacktrace
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Check the bundle has no network permissions
+        run: |
+          unzip -p app/build/outputs/bundle/release/*.aab base/manifest/AndroidManifest.xml | strings | grep -E "permission\.(INTERNET|ACCESS_NETWORK_STATE)" && { echo "::error::network permission in bundle"; exit 1; } || true
+
+      - name: Decode service account
+        run: echo "${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}" | base64 --decode > "$RUNNER_TEMP/service-account.json"
+
+      - name: Upload to Google Play
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJson: ${{ runner.temp }}/service-account.json
+          packageName: ${{ env.PACKAGE_NAME }}
+          releaseFiles: app/build/outputs/bundle/release/*.aab
+          track: ${{ inputs.track }}
+          status: ${{ inputs.status }}
+          whatsNewDirectory: distribution/whatsnew
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ env.VERSION_CODE }}
+          path: app/build/outputs/bundle/release/*.aab
+          retention-days: 90
+
+      - name: Clean up secrets
+        if: always()
+        run: rm -f "$RUNNER_TEMP/upload.jks" "$RUNNER_TEMP/service-account.json"

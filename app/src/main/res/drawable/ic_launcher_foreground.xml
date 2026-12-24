@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paisa Lens mark: a lens over the rupee sign. Fits the 66dp adaptive-icon safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- handle -->
+    <path android:pathData="M63,63 L74,74" android:strokeColor="#3DDC97" android:strokeWidth="8" android:strokeLineCap="round" />
+    <!-- lens ring -->
+    <path android:pathData="M50,50 m-18,0 a18,18 0 1,0 36,0 a18,18 0 1,0 -36,0"
+        android:strokeColor="#3DDC97" android:strokeWidth="5.5" />
+    <!-- rupee -->
+    <path android:pathData="M43,40.5 H57 M43,46 H57 M47,40.5 C55,40.5 55,51.5 47,51.5 H43 L54,61"
+        android:strokeColor="#FAF8F3" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>
