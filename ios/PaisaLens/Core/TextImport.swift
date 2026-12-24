@@ -1,0 +1,133 @@
+import Foundation
+
+/// Statement text extracted from a PDF (PDFKit gives lines, not columns), turned into records.
+///
+/// A row is a line (or a line plus its continuation lines) that starts with a date. The amounts at the
+/// end of the row are read right to left: the last one is the running balance when the statement has
+/// one. Direction comes from an explicit Dr/Cr marker, else from how the balance changed. If neither
+/// is available the row is skipped and counted, never guessed.
+enum PdfStatementParser {
+
+    private static let LEAD_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b"#)
+    private static let MONEY = Rx(#"(?<![\w/.\-])(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*\(?(Dr|Cr|DR|CR|dr|cr)\)?)?(?![\w/])"#)
+    private static let SECOND_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+"#)
+    private static let CREDIT_HINT = Rx(#"\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]"#, ignoreCase: true)
+    private static let OPENING = Rx(#"opening balance|balance b/?f|brought forward"#, ignoreCase: true)
+
+    static func parse(fileName: String, text: String, accountLast4: String? = nil, zone: TimeZone = .current) -> StatementImporter.Report {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n").map { String($0).collapseSpaces() }.filter { !$0.isEmpty }
+
+        // Join continuation lines (narrations wrap) onto the row that started with a date.
+        var rows: [(StatementImporter.Day, String)] = []
+        var prevBalance: Int64? = nil
+        for line in lines {
+            if OPENING.contains(line), let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) { prevBalance = v; continue }
+            if let m = LEAD_DATE.find(line), let day = StatementImporter.parseDate(m.g(1)) {
+                rows.append((day, String((line as NSString).substring(from: m.range.location + m.range.length)).trimmed))
+            } else if !rows.isEmpty && MONEY.findAll(rows[rows.count - 1].1).isEmpty {
+                rows[rows.count - 1].1 += " " + line
+            }
+        }
+
+        var records: [ParsedRecord] = []
+        var skipped = 0
+        for (day, rest0) in rows {
+            // Drop a value-date column right after the transaction date.
+            var rest = rest0
+            if let m = SECOND_DATE.find(rest) { rest = (rest as NSString).substring(from: m.range.length) }
+            let amounts = MONEY.findAll(rest)
+            guard let first = amounts.first else { skipped += 1; continue }
+            let desc = (rest as NSString).substring(to: first.range.location).trimmed
+            let values = amounts.compactMap { m -> (Int64, String)? in StatementImporter.money(m.g(1)).map { ($0, m.g(2).lowercased()) } }
+            guard !values.isEmpty else { skipped += 1; continue }
+
+            var amount: Int64
+            var direction: Direction? = nil
+            var balance: Int64? = nil
+            if values.count >= 2 {
+                balance = abs(values[values.count - 1].0)
+                amount = abs(values[values.count - 2].0)
+                let marker = values[values.count - 2].1
+                if marker == "dr" { direction = .DEBIT } else if marker == "cr" { direction = .CREDIT }
+                if direction == nil, let pb = prevBalance, let b = balance {
+                    if b == pb - amount { direction = .DEBIT } else if b == pb + amount { direction = .CREDIT }
+                }
+                if direction == nil, values[values.count - 2].0 < 0 { direction = .DEBIT }
+            } else {
+                amount = abs(values[0].0)
+                let marker = values[0].1
+                if marker == "dr" || values[0].0 < 0 { direction = .DEBIT } else if marker == "cr" { direction = .CREDIT }
+            }
+            if direction == nil && prevBalance == nil && CREDIT_HINT.contains(desc) { direction = .CREDIT }
+            if let b = balance { prevBalance = b }
+            guard let dir = direction, amount > 0 else { skipped += 1; continue }
+            let ts = day.timestamp(hour: StatementImporter.STATEMENT_HOUR, zone: zone)
+            let rowText = "\(day.year)-\(day.month)-\(day.day) \(rest)"
+            records.append(StatementImporter.record(fileName: fileName, desc: desc, amount: amount, direction: dir, ts: ts,
+                                                    ref: nil, accountLast4: accountLast4, balance: balance, rowText: rowText))
+        }
+        return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !rows.isEmpty)
+    }
+}
+
+/// Splitting and dating text the user pastes (one or many bank SMS copied from Messages).
+enum MessageText {
+
+    /// Blocks separated by blank lines are separate messages. A block whose every line is itself a
+    /// complete alert (amount plus a debit/credit word) is split per line.
+    static func split(_ text: String) -> [String] {
+        let norm = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var blocks: [String] = []
+        var cur: [String] = []
+        for line in norm.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+            if line.trimmed.isEmpty { if !cur.isEmpty { blocks.append(cur.joined(separator: "\n")); cur = [] } }
+            else { cur.append(line) }
+        }
+        if !cur.isEmpty { blocks.append(cur.joined(separator: "\n")) }
+        var out: [String] = []
+        for b in blocks {
+            let lines = b.split(separator: "\n").map { String($0).trimmed }.filter { !$0.isEmpty }
+            if lines.count > 1 && lines.allSatisfy(looksComplete) { out += lines } else { out.append(b.collapseSpaces()) }
+        }
+        return out
+    }
+
+    private static let MOVE = Rx(#"\b(debited|credited|spent|sent|paid|withdrawn|received|refund(?:ed)?|reversed)\b"#, ignoreCase: true)
+    private static func looksComplete(_ line: String) -> Bool {
+        Amounts.firstAmount(line) != nil && MOVE.contains(line)
+    }
+
+    private static let DATES: [Rx] = [
+        Rx(#"\b(\d{4}-\d{2}-\d{2})\b"#),
+        Rx(#"\b(\d{1,2}[/\-]\d{1,2}[/\-](?:\d{4}|\d{2}))\b"#),
+        Rx(#"\b(\d{1,2}[\- ]?[A-Za-z]{3}[\- ]?(?:\d{4}|\d{2}))\b"#),
+    ]
+    private static let TIME = Rx(#"\b(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?\b"#)
+
+    /// The date written in an SMS body ("On 24/12/26", "24Dec26", "2026-12-24:10:15:00"), at noon local
+    /// time, or nil. Dates in the future are rejected (they are usually due dates).
+    static func date(in text: String, zone: TimeZone = .current, now: Int64 = Clock.nowMs()) -> (ts: Int64, timeKnown: Bool)? {
+        for rx in DATES {
+            for m in rx.findAll(text) {
+                var s = m.g(1)
+                // "24Dec26" -> "24 Dec 26"
+                if let c = Rx(#"^(\d{1,2})[\- ]?([A-Za-z]{3})[\- ]?(\d{2,4})$"#).find(s) { s = "\(c.g(1)) \(c.g(2)) \(c.g(3))" }
+                guard let day = StatementImporter.parseDate(s) else { continue }
+                var hour = StatementImporter.STATEMENT_HOUR, minute = 0, known = false
+                let after = (text as NSString).substring(from: m.range.location + m.range.length)
+                if let t = TIME.find(String(after.prefix(14))), var h = Int(t.g(1)), let mi = Int(t.g(2)), h < 24, mi < 60 {
+                    let ap = t.g(3).lowercased()
+                    if ap == "pm" && h < 12 { h += 12 }; if ap == "am" && h == 12 { h = 0 }
+                    hour = h; minute = mi; known = true
+                }
+                var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
+                guard let d = cal.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: hour, minute: minute)) else { continue }
+                let ts = Clock.ms(d)
+                if ts > now + 86_400_000 { continue }
+                return (ts, known)
+            }
+        }
+        return nil
+    }
+}

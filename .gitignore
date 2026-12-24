@@ -14,3 +14,8 @@ keystore.properties
 *.jks
 *.keystore
 service-account*.json
+
+# Xcode
+ios/**/xcuserdata/
+ios/build/
+*.xcuserstate
