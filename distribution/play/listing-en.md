@@ -2,7 +2,7 @@
 
 **App name (30):** Paisa Lens: Private Expenses
 
-**Short description (80):** 100% offline. Your data never leaves your phone. Spending insights from SMS & UPI.
+**Short description (80):** Offline spending insights from SMS & UPI. Your data never leaves your phone.
 
 **Full description:**
 Paisa Lens shows where your money goes, without your data ever leaving your phone.

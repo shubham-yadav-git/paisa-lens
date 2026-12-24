@@ -45,6 +45,9 @@ android {
             buildConfigField("boolean", "SECURE_SCREENS", "false")
         }
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
             buildConfigField("boolean", "SECURE_SCREENS", "true")
         }
