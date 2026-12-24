@@ -86,10 +86,18 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
             val similar = sorted.filter { abs(it.amountPaise - median) <= median / 10 }
             if (similar.size < 2) return@forEach
             val gaps = similar.zipWithNext { a, b -> ((b.timestamp - a.timestamp) / 86_400_000.0) }
-            val avg = gaps.average()
-            val period = listOf(7.0, 14.0, 30.0, 91.0, 365.0).minBy { abs(it - avg) }
-            val tolerance = if (period <= 14) 2.0 else period * 0.2
-            if (gaps.all { abs(it - period) <= tolerance } && (similar.size >= 3 || period >= 28)) {
+            // Use the median gap: one late or skipped payment shouldn't hide a subscription.
+            val medianGap = gaps.sorted()[gaps.size / 2]
+            val period = listOf(7.0, 14.0, 30.0, 91.0, 365.0).minBy { abs(it - medianGap) }
+            val tolerance = if (period <= 14) 1.5 else period * 0.2
+            val onBeat = gaps.count { abs(it - period) <= tolerance }
+            // Short periods need more evidence and near-identical amounts (food orders are not subscriptions).
+            val enough = when {
+                period <= 14 -> similar.size >= 4 && similar.all { abs(it.amountPaise - median) <= median / 50 }
+                period <= 30 -> similar.size >= 3 || (similar.size == 2 && onBeat == 1)
+                else -> similar.size >= 2
+            }
+            if (enough && onBeat * 10 >= gaps.size * 7) {
                 val last = similar.last()
                 out += Recurring(last.merchant, median, period.roundToInt(), similar.size, last.timestamp, last.timestamp + (period * 86_400_000).toLong())
             }
@@ -125,7 +133,7 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
         val subs = recurring(txns)
         if (subs.isNotEmpty()) {
             val monthly = subs.sumOf { it.typicalPaise * 30 / it.intervalDays.coerceAtLeast(1) }
-            out += Insight("🔁", "${subs.size} regular payment${if (subs.size > 1) "s" else ""} found", "About ${Amounts.format(monthly)} a month, e.g. ${subs.take(3).joinToString { it.merchant }}.")
+            out += Insight("🔁", "${subs.size} regular payment${if (subs.size > 1) "s" else ""} found", "About ${Amounts.format(monthly / 100 * 100)} a month, e.g. ${subs.take(3).joinToString { it.merchant }}.")
         }
         val weekend = byWeekday(txns.filter { monthOf(it.timestamp) == now })
         val we = (weekend[DayOfWeek.SATURDAY] ?: 0) + (weekend[DayOfWeek.SUNDAY] ?: 0)

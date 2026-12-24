@@ -108,9 +108,15 @@ class OtherParsersTest {
     @Test fun recurringMonthlySubscription() {
         val txns = (1..4).map { i -> TxnView(i.toLong(), 64900, Direction.DEBIT, Kind.PAYMENT, Category.ENTERTAINMENT, "Netflix", ts(2026, 8 + i, 3)) } +
             TxnView(10, 2000, Direction.DEBIT, Kind.PAYMENT, Category.FOOD, "Chai", ts(2026, 12, 3))
-        val r = Insights(zone).recurring(txns)
+        val r = Insights(zone).recurring(txns + TxnView(11, 64900, Direction.DEBIT, Kind.PAYMENT, Category.ENTERTAINMENT, "Netflix", ts(2026, 12, 25)))
         assertEquals(1, r.size)
         assertEquals("Netflix", r[0].merchant)
         assertEquals(30, r[0].intervalDays)
+    }
+
+    @Test fun randomFoodOrdersAreNotWeekly() {
+        val amounts = listOf(41000L, 39500L, 40200L, 38800L)
+        val txns = amounts.mapIndexed { i, a -> TxnView(i.toLong(), a, Direction.DEBIT, Kind.PAYMENT, Category.FOOD, "Zomato", ts(2026, 11, 1 + i * 7)) }
+        assertTrue(Insights(zone).recurring(txns).isEmpty())
     }
 }
