@@ -17,6 +17,7 @@ final class Repository: ObservableObject {
     private(set) var unparsed: [Int64: UnparsedEntity] = [:]
     private(set) var overrides: [String: Category] = [:]
     private(set) var budgets: [String: Int64] = [:]
+    private(set) var cardEvents: [Int64: CardEvent] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -38,6 +39,7 @@ final class Repository: ObservableObject {
         unparsed = Dictionary(uniqueKeysWithValues: try s.all("unparsed", as: UnparsedEntity.self).map { ($0.id, $0) })
         overrides = try s.value("overrides", as: [String: Category].self) ?? [:]
         budgets = try s.value("budgets", as: [String: Int64].self) ?? [:]
+        cardEvents = Dictionary(uniqueKeysWithValues: try s.allCardEvents().map { ($0.id, $0) })
         version += 1
     }
 
@@ -48,7 +50,7 @@ final class Repository: ObservableObject {
 
     // MARK: change tracking
 
-    private var dirtyTxn = Set<Int64>(), dirtyRec = Set<Int64>(), dirtyRev = Set<Int64>(), dirtyUnp = Set<Int64>()
+    private var dirtyTxn = Set<Int64>(), dirtyRec = Set<Int64>(), dirtyRev = Set<Int64>(), dirtyUnp = Set<Int64>(), dirtyCard = Set<Int64>()
     private var deletedTxn = Set<Int64>()
     private var dirtyKV = false
 
@@ -68,13 +70,14 @@ final class Repository: ObservableObject {
                     for id in dirtyRec { if let r = records[id] { try s.put("record", id: id, r) } else { try s.delete("record", id: id) } }
                     for id in dirtyRev { if let r = reviews[id] { try s.put("review", id: id, r) } }
                     for id in dirtyUnp { if let u = unparsed[id] { try s.put("unparsed", id: id, u) } }
+                    for id in dirtyCard { if let e = cardEvents[id] { try s.putCardEvent(e) } }
                     if dirtyKV { try s.setValue("overrides", overrides); try s.setValue("budgets", budgets) }
                 }
             } catch {
                 NSLog("PaisaLens: write failed: \(error.localizedDescription)")
             }
         }
-        dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; deletedTxn = []; dirtyKV = false
+        dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
         version += 1
         return result
     }
@@ -90,6 +93,7 @@ final class Repository: ObservableObject {
     }
     var openReviews: [ReviewEntity] { reviews.values.filter { !$0.resolved }.sorted { $0.id > $1.id } }
     var openUnparsed: [UnparsedEntity] { unparsed.values.filter { !$0.dismissed }.sorted { $0.timestamp > $1.timestamp } }
+    var allCardEvents: [CardEvent] { cardEvents.values.sorted { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id } }
     var countsBySource: [Source: Int] { records.values.reduce(into: [:]) { $0[$1.p.source, default: 0] += 1 } }
 
     // MARK: ingest
@@ -263,6 +267,33 @@ final class Repository: ObservableObject {
         }
     }
 
+    // MARK: card events
+
+    /// Stores a credit-card statement / limit alert. Returns false for a duplicate: the same raw
+    /// message, or the same text handed over twice (Shortcut with and without Sender, live and
+    /// pasted), which gives a different hash. A statement is the same when card, total and due
+    /// date match; a limit snapshot when card, type and amount match within 36 hours.
+    @discardableResult
+    func addCardEvent(_ e: CardEvent) -> Bool { write { addCardEventLocked(e) } }
+
+    @discardableResult
+    func addCardEvents(_ list: [CardEvent]) -> Int { write { list.filter { addCardEventLocked($0) }.count } }
+
+    private func addCardEventLocked(_ e: CardEvent) -> Bool {
+        let dup = cardEvents.values.contains { o in
+            if o.rawHash == e.rawHash { return true }
+            guard o.type == e.type, o.cardLast4 == e.cardLast4, o.amountPaise == e.amountPaise else { return false }
+            if e.type == .STATEMENT { return o.dueDate == e.dueDate && o.minDuePaise == e.minDuePaise && abs(o.timestamp - e.timestamp) <= 45 * 86_400_000 }
+            return abs(o.timestamp - e.timestamp) <= 36 * 3_600_000
+        }
+        if dup { return false }
+        var c = e
+        c.id = nextId(cardEvents)
+        cardEvents[c.id] = c
+        dirtyCard.insert(c.id)
+        return true
+    }
+
     func addUnparsed(sender: String, timestamp: Int64, body: String) {
         let h = rawHashOf(.SMS, sender, timestamp, body)
         if unparsed.values.contains(where: { $0.rawHash == h }) { return }
@@ -313,26 +344,29 @@ final class Repository: ObservableObject {
 
     struct Snapshot {
         var txns: [TxnEntity]; var records: [RecordEntity]; var overrides: [String: Category]; var budgets: [String: Int64]
+        var cardEvents: [CardEvent] = []
     }
 
     var snapshot: Snapshot {
-        Snapshot(txns: txns.values.sorted { $0.id < $1.id }, records: records.values.sorted { $0.id < $1.id }, overrides: overrides, budgets: budgets)
+        Snapshot(txns: txns.values.sorted { $0.id < $1.id }, records: records.values.sorted { $0.id < $1.id }, overrides: overrides, budgets: budgets,
+                 cardEvents: cardEvents.values.sorted { $0.id < $1.id })
     }
 
     /// Replaces all data (backup restore).
     func replaceAll(with s: Snapshot) throws {
         try store?.clearAll()
-        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]
+        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]
         write {
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
+            for e in s.cardEvents { cardEvents[e.id] = e; dirtyCard.insert(e.id) }
             overrides = s.overrides; budgets = s.budgets; dirtyKV = true
         }
     }
 
     func wipe() throws {
         try store?.clearAll()
-        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]
+        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         version += 1
     }
 }

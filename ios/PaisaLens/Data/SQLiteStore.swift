@@ -13,7 +13,12 @@ final class SQLiteStore {
     private var db: OpaquePointer?
     let url: URL
 
-    static let tables = ["txn", "record", "review", "unparsed", "kv"]
+    /// Every table, cleared by `clearAll`. All but `kv` and `card_events` are (id, json) tables.
+    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events"]
+    private static let columnTables: Set<String> = ["kv", "card_events"]
+
+    /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
+    static let schemaVersion: Int32 = 1
 
     init(url: URL) throws {
         self.url = url
@@ -26,10 +31,41 @@ final class SQLiteStore {
         }
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA secure_delete=ON")
-        for t in Self.tables where t != "kv" {
+        for t in Self.tables where !Self.columnTables.contains(t) {
             try exec("CREATE TABLE IF NOT EXISTS \(t) (id INTEGER PRIMARY KEY, json BLOB NOT NULL)")
         }
         try exec("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v BLOB NOT NULL)")
+        try migrate()
+    }
+
+    /// In-place, additive migrations. Existing rows are never touched.
+    private func migrate() throws {
+        let v = try userVersion()
+        if v >= Self.schemaVersion { return }
+        try transaction {
+            if v < 1 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS card_events (
+                        id INTEGER PRIMARY KEY NOT NULL,
+                        cardLast4 TEXT NOT NULL,
+                        issuer TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        amountPaise INTEGER NOT NULL,
+                        minDuePaise INTEGER,
+                        dueDate INTEGER,
+                        timestamp INTEGER NOT NULL,
+                        rawHash TEXT NOT NULL)
+                    """)
+                try exec("CREATE UNIQUE INDEX IF NOT EXISTS index_card_events_rawHash ON card_events (rawHash)")
+            }
+            try exec("PRAGMA user_version = \(Self.schemaVersion)")
+        }
+    }
+
+    func userVersion() throws -> Int32 {
+        let st = try prepare("PRAGMA user_version")
+        defer { sqlite3_finalize(st) }
+        return sqlite3_step(st) == SQLITE_ROW ? sqlite3_column_int(st, 0) : 0
     }
 
     deinit { close() }
@@ -95,6 +131,39 @@ final class SQLiteStore {
             let n = Int(sqlite3_column_bytes(st, 0))
             guard let p = sqlite3_column_blob(st, 0) else { continue }
             out.append(try Self.dec.decode(T.self, from: Data(bytes: p, count: n)))
+        }
+        return out
+    }
+
+    // MARK: card_events
+
+    func putCardEvent(_ e: CardEvent) throws {
+        let st = try prepare("INSERT OR REPLACE INTO card_events (id, cardLast4, issuer, type, amountPaise, minDuePaise, dueDate, timestamp, rawHash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_int64(st, 1, e.id)
+        sqlite3_bind_text(st, 2, e.cardLast4, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(st, 3, e.issuer, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(st, 4, e.type.rawValue, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(st, 5, e.amountPaise)
+        if let m = e.minDuePaise { sqlite3_bind_int64(st, 6, m) } else { sqlite3_bind_null(st, 6) }
+        if let d = e.dueDate { sqlite3_bind_int64(st, 7, d) } else { sqlite3_bind_null(st, 7) }
+        sqlite3_bind_int64(st, 8, e.timestamp)
+        sqlite3_bind_text(st, 9, e.rawHash, -1, SQLITE_TRANSIENT)
+        try step(st)
+    }
+
+    func allCardEvents() throws -> [CardEvent] {
+        let st = try prepare("SELECT id, cardLast4, issuer, type, amountPaise, minDuePaise, dueDate, timestamp, rawHash FROM card_events ORDER BY id")
+        defer { sqlite3_finalize(st) }
+        func text(_ i: Int32) -> String { sqlite3_column_text(st, i).map { String(cString: $0) } ?? "" }
+        func opt(_ i: Int32) -> Int64? { sqlite3_column_type(st, i) == SQLITE_NULL ? nil : sqlite3_column_int64(st, i) }
+        var out: [CardEvent] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            // A type from a newer app version is skipped, not fatal.
+            guard let type = CardEventType(rawValue: text(3)) else { continue }
+            out.append(CardEvent(id: sqlite3_column_int64(st, 0), cardLast4: text(1), issuer: text(2), type: type,
+                                 amountPaise: sqlite3_column_int64(st, 4), minDuePaise: opt(5), dueDate: opt(6),
+                                 timestamp: sqlite3_column_int64(st, 7), rawHash: text(8)))
         }
         return out
     }

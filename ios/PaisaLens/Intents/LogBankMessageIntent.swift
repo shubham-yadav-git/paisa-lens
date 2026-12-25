@@ -30,6 +30,16 @@ struct LogBankMessageIntent: AppIntent {
         Summary("Log \(\.$message) in Paisa Lens") { \.$sender }
     }
 
+    static func describe(_ e: CardEvent) -> String {
+        switch e.type {
+        case .STATEMENT:
+            let due = e.dueDate.map { " due \(ReminderPlan.dayLabel($0))" } ?? ""
+            return "\(e.issuer) card ••\(e.cardLast4): \(Amounts.format(e.amountPaise))\(due)."
+        case .LIMIT: return "\(e.issuer) card ••\(e.cardLast4): available limit \(Amounts.format(e.amountPaise))."
+        case .CREDIT_LIMIT: return "\(e.issuer) card ••\(e.cardLast4): credit limit \(Amounts.format(e.amountPaise))."
+        }
+    }
+
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let now = Clock.nowMs()
@@ -37,19 +47,25 @@ struct LogBankMessageIntent: AppIntent {
         let item = Spool.Item(sender: sender?.trimmed.isEmpty == false ? sender : nil, text: message, timestamp: now)
         // Parse in memory first: ignored messages (OTP, promo, personal) never touch the disk.
         let result = SmsParser.parseUnattributed(sender: item.sender, body: item.text, timestamp: now)
-        if case .ignored = result {
+        // SmsParser ignores card statements ("total amount due"), so check CardAlerts before dropping.
+        let card = MessageIngest.cardEvent(sender: item.sender, body: item.text, timestamp: now)
+        if case .ignored = result, card == nil {
             return .result(dialog: "Not a bank transaction. Nothing saved.")
         }
         // Spool first: works even when the phone is locked and the database can't be opened.
         try Spool.default().add(item)
         let model = AppModel.shared
-        if UIApplication.shared.isProtectedDataAvailable { model.start() }
+        if UIApplication.shared.isProtectedDataAvailable {
+            model.start()
+            await model.rescheduleReminders()
+        }
         switch result {
         case .parsed(let r):
             let verb = r.direction == .DEBIT ? "Spent" : "Received"
             let who = r.counterparty.map { " · \(Categorizer.displayName($0))" } ?? ""
             return .result(dialog: "\(verb) \(Amounts.format(r.amountPaise))\(who). Logged in Paisa Lens.")
         default:
+            if let card { return .result(dialog: "\(Self.describe(card)) Logged in Paisa Lens.") }
             return .result(dialog: "Saved for review in Paisa Lens (format not recognised).")
         }
     }
@@ -104,7 +120,7 @@ struct LogEmailIntent: AppIntent {
 /// When each Shortcuts automation last ran, so the setup screen can show it's connected.
 /// Only a timestamp per automation is kept, never the message.
 enum Connections {
-    enum Kind: String, CaseIterable { case debited, credited, spent, sent, email }
+    enum Kind: String, CaseIterable { case debited, credited, spent, sent, due, email }
 
     static func lastRun(_ k: Kind) -> Date? {
         let t = UserDefaults.standard.double(forKey: "conn.\(k.rawValue)")
@@ -118,7 +134,7 @@ enum Connections {
     /// The Message automations are keyed on these words, so the text says which one ran.
     static func noteSms(_ text: String, at ms: Int64) {
         let t = text.lowercased()
-        for k in [Kind.debited, .credited, .spent, .sent] where t.contains(k.rawValue) { note(k, at: ms) }
+        for k in [Kind.debited, .credited, .spent, .sent, .due] where t.contains(k.rawValue) { note(k, at: ms) }
     }
 
     static func reset() { Kind.allCases.forEach { UserDefaults.standard.removeObject(forKey: "conn.\($0.rawValue)") } }

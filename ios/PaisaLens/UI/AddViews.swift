@@ -157,6 +157,8 @@ struct ShortcutGuideView: View {
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "spent"),
         Item(kind: .sent, title: "UPI sends (\u{201C}Sent Rs…\u{201D})", icon: "paperplane",
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "sent"),
+        Item(kind: .due, title: "Card bills (\u{201C}…is due\u{201D})", icon: "calendar.badge.clock",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "due"),
         Item(kind: .email, title: "Bank & order emails", icon: "envelope",
              trigger: "Email", filter: "Account → pick your mail account", action: "Log email", copy: nil),
     ]
@@ -165,7 +167,7 @@ struct ShortcutGuideView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Connect your bank messages").font(.title2.bold())
-                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type. Banks word their messages differently, so set up all four SMS rows; a message caught twice is counted once.")
+                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type. Banks word their messages differently, so set up all five SMS rows; a message caught twice is counted once.")
                     .font(.subheadline).foregroundStyle(Brand.muted)
 
                 ForEach(items, id: \.kind) { connectCard($0) }

@@ -62,8 +62,14 @@ enum Backup {
                     "d": p.direction.rawValue, "k": p.kind.rawValue, "ch": p.channel.rawValue, "r": n(p.ref), "ac": n(p.accountLast4),
                     "cp": n(p.counterparty), "b": n(p.balancePaise), "h": p.rawHash, "raw": p.raw, "tk": p.timeKnown]
         }
+        // Card events (added with the money-assistant spec; backup version stays 1, older readers
+        // ignore the key and older files restore with no card events).
+        let cards: [[String: Any]] = s.cardEvents.map { e in
+            ["id": e.id, "c": e.cardLast4, "is": e.issuer, "ty": e.type.rawValue, "a": e.amountPaise,
+             "m": n(e.minDuePaise), "dd": n(e.dueDate), "t": e.timestamp, "h": e.rawHash]
+        }
         let root: [String: Any] = [
-            "version": 1, "txns": txns, "records": recs,
+            "version": 1, "txns": txns, "records": recs, "cardEvents": cards,
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -100,7 +106,13 @@ enum Backup {
         for o in objs("overrides") { if let k = str(o, "k"), let c = Category(rawValue: str(o, "c") ?? "") { overrides[k] = c } }
         var budgets: [String: Int64] = [:]
         for o in objs("budgets") { if let k = str(o, "k"), let p = i64(o, "p") { budgets[k] = p } }
-        return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets)
+        let cards = objs("cardEvents").compactMap { o -> CardEvent? in
+            guard let id = i64(o, "id"), let c = str(o, "c"), let ty = CardEventType(rawValue: str(o, "ty") ?? ""),
+                  let a = i64(o, "a"), let t = i64(o, "t"), let h = str(o, "h") else { return nil }
+            return CardEvent(id: id, cardLast4: c, issuer: str(o, "is") ?? "Card", type: ty, amountPaise: a,
+                             minDuePaise: i64(o, "m"), dueDate: i64(o, "dd"), timestamp: t, rawHash: h)
+        }
+        return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards)
     }
 
     @MainActor

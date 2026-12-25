@@ -65,6 +65,12 @@ struct PrivacyView: View {
                         }
                     }
 
+                    Section("Reminders") {
+                        Toggle(isOn: Binding(get: { model.billReminders }, set: { model.setBillReminders($0) })) {
+                            row("bell.badge", "Bill reminders", "3 days and 1 day before a card bill is due, and the day before a regular payment of ₹100 or more. Local notifications, scheduled on this iPhone.")
+                        }.tint(Brand.teal)
+                    }
+
                     Section("Security") {
                         Toggle(isOn: Binding(get: { model.lockEnabled }, set: { model.setLock($0) })) {
                             row("faceid", "App lock", "Face ID or passcode. Locks again after 60 s in the background.")
@@ -110,7 +116,7 @@ struct PrivacyView: View {
                 Button("Wipe", role: .destructive) { model.wipeAll() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Every transaction, rule and budget on this iPhone is deleted. This can't be undone unless you have a backup file.")
+                Text("Every transaction, card alert, rule and budget on this iPhone is deleted. This can't be undone unless you have a backup file.")
             }
         }
     }

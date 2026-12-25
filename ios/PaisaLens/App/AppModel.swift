@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import LocalAuthentication
 import UIKit
 
@@ -19,6 +20,12 @@ final class AppModel: ObservableObject {
 
     @Published var onboarded: Bool { didSet { if !isDemo { UserDefaults.standard.set(onboarded, forKey: "onboarded") } } }
     @Published var lockEnabled: Bool { didSet { if !isDemo { UserDefaults.standard.set(lockEnabled, forKey: "lockEnabled") } } }
+    /// Settings toggle "Bill reminders" (default on).
+    @Published private(set) var billReminders: Bool
+    /// Shows the one-line explanation before iOS asks for notification permission.
+    @Published var askReminderPermission = false
+    /// DEBUG screenshots: a screen to open on the Overview tab (-PLScreen balances|cards|card|upcoming).
+    @Published var demoScreen: String?
 
     enum Tab: Hashable { case overview, transactions, insights, privacy }
 
@@ -26,6 +33,9 @@ final class AppModel: ObservableObject {
     /// Hosting unit tests: stay in memory, never open the on-disk database.
     let underTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     private var backgroundedAt: Date?
+    private var versionSub: AnyCancellable?
+    private var lastPlan: [PlannedReminder]?
+    private var askedThisLaunch = false
     /// Re-lock after this long in the background.
     static let relockAfter: TimeInterval = 60
 
@@ -38,6 +48,7 @@ final class AppModel: ObservableObject {
         #endif
         onboarded = UserDefaults.standard.bool(forKey: "onboarded")
         lockEnabled = UserDefaults.standard.bool(forKey: "lockEnabled")
+        billReminders = BillReminders.enabled
         // Never touches disk until `start()`; tests and demo mode stay in memory.
         repo = try! Repository(store: nil)
         if underTest { return }
@@ -49,11 +60,16 @@ final class AppModel: ObservableObject {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
             }
             if args.contains("-PLGuide") { showShortcutGuide = true }
+            if let i = args.firstIndex(of: "-PLScreen"), i + 1 < args.count { demoScreen = args[i + 1] }
             return
         }
         #endif
         locked = lockEnabled
         start()
+        // Card events and recurring payments change with every write: keep reminders in step.
+        versionSub = repo.$version.dropFirst().debounce(for: .seconds(1), scheduler: RunLoop.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; Task { await self.rescheduleReminders() } }
+        }
         let nc = NotificationCenter.default
         nc.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.repo.detachStore() }
@@ -82,6 +98,89 @@ final class AppModel: ObservableObject {
             }
         }
         drainSpool()
+        Task { await rescheduleReminders() }
+    }
+
+    // MARK: money assistant
+
+    var cardSummaries: [CardSummary] {
+        Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs())
+    }
+
+    func upcoming(cards: [CardSummary]) -> [UpcomingItem] {
+        let views = repo.views
+        return Upcoming.items(recurring: Insights().recurring(views), txns: views, cards: cards, now: Clock.nowMs())
+    }
+
+    func balances(cards: [CardSummary]) -> BalancesSummary {
+        Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p), cardLast4s: Set(cards.map(\.last4)),
+                         cardDuesPaise: Cards.duesPaise(cards), now: Clock.nowMs())
+    }
+
+    // MARK: bill reminders
+
+    /// Recomputes the reminders and replaces the pending ones. Cheap no-op when nothing changed.
+    func rescheduleReminders() async {
+        guard !isDemo, !underTest, repo.isOpen else { return }
+        guard billReminders else {
+            if lastPlan != [] { await BillReminders.removeAll(); lastPlan = [] }
+            return
+        }
+        let cards = cardSummaries
+        let plan = ReminderPlan.plan(cards: cards, upcoming: upcoming(cards: cards), now: Clock.nowMs())
+        if plan == lastPlan { return }
+        switch await BillReminders.authorization() {
+        case .authorized, .provisional, .ephemeral:
+            await BillReminders.apply(plan)
+            lastPlan = plan
+        case .notDetermined:
+            // Ask the first time a reminder would be scheduled, only with the app in front of the user.
+            if !plan.isEmpty && !askedThisLaunch && onboarded && !locked && UIApplication.shared.applicationState == .active {
+                askedThisLaunch = true
+                askReminderPermission = true
+            }
+        default:
+            break
+        }
+    }
+
+    /// "Allow" in the explanation alert.
+    func allowReminders() {
+        askReminderPermission = false
+        Task {
+            if !(await BillReminders.requestPermission()) { setBillRemindersStored(false) }
+            lastPlan = nil
+            await rescheduleReminders()
+        }
+    }
+
+    /// "Not now": turn the toggle off so nothing nags; it can be turned on again in Privacy.
+    func declineReminders() {
+        askReminderPermission = false
+        setBillRemindersStored(false)
+    }
+
+    /// The Settings toggle.
+    func setBillReminders(_ on: Bool) {
+        setBillRemindersStored(on)
+        lastPlan = nil
+        Task {
+            if on {
+                switch await BillReminders.authorization() {
+                case .notDetermined:
+                    if !(await BillReminders.requestPermission()) { setBillRemindersStored(false); return }
+                case .denied:
+                    status = "Allow notifications for Paisa Lens in iOS Settings to get bill reminders."
+                default: break
+                }
+            }
+            await rescheduleReminders()
+        }
+    }
+
+    private func setBillRemindersStored(_ on: Bool) {
+        billReminders = on
+        if !isDemo { BillReminders.enabled = on }
     }
 
     @discardableResult
@@ -143,8 +242,10 @@ final class AppModel: ObservableObject {
     func pasteMessages(_ text: String) -> String {
         let res = MessageIngest.parsePasted(text)
         let counts = repo.ingestAll(res.records)
+        let cards = repo.addCardEvents(res.cards)
         for u in res.unparsed { repo.addUnparsed(sender: SmsParser.PASTE_SENDER, timestamp: Clock.nowMs(), body: u) }
         return Self.describe(counts, total: res.records.count, extra: [
+            res.cards.isEmpty ? nil : "\(cards) credit-card alert\(cards == 1 ? "" : "s") added (\(res.cards.count - cards) already there)",
             res.unparsed.isEmpty ? nil : "\(res.unparsed.count) not understood (see Privacy → Skipped)",
             res.ignored == 0 ? nil : "\(res.ignored) ignored (OTP, promo or not a bank message)",
         ])
@@ -181,7 +282,7 @@ final class AppModel: ObservableObject {
             if !report.headerFound {
                 // Maybe it's exported messages rather than a statement.
                 let pasted = MessageIngest.parsePasted(text)
-                if !pasted.records.isEmpty { return .message(pasteMessages(text)) }
+                if !pasted.records.isEmpty || !pasted.cards.isEmpty { return .message(pasteMessages(text)) }
                 return .message("Couldn't find Date / Debit / Credit columns in this file.")
             }
         }
@@ -217,6 +318,10 @@ final class AppModel: ObservableObject {
 
     func wipeAll() {
         try? repo.wipe()
+        lastPlan = nil
+        Task { await BillReminders.removeAll(delivered: true) }
+        if !isDemo { UserDefaults.standard.removeObject(forKey: BillReminders.enabledKey) }
+        billReminders = true
         (try? Spool.default())?.clear()
         Connections.reset()
         if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {

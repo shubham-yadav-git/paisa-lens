@@ -58,7 +58,16 @@ struct Spool {
 
 /// What happens to one message, used by the intent, paste and spool drain.
 enum MessageIngest {
-    enum Result: Equatable { case added(ParsedRecord, Repository.Outcome), unparsed, ignored }
+    /// `.card`: no transaction, but a credit-card statement or limit alert was stored.
+    enum Result: Equatable { case added(ParsedRecord, Repository.Outcome), card(CardEvent), unparsed, ignored }
+
+    /// CardAlerts for a message that may have no sender. A personal sender (phone number, contact
+    /// name) is refused, as in `SmsParser.parseUnattributed`.
+    static func cardEvent(sender: String?, body: String, timestamp: Int64, fallbackSender: String = SmsParser.UNKNOWN_SENDER) -> CardEvent? {
+        let s = sender?.trimmed ?? ""
+        if !s.isEmpty { return SmsParser.isBusinessSender(s) ? CardAlerts.parse(sender: s, body: body, timestamp: timestamp) : nil }
+        return CardAlerts.parse(sender: fallbackSender, body: body, timestamp: timestamp)
+    }
 
     /// Shortcut path: real receive time, optional sender.
     @MainActor
@@ -68,23 +77,37 @@ enum MessageIngest {
             guard let r = EmailParser.parse(sender: item.sender, subject: item.subject, body: item.text, timestamp: item.timestamp) else { return .ignored }
             return .added(r, repo.ingest(r))
         }
+        // Card statements are ignored by SmsParser, so CardAlerts must see every message first.
+        let card = cardEvent(sender: item.sender, body: item.text, timestamp: item.timestamp)
+        if let card { repo.addCardEvent(card) }
         switch SmsParser.parseUnattributed(sender: item.sender, body: item.text, timestamp: item.timestamp) {
         case .parsed(let r): return .added(r, repo.ingest(r))
         case .unparsed:
+            if let card { return .card(card) }
             repo.addUnparsed(sender: item.sender ?? SmsParser.UNKNOWN_SENDER, timestamp: item.timestamp, body: item.text)
             return .unparsed
-        case .ignored: return .ignored
+        case .ignored: return card.map { .card($0) } ?? .ignored
         }
     }
 
     /// Paste path: one or many messages; the date comes from the text when it has one.
     /// The hash ignores the paste time, so pasting the same messages again adds nothing.
-    static func parsePasted(_ text: String, now: Int64 = Clock.nowMs(), zone: TimeZone = .current) -> (records: [ParsedRecord], unparsed: [String], ignored: Int) {
-        var recs: [ParsedRecord] = [], unp: [String] = [], ign = 0
+    static func parsePasted(_ text: String, now: Int64 = Clock.nowMs(), zone: TimeZone = .current) -> (records: [ParsedRecord], unparsed: [String], ignored: Int, cards: [CardEvent]) {
+        var recs: [ParsedRecord] = [], unp: [String] = [], ign = 0, cards: [CardEvent] = []
         for msg in MessageText.split(text) {
             let dated = MessageText.date(in: msg, zone: zone, now: now)
             let ts = dated?.ts ?? now
             let result = SmsParser.parseUnattributed(sender: nil, body: msg, timestamp: ts, fallbackSender: SmsParser.PASTE_SENDER)
+            if var card = cardEvent(sender: nil, body: msg, timestamp: ts, fallbackSender: SmsParser.PASTE_SENDER) {
+                card.rawHash = rawHashOf(.SMS, SmsParser.PASTE_SENDER, 0, msg.collapseSpaces())
+                // A statement's only date is usually its due date, which isn't when it was sent:
+                // place it 15 days before the due date so payments made before it still count.
+                if card.type == .STATEMENT, let due = card.dueDate, EpochDay.from(ms: card.timestamp, zone: zone) >= due {
+                    card.timestamp = min(now, EpochDay.ms(due - 15, hour: StatementImporter.STATEMENT_HOUR, zone: zone))
+                }
+                cards.append(card)
+                if result.record == nil { continue }
+            }
             switch result {
             case .parsed(var r):
                 r.timeKnown = dated?.timeKnown ?? false
@@ -102,6 +125,6 @@ enum MessageIngest {
                 } else if wasUnparsed { unp.append(msg) } else { ign += 1 }
             }
         }
-        return (recs, unp, ign)
+        return (recs, unp, ign, cards)
     }
 }

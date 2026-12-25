@@ -5,6 +5,7 @@ struct OverviewView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
     @State private var showReview = false
+    @State private var path: [MoneyRoute] = []
 
     var body: some View {
         let views = repo.views
@@ -15,7 +16,7 @@ struct OverviewView: View {
         let overall = repo.budgets["ALL"]
         let reviews = repo.openReviews
 
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 BrandHeader()
                 ScrollView {
@@ -26,6 +27,7 @@ struct OverviewView: View {
                                 Button("Connect SMS & email") { model.showShortcutGuide = true }.brandButton()
                                 Button("Add transactions") { model.tab = .transactions }.buttonStyle(.bordered)
                             }
+                            if !repo.cardEvents.isEmpty { MoneySection() }
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Spent in \(model.month.monthName)").font(.subheadline.weight(.medium))
@@ -45,6 +47,8 @@ struct OverviewView: View {
                                 StatTile(label: "Income", value: Amounts.format(summary.incomePaise), accent: Brand.secondary)
                                 StatTile(label: "Refunds", value: Amounts.format(summary.refundsPaise), accent: Brand.primary)
                             }
+
+                            MoneySection()
 
                             if !reviews.isEmpty {
                                 Button { showReview = true } label: {
@@ -112,6 +116,10 @@ struct OverviewView: View {
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showReview) { NavigationStack { ReviewView() } }
+            .moneyDestinations()
+            .onAppear {
+                if let s = model.demoScreen { path = MoneyRoute.from(s); model.demoScreen = nil }
+            }
         }
     }
 }

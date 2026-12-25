@@ -74,6 +74,12 @@ struct MainTabs: View {
             ImportFileSheet(url: u.url)
         }
         .overlay(alignment: .bottom) { StatusToast() }
+        .alert("Bill reminders", isPresented: Binding(get: { model.askReminderPermission }, set: { if !$0 { model.askReminderPermission = false } })) {
+            Button("Allow") { model.allowReminders() }
+            Button("Not now", role: .cancel) { model.declineReminders() }
+        } message: {
+            Text("Paisa Lens can remind you before a card bill or regular payment is due. Reminders are scheduled on this iPhone; nothing leaves it.")
+        }
     }
 }
 

@@ -15,7 +15,12 @@ enum DemoData {
             return Clock.ms(cal.date(bySettingHour: hour, minute: minute, second: 0, of: d)!)
         }
         func sms(_ sender: String, _ body: String, _ ts: Int64) {
+            if let e = CardAlerts.parse(sender: sender, body: body, timestamp: ts) { repo.addCardEvent(e) }
             if let r = SmsParser.parse(sender: sender, body: body, timestamp: ts).record { repo.ingest(r) }
+        }
+        func dueText(_ daysAhead: Int, _ format: String) -> String {
+            let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = format
+            return f.string(from: cal.date(byAdding: .day, value: daysAhead, to: now)!)
         }
         func upi(_ amount: String, _ who: String, _ daysAgo: Int, _ hour: Int) {
             sms("AD-HDFCBK", "Sent Rs.\(amount) From HDFC Bank A/C *1234 To \(who) On 24/12/26 Ref \(ref()) Not You? Call 18002586161", at(daysAgo, hour))
@@ -25,9 +30,12 @@ enum DemoData {
         for m in 0..<6 {
             let base = m * 30
             sms("AD-AXISBK", "INR 649.00 debited A/c no. XX1234 UPI/P2M/\(ref())/NETFLIX Not you? SMS BLOCKUPI", at(base + 3, 7))
-            sms("VM-HDFCBK", "Rs.85,000.00 credited to A/c XX1234 by NEFT from ACME PVT LTD on 01-12-26", at(base + 1, 10))
+            sms("VM-HDFCBK", "Rs.85,000.00 credited to A/c XX1234 by NEFT from ACME PVT LTD on 01-12-26. Avl Bal Rs.\(Amounts.format(Int64(1_12_340_50 - m * 4_150_00)).dropFirst())", at(base + 1, 10))
             upi("18000.00", "NOBROKER RENT", base + 2, 9)
-            upi("1499.00", "AIRTEL", base + 6, 20)
+            // Airtel went up from ₹1,499 to ₹1,799 this month (shows as a price change in Upcoming).
+            upi(m == 0 ? "1799.00" : "1499.00", "AIRTEL", base + 6, 20)
+            upi("999.00", "JIO FIBER", base + 26, 10)
+            upi("119.00", "SPOTIFY", base + 28, 8)
             if base + 26 > 0 { upi("2200.00", "BESCOM", base + 12, 18) }
             for k in 0..<(m == 0 ? 7 : 4) {
                 let d = base + 1 + k * 4
@@ -35,19 +43,31 @@ enum DemoData {
             }
             upi(String(format: "%d.00", 900 + m * 40), "ZEPTO", base + 5, 11)
             upi(String(format: "%d.00", 1200 + (m % 3) * 300), "BLINKIT", base + 13, 19)
-            sms("BZ-HDFCBK", "Spent Rs.\(2499 + m * 150) On HDFC Bank Card 5678 At AMAZON On 2026-12-24:10:15:00 Bal Rs.48,000", at(base + 9, 15))
+            sms("BZ-HDFCBK", "Spent Rs.\(2499 + m * 150) On HDFC Bank Card 5678 At AMAZON On 2026-12-24:10:15:00", at(base + 9, 15))
             upi(String(format: "%d.00", 350 + m * 20), "UBER INDIA", base + 7, 9)
             upi("500.00", "Ramesh Kumar", base + 10, 13)
         }
         // This month: a spike in shopping, weekend outing, a refund, a self-transfer, card bill.
-        sms("BZ-HDFCBK", "Spent Rs.12,999 On HDFC Bank Card 5678 At FLIPKART On 2026-12-24:10:15:00 Bal Rs.35,000", at(4, 14))
+        sms("BZ-HDFCBK", "Spent Rs.12,999 On HDFC Bank Card 5678 At FLIPKART On 2026-12-24:10:15:00", at(4, 14))
         sms("AD-SBICRD", "Refund of Rs.499 from AMAZON credited to your SBI Credit Card ending 5678", at(2, 12))
         upi("2450.00", "PVR INOX", 3, 19)
         let r = ref()
         sms("AD-HDFCBK", "Sent Rs.10000.00 From HDFC Bank A/C *1234 To SHUBHAM SAVINGS On 24/12/26 Ref \(r)", at(5, 9))
         sms("AD-SBIINB", "Rs.10,000.00 credited to A/c XX9876 on 24-12-26 by IMPS UPI Ref \(r)", at(5, 9, 11))
         sms("AD-HDFCBK", "Sent Rs.15000.00 From HDFC Bank A/C *1234 To CRED Club On 24/12/26 Ref \(ref())", at(6, 21))
-        sms("AD-SBIINB", "Rs.2000 withdrawn from A/c XX1234 at SBI ATM S1AW000123 on 24Dec26. Avl Bal Rs.8000", at(1, 18))
+        sms("AD-SBIINB", "Rs.2000 withdrawn from A/c XX9876 at SBI ATM S1AW000123 on 24Dec26. Avl Bal Rs.18,450", at(1, 18))
+        sms("JD-KOTAKB", "Rs.1,200.00 debited from Kotak Bank a/c XX3321 to VPA dmart@ybl on 24-12-26. Avl bal Rs.24,560.75", at(3, 17))
+        sms("VM-PLUXEE", "Rs. 240.00 spent from Pluxee Meal wallet, card ending 8899 at CAFE COFFEE DAY on 22-12-2026 13:05. Avl bal Rs. 1,960.00", at(2, 13))
+
+        // Two credit cards: ICICI ••4002 statement paid, Axis ••5566 due in 2 days.
+        sms("AD-ICICIT", "Your ICICI Bank Credit Card XX4002 limit has been increased to Rs.1,50,000.", at(60, 11))
+        sms("AD-ICICIT", "Dear Customer, statement for ICICI Bank Credit Card XX4002 has been sent to your email. Total amount of Rs 23,456.00 or minimum amount of Rs 1,200.00 is due by \(dueText(2, "dd-MMM-yy").uppercased()).", at(18, 9))
+        sms("AD-ICICIT", "INR 2,340.00 spent on ICICI Bank Card XX4002 on 20-Oct-26 at IND*AMAZON. Avl Lmt: INR 1,24,204.00. To dispute, call 18002662", at(12, 20))
+        sms("AD-ICICIT", "We have received payment of Rs.23,456.00 towards your ICICI Bank Credit Card XX4002. Your available limit is Rs.1,47,660.00.", at(5, 11))
+        sms("AD-ICICIT", "INR 8,894.00 spent on ICICI Bank Card XX4002 on 20-Oct-26 at CROMA. Avl Lmt: INR 1,38,766.00. To dispute, call 18002662", at(2, 16))
+        sms("AD-AXISBK", "Your Axis Bank Credit Card XX5566 limit has been increased to Rs.1,60,000.", at(90, 11))
+        sms("AD-AXISBK", "Axis Bank Credit Card XX5566 statement for \(dueText(-20, "MMM-yy")): Total amount due INR 31,200.00. Minimum amount due INR 1,560.00. Payment due date \(dueText(2, "dd-MM-yyyy")).", at(3, 8))
+        sms("AD-AXISBK", "Spent INR 1,049\nAxis Bank Card no. XX5566\n24-12-26 20:15:30 IST\nBOOKMYSHOW\nAvl Limit: INR 1,23,456.00", at(1, 20))
         // A pasted message and a statement row that needs confirming (same day, no name).
         let csv = "Date,Narration,Withdrawal Amt.,Deposit Amt.\n\(dmy(at(8, 12))),ECOM PUR 9876 ONLINE,899.00,\n"
         if let row = StatementImporter.import(fileName: "hdfc.csv", content: csv, accountLast4: "1234").records.first {
