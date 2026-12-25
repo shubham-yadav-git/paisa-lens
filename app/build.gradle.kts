@@ -50,6 +50,9 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
             buildConfigField("boolean", "SECURE_SCREENS", "true")
+            // Phones are ARM. x86 copies of SQLCipher (~2.2 MB) only serve emulators and
+            // Intel Chromebooks; debug builds keep them for the x86 emulator.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
     }
     compileOptions {
