@@ -40,6 +40,7 @@ final class Repository: ObservableObject {
         txns = Dictionary(uniqueKeysWithValues: try s.all("txn", as: TxnEntity.self).map { ($0.id, $0) })
         records = Dictionary(uniqueKeysWithValues: try s.all("record", as: RecordEntity.self).map { ($0.id, $0) })
         reviews = Dictionary(uniqueKeysWithValues: try s.all("review", as: ReviewEntity.self).map { ($0.id, $0) })
+        rebuildIndexes()
         unparsed = Dictionary(uniqueKeysWithValues: try s.all("unparsed", as: UnparsedEntity.self).map { ($0.id, $0) })
         overrides = try s.value("overrides", as: [String: Category].self) ?? [:]
         budgets = try s.value("budgets", as: [String: Int64].self) ?? [:]
@@ -70,10 +71,80 @@ final class Repository: ObservableObject {
     /// Bumped by restore and wipe; an undo token from before is void.
     private var generation = 0
 
-    private func putTxn(_ t: TxnEntity) { txns[t.id] = t; dirtyTxn.insert(t.id) }
-    private func putRec(_ r: RecordEntity) { records[r.id] = r; dirtyRec.insert(r.id) }
-    private func putRev(_ r: ReviewEntity) { reviews[r.id] = r; dirtyRev.insert(r.id) }
-    private func deleteTxn(_ id: Int64) { txns[id] = nil; deletedTxn.insert(id) }
+    private func putTxn(_ t: TxnEntity) {
+        if let old = txns[t.id] { unindexTxn(old) }
+        txns[t.id] = t; indexTxn(t); dirtyTxn.insert(t.id)
+    }
+    private func putRec(_ r: RecordEntity) {
+        if let old = records[r.id] { unindexRec(old) }
+        records[r.id] = r; indexRec(r); dirtyRec.insert(r.id)
+    }
+    private func removeRec(_ id: Int64) {
+        if let old = records[id] { unindexRec(old) }
+        records[id] = nil; dirtyRec.insert(id)
+    }
+    private func putRev(_ r: ReviewEntity) { reviews[r.id] = r; maxRevId = max(maxRevId, r.id); dirtyRev.insert(r.id) }
+    private func deleteTxn(_ id: Int64) {
+        if let old = txns[id] { unindexTxn(old) }
+        txns[id] = nil; deletedTxn.insert(id)
+    }
+
+    // MARK: lookup indexes
+    // Ingest used to scan every transaction and record several times per message, so importing
+    // grew with the square of the history. These indexes are kept in step by the put/remove helpers
+    // above and rebuilt whenever the dictionaries are replaced wholesale (load, restore, wipe).
+    private var recIdsByTxn: [Int64: Set<Int64>] = [:]
+    private var recHashCount: [String: Int] = [:]
+    private var txnIdsByRecRef: [String: [Int64: Int]] = [:]   // record ref → txnId → record count
+    private var txnIdsByAmount: [Int64: Set<Int64>] = [:]
+    private var smsRecIdsByText: [String: Set<Int64>] = [:]
+    private var maxTxnId: Int64 = 0, maxRecId: Int64 = 0, maxRevId: Int64 = 0
+
+    private func indexTxn(_ t: TxnEntity) {
+        txnIdsByAmount[t.amountPaise, default: []].insert(t.id)
+        maxTxnId = max(maxTxnId, t.id)
+    }
+    private func unindexTxn(_ t: TxnEntity) {
+        txnIdsByAmount[t.amountPaise]?.remove(t.id)
+        if txnIdsByAmount[t.amountPaise]?.isEmpty == true { txnIdsByAmount[t.amountPaise] = nil }
+    }
+    private func indexRec(_ r: RecordEntity) {
+        recIdsByTxn[r.txnId, default: []].insert(r.id)
+        recHashCount[r.p.rawHash, default: 0] += 1
+        if let ref = r.p.ref { txnIdsByRecRef[ref, default: [:]][r.txnId, default: 0] += 1 }
+        if r.p.source == .SMS { smsRecIdsByText[r.p.raw.collapseSpaces(), default: []].insert(r.id) }
+        maxRecId = max(maxRecId, r.id)
+    }
+    private func unindexRec(_ r: RecordEntity) {
+        recIdsByTxn[r.txnId]?.remove(r.id)
+        if recIdsByTxn[r.txnId]?.isEmpty == true { recIdsByTxn[r.txnId] = nil }
+        if let c = recHashCount[r.p.rawHash] { recHashCount[r.p.rawHash] = c > 1 ? c - 1 : nil }
+        if let ref = r.p.ref, let c = txnIdsByRecRef[ref]?[r.txnId] {
+            txnIdsByRecRef[ref]?[r.txnId] = c > 1 ? c - 1 : nil
+            if txnIdsByRecRef[ref]?.isEmpty == true { txnIdsByRecRef[ref] = nil }
+        }
+        if r.p.source == .SMS {
+            let k = r.p.raw.collapseSpaces()
+            smsRecIdsByText[k]?.remove(r.id)
+            if smsRecIdsByText[k]?.isEmpty == true { smsRecIdsByText[k] = nil }
+        }
+    }
+    private func rebuildIndexes() {
+        recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; smsRecIdsByText = [:]
+        maxTxnId = 0; maxRecId = 0; maxRevId = reviews.keys.max() ?? 0
+        for t in txns.values { indexTxn(t) }
+        for r in records.values { indexRec(r) }
+    }
+
+    #if DEBUG
+    /// Tests: the indexes agree with a full scan.
+    func indexesConsistent() -> Bool {
+        var byTxn: [Int64: Set<Int64>] = [:], hashes: [String: Int] = [:], byAmount: [Int64: Set<Int64>] = [:]
+        for r in records.values { byTxn[r.txnId, default: []].insert(r.id); hashes[r.p.rawHash, default: 0] += 1 }
+        for t in txns.values { byAmount[t.amountPaise, default: []].insert(t.id) }
+        return byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount
+    }
+    #endif
 
     /// Runs `body` and persists everything it touched in one SQLite transaction.
     private func write<T>(_ body: () -> T) -> T {
@@ -126,7 +197,7 @@ final class Repository: ObservableObject {
     var allTxns: [TxnEntity] { cached("allTxns") { txns.values.sorted { $0.timestamp != $1.timestamp ? $0.timestamp > $1.timestamp : $0.id > $1.id } } }
     var views: [TxnView] { cached("views") { allTxns.map { $0.toView() } } }
     func records(of txnId: Int64) -> [RecordEntity] {
-        records.values.filter { $0.txnId == txnId }.sorted { $0.p.timestamp != $1.p.timestamp ? $0.p.timestamp < $1.p.timestamp : $0.id < $1.id }
+        (recIdsByTxn[txnId] ?? []).compactMap { records[$0] }.sorted { $0.p.timestamp != $1.p.timestamp ? $0.p.timestamp < $1.p.timestamp : $0.id < $1.id }
     }
     var openReviews: [ReviewEntity] { reviews.values.filter { !$0.resolved }.sorted { $0.id > $1.id } }
     var openUnparsed: [UnparsedEntity] { unparsed.values.filter { !$0.dismissed }.sorted { $0.timestamp > $1.timestamp } }
@@ -150,7 +221,7 @@ final class Repository: ObservableObject {
         }
     }
 
-    private func hashExists(_ h: String) -> Bool { records.values.contains { $0.p.rawHash == h } }
+    private func hashExists(_ h: String) -> Bool { recHashCount[h] != nil }
 
     /// A pasted message and the same message captured by the Shortcut have different senders and
     /// timestamps, so the matcher would keep both when there's no reference number. Same for one SMS
@@ -159,7 +230,8 @@ final class Repository: ObservableObject {
         guard r.source == .SMS else { return false }
         let text = r.raw.collapseSpaces()
         let wild: Set<String> = [SmsParser.PASTE_SENDER, SmsParser.UNKNOWN_SENDER]
-        return records.values.contains { e in
+        return (smsRecIdsByText[text] ?? []).contains { id in
+            guard let e = records[id] else { return false }
             guard e.p.source == .SMS, e.p.sender != r.sender, wild.contains(e.p.sender) || wild.contains(r.sender) else { return false }
             let pasted = e.p.sender == SmsParser.PASTE_SENDER || r.sender == SmsParser.PASTE_SENDER
             let window: Int64 = pasted ? 36 * 3_600_000 : Matcher.NEAR_DUP_WINDOW_MS
@@ -173,8 +245,8 @@ final class Repository: ObservableObject {
         if hashExists(record.rawHash) || isSameMessageSeen(record) { return .DUPLICATE }
         let window: Int64 = 2 * 86_400_000
         let nr = record.ref.map(Matcher.normRef)
-        let near = txns.values.filter { $0.amountPaise == record.amountPaise && abs($0.timestamp - record.timestamp) <= window }
-        let byRefIds = nr.map { ref in Set(records.values.filter { $0.p.ref == ref }.map(\.txnId)) } ?? []
+        let near = (txnIdsByAmount[record.amountPaise] ?? []).compactMap { txns[$0] }.filter { abs($0.timestamp - record.timestamp) <= window }
+        let byRefIds = nr.map { ref in Set((txnIdsByRecRef[ref] ?? [:]).keys) } ?? []
         var ids = Set(near.map(\.id)); ids.formUnion(byRefIds)
         let cands = ids.sorted().compactMap { id -> Matcher.Candidate? in
             guard let t = txns[id] else { return nil }
@@ -185,7 +257,7 @@ final class Repository: ObservableObject {
         case .duplicate: return .DUPLICATE
         case .new: _ = newTxn(record); return .ADDED
         case .merge(let txnId, _):
-            putRec(.from(id: nextId(records, floor: recFloor), txnId: txnId, record))
+            putRec(.from(id: max(maxRecId, recFloor) + 1, txnId: txnId, record))
             refresh(txnId)
             return .MERGED
         case .link(let otherId, let type):
@@ -208,18 +280,18 @@ final class Repository: ObservableObject {
             return .LINKED
         case .ask(let otherId, let score, let asTransfer):
             let id = newTxn(record)
-            putRev(ReviewEntity(id: nextId(reviews, floor: revFloor), txnId: id, otherTxnId: otherId, asTransfer: asTransfer, score: score))
+            putRev(ReviewEntity(id: max(maxRevId, revFloor) + 1, txnId: id, otherTxnId: otherId, asTransfer: asTransfer, score: score))
             return .ASKED
         }
     }
 
     private func newTxn(_ r: ParsedRecord) -> Int64 {
-        let id = nextId(txns, floor: txnFloor)
+        let id = max(maxTxnId, txnFloor) + 1
         putTxn(TxnEntity(id: id, amountPaise: r.amountPaise, direction: r.direction, kind: r.kind, channel: r.channel,
                          timestamp: r.timestamp, counterparty: r.counterparty,
                          category: Categorizer.categorize(r.counterparty, r.direction, r.kind, overrides: overrides),
                          accountLast4: r.accountLast4, ref: r.ref.map(Matcher.normRef), timeKnown: r.timeKnown))
-        putRec(.from(id: nextId(records, floor: recFloor), txnId: id, r))
+        putRec(.from(id: max(maxRecId, recFloor) + 1, txnId: id, r))
         return id
     }
 
@@ -276,7 +348,7 @@ final class Repository: ObservableObject {
             let old = r.txnId
             if records(of: old).count < 2 { return }
             let p = r.p
-            let id = nextId(txns, floor: txnFloor)
+            let id = max(maxTxnId, txnFloor) + 1
             putTxn(TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
                              timestamp: p.timestamp, counterparty: p.counterparty,
                              category: Categorizer.categorize(p.counterparty, p.direction, p.kind, overrides: overrides),
@@ -428,7 +500,7 @@ final class Repository: ObservableObject {
                 for h in Self.tombstoneHashes(r.p) where deletedHashes[h] == nil {
                     deletedHashes[h] = now; dirtyDeletedHash.insert(h); added.append(h)
                 }
-                records[r.id] = nil; dirtyRec.insert(r.id)
+                removeRec(r.id)
             }
             for rv in revs { reviews[rv.id] = nil; dirtyRev.insert(rv.id) }
             for t in gone { deleteTxn(t.id) }
@@ -505,6 +577,7 @@ final class Repository: ObservableObject {
     func replaceAll(with s: Snapshot) throws {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
+        rebuildIndexes()
         resetSession()
         write {
             for t in s.txns { putTxn(t) }
@@ -520,6 +593,7 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         dismissals = [:]; deletedHashes = [:]
+        rebuildIndexes()
         resetSession()
         version += 1
     }
