@@ -10,6 +10,10 @@
 
 Paisa Lens is an Android app that shows where your money goes. It reads bank SMS alerts, UPI app payment notifications (PhonePe, Google Pay, Paytm, CRED, BHIM…), statements you import and order emails you share. Everything is processed and stored **on your phone**.
 
+## Get it
+- **Android:** Google Play (in review).
+- **iPhone:** free, without the App Store. Sideload it with SideStore or Sideloadly, see **[Install on iPhone](ios/INSTALL.md)**. SideStore source: `https://github.com/shubham-yadav-git/paisa-lens/releases/latest/download/apps.json`
+
 ## Privacy, enforced, not promised
 - **No `INTERNET` permission.** The manifest strips every network permission (`tools:node="remove"`), and CI fails the build if one ever appears in the APK. The app cannot upload anything.
 - **Only what it needs.** SMS from personal numbers are skipped before their text is read. OTPs and promotions are dropped. Notifications from apps other than the listed payment apps are ignored.

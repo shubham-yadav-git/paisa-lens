@@ -1,0 +1,53 @@
+name: iOS sideload build
+
+# Builds an unsigned PaisaLens.ipa and a SideStore/AltStore source, and attaches both
+# to a GitHub release. Trigger: push a tag like ios-v1.0.1, or run it by hand.
+# Free: no Apple Developer account needed; users sign it with their own Apple ID.
+on:
+  push:
+    tags: ['ios-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. ios-v1.0.1)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode on the runner
+        run: |
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X"
+          xcodebuild -version
+      - name: Version from the tag
+        id: v
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#ios-v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Unit tests
+        run: |
+          SIM=$(xcrun simctl list devices available | grep -m1 -oE "iPhone [0-9]+ \(([A-F0-9-]+)\)" | grep -oE "[A-F0-9-]{36}")
+          cd ios && xcodebuild test -project PaisaLens.xcodeproj -scheme PaisaLens -destination "id=$SIM" | grep -E "error:|Executed .* tests|TEST (SUCC|FAIL)"
+      - name: Build unsigned ipa
+        run: |
+          cd ios
+          sed -i '' "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = ${{ steps.v.outputs.version }};/; s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = ${{ steps.v.outputs.build }};/" PaisaLens.xcodeproj/project.pbxproj
+          ./scripts/build-ipa.sh "$GITHUB_WORKSPACE/out"
+      - name: SideStore source
+        run: python3 ios/scripts/make-source.py out/PaisaLens.ipa "${{ steps.v.outputs.version }}" "${{ steps.v.outputs.build }}" "${{ steps.v.outputs.tag }}" out/apps.json
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.v.outputs.tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --title "Paisa Lens for iPhone ${{ steps.v.outputs.version }}" --notes-file ios/RELEASE_NOTES.md
+          gh release upload "$TAG" out/PaisaLens.ipa out/apps.json --clobber
