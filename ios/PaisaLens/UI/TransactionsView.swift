@@ -93,7 +93,10 @@ struct TransactionsView: View {
                 guard case .success(let url) = r else { return }
                 if url.pathExtension.lowercased() == "mbox" {
                     // Email exports need no account digits: import straight away.
-                    if case .message(let m) = model.importFile(url, accountLast4: nil) { model.status = m }
+                    switch model.importFile(url, accountLast4: nil) {
+                    case .message(let m), .statement(let m, _): model.status = m
+                    case .needsPassword, .backup: break
+                    }
                 } else { importURL = url }
             }
         }

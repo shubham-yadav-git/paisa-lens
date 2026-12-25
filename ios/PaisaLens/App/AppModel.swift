@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
             if args.contains("-PLDemoHidden") { DemoData.seedHidden(repo) }
             if args.contains("-PLDemoAccounts") { DemoData.seedAccounts(repo) }
             if args.contains("-PLDemoBillPay") { DemoData.seedBillPayment(repo) }
+            if args.contains("-PLDemoRecon") { DemoData.seedRecon(repo) }
             onboarded = !args.contains("-PLOnboarding")
             if let i = args.firstIndex(of: "-PLTab"), i + 1 < args.count {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
@@ -513,7 +514,92 @@ final class AppModel: ObservableObject {
         }
         var counts = repo.ingestAll(fresh)
         if fresh.count < report.records.count { counts[.DUPLICATE, default: 0] += report.records.count - fresh.count }
-        return .message(Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil]))
+        let msg = Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil])
+        // Kept even when every row was already there, so the report can be reopened.
+        if let id = saveStatementImport(report, fileName: name, accountLast4: acct) { return .statement(msg, id) }
+        return .message(msg)
+    }
+
+    /// The statement's figures (reconciliation spec "Statement meta"), for a statement of one account.
+    func saveStatementImport(_ report: StatementImporter.Report, fileName: String, accountLast4: String?, now: Int64 = Clock.nowMs()) -> Int64? {
+        guard let acct = accountLast4, !report.records.isEmpty else { return nil }
+        let days = report.records.map { EpochDay.from(ms: $0.timestamp, zone: repo.zone) }
+        let key = repo.book.account(acct)?.key ?? AccountKeys.key(acct)
+        return repo.addStatementImport(StatementImport(
+            id: 0, accountKey: key, fileName: fileName, fromDay: days.min(), toDay: days.max(),
+            openingPaise: report.openingPaise, closingPaise: report.closingPaise, rows: report.records.count,
+            skipped: report.skippedRows, skippedLines: report.skippedLines, importedAt: now))
+    }
+
+    // MARK: reconciliation
+
+    /// The report for an account and period, with the statement it was opened from (or one
+    /// imported for that account whose rows fall inside the period).
+    func reconRequest(accountKey: String, period: ReconPeriod) -> ReconRequest {
+        let stmt = repo.statementImports(for: accountKey).first { s in s.period.map { $0.fromDay >= period.fromDay && $0.toDay <= period.toDay } ?? false }
+        return ReconRequest(accountKey: accountKey, period: period, statementId: stmt?.id)
+    }
+
+    func reconRequest(statementId: Int64) -> ReconRequest? {
+        guard let s = repo.statementImports[statementId], let k = s.accountKey, let p = s.period else { return nil }
+        return ReconRequest(accountKey: k, period: p, statementId: s.id)
+    }
+
+    func reconReport(_ req: ReconRequest) -> Reconcile.Report {
+        repo.cached("recon", req) {
+            let book = repo.book
+            let scope = ReconScope(key: req.accountKey, book: book)
+            let txns = Array(repo.txns.values)
+            let recs: (Int64) -> [ParsedRecord] = { self.repo.records(of: $0).map(\.p) }
+            let cards = Set(repo.cardEvents.values.map(\.cardLast4)).union(book.accounts.values.filter { $0.type == .CREDIT_CARD }.map(\.last4))
+            let obs = Reconcile.observations(txns: txns, records: recs, scope: scope, creditCards: cards)
+            return Reconcile.report(scope: scope, period: req.period, txns: txns, records: recs, balances: obs,
+                                    reviews: Array(repo.reviews.values), statement: req.statementId.flatMap { repo.statementImports[$0] },
+                                    kept: repo.reconKept, zone: repo.zone)
+        }
+    }
+
+    /// "✓ reconciled to 30 Nov" for an account (by any of its last4s).
+    func reconciledLabel(_ last4OrKey: String) -> String? {
+        let key = last4OrKey.hasPrefix("acct:") ? last4OrKey : (repo.book.account(last4OrKey)?.key ?? AccountKeys.key(last4OrKey))
+        return repo.reconciled(key).map { "✓ reconciled to \(Fmt.epochDay($0.throughDay))" }
+    }
+
+    func reconMarkFailed(_ id: Int64) {
+        guard let s = repo.markFailed(id) else { return }
+        toast("Marked as failed · excluded") { [weak self] in self?.repo.restore(s) }
+    }
+
+    func reconMove(_ id: Int64, to a: Account) {
+        guard let s = repo.moveTxn(id, toLast4: a.last4) else { return }
+        toast("Moved to \(a.displayName)") { [weak self] in self?.repo.restore(s) }
+    }
+
+    func reconKeep(_ id: Int64) {
+        repo.setKept(id, true)
+        toast("Kept") { [weak self] in self?.repo.setKept(id, false) }
+    }
+
+    /// "Accept difference": an adjustment inside the gap (or the statement's period) closes the chain.
+    func acceptDifference(_ r: Reconcile.Report) {
+        let diff = r.balanceDifferencePaise
+        guard diff != 0 else { return }
+        let ts: Int64
+        if r.statementCheck == nil, let g = r.chainCheck?.gap { ts = g.to.timestamp - 1 }
+        else { ts = EpochDay.ms((r.statementCheck?.period ?? r.period).toDay, hour: StatementImporter.STATEMENT_HOUR, zone: repo.zone) }
+        let id = repo.addAdjustment(accountLast4: AccountKeys.last4(r.scope.key), amountPaise: abs(diff), direction: diff > 0 ? .CREDIT : .DEBIT, timestamp: ts)
+        toast("Adjustment of \(Amounts.format(abs(diff))) added") { [weak self] in self?.repo.deleteTxns([id]) }
+    }
+
+    func markReconciled(_ r: Reconcile.Report) {
+        repo.markReconciled(accountKey: r.scope.key, throughDay: r.throughDay, closingPaise: r.closingPaise)
+        let mark = repo.reconciled(r.scope.key)
+        toast("Reconciled ✓ through \(Fmt.epochDay(r.throughDay))") { [weak self] in if let m = mark { self?.repo.unmarkReconciled(m) } }
+    }
+
+    /// "Add manually" for a skipped statement row: a statement row of its own, so the check closes.
+    func addSkippedRow(_ line: String, statement s: StatementImport, amountPaise: Int64, direction: Direction, day: Int64) -> Repository.Outcome {
+        repo.addStatementRow(line, statement: s, amountPaise: amountPaise, direction: direction, day: day)
     }
 
     /// Google Takeout mail export: streamed; only bank alerts and order confirmations are kept.
@@ -530,7 +616,8 @@ final class AppModel: ObservableObject {
         return "Read \(read) emails. " + Self.describe(counts, total: found.count)
     }
 
-    enum ImportResult { case message(String), needsPassword, backup(URL) }
+    /// `.statement`: imported for one account; the id opens its reconciliation report.
+    enum ImportResult { case message(String), statement(String, Int64), needsPassword, backup(URL) }
 
     static func describe(_ c: [Repository.Outcome: Int], total: Int, extra: [String?] = []) -> String {
         if total == 0 && extra.allSatisfy({ $0 == nil }) { return "Nothing to add." }

@@ -14,12 +14,15 @@ final class SQLiteStore {
     let url: URL
 
     /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
-    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids"]
-    private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids"]
+    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
+                         "reconciliations", "statement_imports"]
+    private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
+                                                    "reconciliations", "statement_imports"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
     /// 2: + dismissals, deleted_hashes (dismiss-delete spec). 3: + accounts, self_ids (my-accounts spec).
-    static let schemaVersion: Int32 = 3
+    /// 4: + reconciliations, statement_imports (reconciliation spec).
+    static let schemaVersion: Int32 = 4
 
     init(url: URL) throws {
         self.url = url
@@ -83,6 +86,30 @@ final class SQLiteStore {
                         createdAt INTEGER NOT NULL)
                     """)
                 try exec("CREATE TABLE IF NOT EXISTS self_ids (value TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, createdAt INTEGER NOT NULL)")
+            }
+            if v < 4 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS reconciliations (
+                        accountKey TEXT NOT NULL,
+                        throughDay INTEGER NOT NULL,
+                        closingPaise INTEGER,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(accountKey, throughDay))
+                    """)
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS statement_imports (
+                        id INTEGER PRIMARY KEY,
+                        accountKey TEXT,
+                        fileName TEXT,
+                        fromDay INTEGER,
+                        toDay INTEGER,
+                        openingPaise INTEGER,
+                        closingPaise INTEGER,
+                        "rows" INTEGER,
+                        skipped INTEGER,
+                        skippedText TEXT,
+                        importedAt INTEGER NOT NULL)
+                    """)
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -319,6 +346,81 @@ final class SQLiteStore {
             let v = sqlite3_column_text(st, 0).map { String(cString: $0) } ?? ""
             guard !v.isEmpty, let k = SelfIdKind(rawValue: sqlite3_column_text(st, 1).map { String(cString: $0) } ?? "") else { continue }
             out.append(SelfId(value: v, kind: k, createdAt: sqlite3_column_int64(st, 2)))
+        }
+        return out
+    }
+
+    // MARK: reconciliations, statement_imports
+
+    private func bindInt(_ st: OpaquePointer, _ i: Int32, _ v: Int64?) {
+        if let v { sqlite3_bind_int64(st, i, v) } else { sqlite3_bind_null(st, i) }
+    }
+
+    func putReconciliation(_ r: Reconciliation) throws {
+        let st = try prepare("INSERT OR REPLACE INTO reconciliations (accountKey, throughDay, closingPaise, createdAt) VALUES (?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, r.accountKey)
+        sqlite3_bind_int64(st, 2, r.throughDay)
+        bindInt(st, 3, r.closingPaise)
+        sqlite3_bind_int64(st, 4, r.createdAt)
+        try step(st)
+    }
+
+    func deleteReconciliation(accountKey: String, throughDay: Int64) throws {
+        let st = try prepare("DELETE FROM reconciliations WHERE accountKey = ? AND throughDay = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, accountKey)
+        sqlite3_bind_int64(st, 2, throughDay)
+        try step(st)
+    }
+
+    func allReconciliations() throws -> [Reconciliation] {
+        let st = try prepare("SELECT accountKey, throughDay, closingPaise, createdAt FROM reconciliations ORDER BY accountKey, throughDay")
+        defer { sqlite3_finalize(st) }
+        var out: [Reconciliation] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let k = sqlite3_column_text(st, 0).map({ String(cString: $0) }) else { continue }
+            out.append(Reconciliation(accountKey: k, throughDay: sqlite3_column_int64(st, 1),
+                                      closingPaise: sqlite3_column_type(st, 2) == SQLITE_NULL ? nil : sqlite3_column_int64(st, 2),
+                                      createdAt: sqlite3_column_int64(st, 3)))
+        }
+        return out
+    }
+
+    func putStatementImport(_ s: StatementImport) throws {
+        let st = try prepare("INSERT OR REPLACE INTO statement_imports (id, accountKey, fileName, fromDay, toDay, openingPaise, closingPaise, \"rows\", skipped, skippedText, importedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_int64(st, 1, s.id)
+        bindText(st, 2, s.accountKey)
+        bindText(st, 3, s.fileName)
+        bindInt(st, 4, s.fromDay)
+        bindInt(st, 5, s.toDay)
+        bindInt(st, 6, s.openingPaise)
+        bindInt(st, 7, s.closingPaise)
+        sqlite3_bind_int64(st, 8, Int64(s.rows))
+        sqlite3_bind_int64(st, 9, Int64(s.skipped))
+        bindText(st, 10, s.skippedText)
+        sqlite3_bind_int64(st, 11, s.importedAt)
+        try step(st)
+    }
+
+    func deleteStatementImport(_ id: Int64) throws {
+        let st = try prepare("DELETE FROM statement_imports WHERE id = ?")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_int64(st, 1, id)
+        try step(st)
+    }
+
+    func allStatementImports() throws -> [StatementImport] {
+        let st = try prepare("SELECT id, accountKey, fileName, fromDay, toDay, openingPaise, closingPaise, \"rows\", skipped, skippedText, importedAt FROM statement_imports ORDER BY id")
+        defer { sqlite3_finalize(st) }
+        func text(_ i: Int32) -> String? { sqlite3_column_type(st, i) == SQLITE_NULL ? nil : sqlite3_column_text(st, i).map { String(cString: $0) } }
+        func int(_ i: Int32) -> Int64? { sqlite3_column_type(st, i) == SQLITE_NULL ? nil : sqlite3_column_int64(st, i) }
+        var out: [StatementImport] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            out.append(StatementImport(id: sqlite3_column_int64(st, 0), accountKey: text(1), fileName: text(2) ?? "", fromDay: int(3), toDay: int(4),
+                                       openingPaise: int(5), closingPaise: int(6), rows: Int(int(7) ?? 0), skipped: Int(int(8) ?? 0),
+                                       skippedLines: StatementImport.lines(fromSkippedText: text(9)), importedAt: int(10) ?? 0))
         }
         return out
     }

@@ -51,7 +51,14 @@ final class PdfImportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         let model = AppModel.shared
         let before = model.repo.txns.count
-        guard case .message(let m) = model.importFile(url, accountLast4: "1234") else { return XCTFail() }
+        guard case .statement(let m, let id) = model.importFile(url, accountLast4: "1234") else { return XCTFail() }
         XCTAssertEqual(model.repo.txns.count - before, 2, m)
+        // The statement's figures are kept for its reconciliation report.
+        let s = try XCTUnwrap(model.repo.statementImports[id])
+        XCTAssertEqual(s.accountKey, "acct:1234")
+        XCTAssertEqual(s.openingPaise, 11_000_00)
+        XCTAssertEqual(s.closingPaise, 95_550_00)
+        XCTAssertEqual(s.rows, 2)
+        XCTAssertEqual(model.reconReport(try XCTUnwrap(model.reconRequest(statementId: id))).statementCheck?.differencePaise, 0)
     }
 }

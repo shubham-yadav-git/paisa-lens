@@ -63,8 +63,8 @@ final class CardEventStoreTests: XCTestCase {
         sqlite3_close(db)
 
         let store = try SQLiteStore(url: dbURL)
-        XCTAssertEqual(try store.userVersion(), 3)
-        XCTAssertEqual(SQLiteStore.schemaVersion, 3)
+        XCTAssertEqual(try store.userVersion(), SQLiteStore.schemaVersion)
+        XCTAssertGreaterThanOrEqual(SQLiteStore.schemaVersion, 3)
         let repo = try Repository(store: store)
         XCTAssertEqual(repo.txns.count, 1)
         XCTAssertEqual(repo.records.count, 1)
@@ -111,7 +111,7 @@ final class CardEventStoreTests: XCTestCase {
         sqlite3_close(db)
 
         let store = try SQLiteStore(url: dbURL)
-        XCTAssertEqual(try store.userVersion(), 3)
+        XCTAssertEqual(try store.userVersion(), SQLiteStore.schemaVersion)
         let repo = try Repository(store: store)
         XCTAssertEqual(repo.txns.count, 1)
         XCTAssertEqual(repo.records.count, 1)

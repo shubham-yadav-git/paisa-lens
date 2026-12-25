@@ -90,6 +90,7 @@ struct ImportFileSheet: View {
     @State private var password = ""
     @State private var needsPassword = false
     @State private var result: String?
+    @State private var statementId: Int64?
     @State private var busy = false
 
     var isBackup: Bool { url.pathExtension.lowercased() == "plb" }
@@ -119,10 +120,19 @@ struct ImportFileSheet: View {
                         Text(needsPassword ? "This PDF is password protected (banks often use your date of birth or customer ID). It's opened on this iPhone only."
                              : (guessed ? "Picked from the account number in the statement. " : "") + "The account helps match statement rows with bank messages you already logged.")
                     }
-                    if let result { Section { Text(result).font(.footnote) } }
+                    if let result {
+                        Section {
+                            Text(result).font(.footnote)
+                            if let id = statementId, let req = model.reconRequest(statementId: id) {
+                                NavigationLink(value: MoneyRoute.reconReport(req)) { Label("Reconcile", systemImage: "checkmark.seal") }
+                            }
+                        }
+                    }
                 }
             }
             .navigationTitle(isBackup ? "Restore backup" : "Import statement").navigationBarTitleDisplayMode(.inline)
+            .moneyDestinations()
+            .drillDestinations()
             .onAppear { if !isBackup { preselect() } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(result == nil ? "Cancel" : "Done") { dismiss() } }
@@ -134,6 +144,7 @@ struct ImportFileSheet: View {
                             let l4 = accountKey.isEmpty ? (last4.isEmpty ? nil : last4) : model.statementAccounts.first { $0.key == accountKey }?.last4
                             switch model.importFile(url, accountLast4: l4, password: needsPassword ? password : nil) {
                             case .message(let m): result = m; model.status = m
+                            case .statement(let m, let id): result = m; statementId = id; model.status = m
                             case .needsPassword:
                                 if needsPassword { result = nil; model.status = "Wrong PDF password." }
                                 needsPassword = true

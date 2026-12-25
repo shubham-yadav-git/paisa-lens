@@ -113,6 +113,62 @@ enum DemoData {
         }
     }
 
+    /// -PLDemoRecon: two imported statements. SBI ••9876 matches the bank messages and is marked
+    /// reconciled; HDFC ••1234 has a skipped row (₹3,000 difference), a row no message had and a
+    /// Zomato payment the statement doesn't show.
+    @MainActor
+    static func seedRecon(_ repo: Repository) {
+        let zone = repo.zone
+        let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
+        func d(_ ago: Int64) -> String {
+            let c = EpochDay.civil(today - ago); return String(format: "%02d/%02d/%04d", c.day, c.month, c.year)
+        }
+        func save(_ rep: StatementImporter.Report, _ file: String, _ l4: String) -> StatementImport? {
+            repo.ingestAll(rep.records)
+            let days = rep.records.map { EpochDay.from(ms: $0.timestamp, zone: zone) }
+            let id = repo.addStatementImport(StatementImport(id: 0, accountKey: AccountKeys.key(l4), fileName: file, fromDay: days.min(), toDay: days.max(),
+                                                             openingPaise: rep.openingPaise, closingPaise: rep.closingPaise, rows: rep.records.count,
+                                                             skipped: rep.skippedRows, skippedLines: rep.skippedLines, importedAt: Clock.nowMs()))
+            return repo.statementImports[id]
+        }
+        let sbi = "Date,Narration,Withdrawal Amt.,Deposit Amt.,Closing Balance\n\(d(5)),IMPS CR SHUBHAM YADAV,,10000.00,20450.00\n\(d(1)),ATM WDL S1AW000123,2000.00,,18450.00\n"
+        if let s = save(StatementImporter.import(fileName: "SBI_statement.csv", content: sbi, accountLast4: "9876", zone: zone), "SBI_statement.csv", "9876"),
+           let to = s.toDay {
+            // The user answered "Same payment?" for the statement row without a reference.
+            let ids = Set(repo.txns.values.filter { $0.accountLast4 == "9876" }.map(\.id))
+            for rv in repo.openReviews where ids.contains(rv.txnId) || ids.contains(rv.otherTxnId) { repo.resolveReview(rv.id, accept: true) }
+            repo.markReconciled(accountKey: "acct:9876", throughDay: to, closingPaise: s.closingPaise)
+        }
+        let hdfc = """
+        HDFC BANK Statement of Account A/c XXXXXXXX1234
+        Date Narration Withdrawal Deposit Balance
+        Opening Balance 60,000.00
+        \(d(6)) UPI-CRED CLUB-cred@axisb 15,000.00 45,000.00
+        \(d(6)) UPI-AIRTEL-airtel@ybl 1,799.00 43,201.00
+        \(d(5)) UPI-SHUBHAM SAVINGS 10,000.00 33,201.00
+        \(d(5)) UPI-ZEPTO-zepto@ybl 900.00 32,301.00
+        \(d(5)) IMPS CHG GST 5.90 32,295.10
+        \(d(5)) ATM WDL NWD 3,000 SPCNA0921
+        Closing Balance 29,295.10
+        """
+        _ = save(PdfStatementParser.parse(fileName: "HDFC_Dec.pdf", text: hdfc, accountLast4: "1234", zone: zone), "HDFC_Dec.pdf", "1234")
+    }
+
+    /// -PLScreen recon | reconClean | reconSetup (after -PLDemoRecon).
+    @MainActor
+    static func reconRoutes(_ name: String?, model: AppModel) -> [MoneyRoute]? {
+        func report(_ key: String) -> [MoneyRoute]? {
+            guard let s = model.repo.statementImports(for: key).first, let r = model.reconRequest(statementId: s.id) else { return nil }
+            return [.accounts, .reconReport(r)]
+        }
+        switch name {
+        case "recon": return report("acct:1234")
+        case "reconClean": return report("acct:9876")
+        case "reconSetup": return [.accounts, .reconcile("acct:1234")]
+        default: return nil
+        }
+    }
+
     /// -PLDemoHidden: a few dismissals so the "Hidden …" rows and lists show.
     @MainActor
     static func seedHidden(_ repo: Repository) {
