@@ -23,6 +23,9 @@ import java.time.YearMonth
 object Alerts {
     private const val CHANNEL = "budgets"
 
+    fun canNotify(context: Context) = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     fun createChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Budget alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -53,11 +56,12 @@ object Alerts {
         app.prefs.budgetAlerted = alerted.joinToString(",")
     }
 
-    private fun notify(context: Context, id: Int, title: String, text: String) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+    private fun notify(context: Context, id: Int, title: String, text: String) = notify(context, CHANNEL, id, title, text)
+
+    fun notify(context: Context, channel: String, id: Int, title: String, text: String) {
+        if (!canNotify(context)) return
         val pi = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(context, CHANNEL)
+        val n = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_lens)
             .setContentTitle(title).setContentText(text)
             .setContentIntent(pi).setAutoCancel(true)

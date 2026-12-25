@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: synthetic data for screenshots. Launch from a cold process:
+     adb shell am start -S -n com.shubhamy.paisalens.debug/com.shubhamy.paisalens.DemoActivity [-e PLOpen balances|cards|upcoming|card:4002]
+     Exported only to the shell (DUMP is a signature/privileged permission other apps can't hold). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name=".DemoActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:theme="@style/Theme.PaisaLens" />
+    </application>
+</manifest>

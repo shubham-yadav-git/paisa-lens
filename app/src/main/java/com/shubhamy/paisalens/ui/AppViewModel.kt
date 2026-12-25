@@ -9,6 +9,7 @@ import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.data.*
 import com.shubhamy.paisalens.ingest.Alerts
 import com.shubhamy.paisalens.ingest.PdfText
+import com.shubhamy.paisalens.ingest.Reminders
 import com.shubhamy.paisalens.ingest.SmsScanner
 import com.shubhamy.paisalens.security.DbKey
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val budgets = dao.observeBudgets().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val unparsed = dao.observeUnparsed().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val sourceCounts = dao.countsBySource().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
+    // From the DAO, not `views` (which starts empty): a paid card must not flash as due on start.
+    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll().map { l -> l.map { it.toView() } }, dao.observeCardEvents(), dao.observeBalanceRows()) { v, events, rows ->
+        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
+
+    private val _billReminders = MutableStateFlow(app.prefs.billReminders)
+    val billReminders: StateFlow<Boolean> = _billReminders
+    /** Notification permission was just granted: run today's check again. */
+    fun notificationsAllowed() {
+        app.prefs.reminderCheckDay = -1
+        Reminders.arm(app)
+    }
+
+    fun setBillReminders(on: Boolean) {
+        app.prefs.billReminders = on
+        _billReminders.value = on
+        Reminders.arm(app)
+    }
 
     val month = MutableStateFlow(YearMonth.now())
 
@@ -229,6 +250,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreBackup(uri: Uri, pass: CharArray) = viewModelScope.launch(Dispatchers.IO) {
         _status.value = try {
             app.contentResolver.openInputStream(uri)?.use { Backup.restore(app.db, pass, it) }
+            // An older backup has no card events: let the next SMS scan look back for them again.
+            app.prefs.cardsBackfilled = false
             "Backup restored"
         } catch (e: Backup.WrongPassphrase) { "Wrong passphrase or not a Paisa Lens backup" }
         catch (e: Exception) { "Restore failed" } finally { pass.fill(' ') }

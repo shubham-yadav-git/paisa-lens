@@ -177,6 +177,10 @@ class Repository(private val db: AppDatabase) {
         dao.insertUnparsed(UnparsedEntity(sender = sender, timestamp = ts, body = body, rawHash = rawHashOf(Source.SMS, sender, ts, body)))
     }
 
+    /** Stores a credit-card statement or limit; the same SMS twice is ignored (rawHash). */
+    suspend fun addCardEvent(event: CardEvent, sender: String, body: String): Boolean =
+        dao.insertCardEvent(CardEventEntity.from(event, rawHashOf(Source.SMS, sender.trim().uppercase(), event.timestamp, body))) != -1L
+
     suspend fun setBudget(category: Category?, paise: Long?) {
         val key = category?.name ?: "ALL"
         if (paise == null || paise <= 0) dao.deleteBudget(key) else dao.putBudget(BudgetEntity(key, paise))
