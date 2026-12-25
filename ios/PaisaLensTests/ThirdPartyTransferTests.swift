@@ -227,3 +227,68 @@ final class ThirdPartyTransferTests: XCTestCase {
         XCTAssertEqual(AccountRules.suggestSelfIds(txns: Array(repo.txns.values), records: { repo.records(of: $0).map(\.p) }, book: repo.book), [])
     }
 }
+
+/// Payment-app CSV exports name the account on every row (PhonePe "XXXXXXXX3531").
+@MainActor
+final class StatementAccountColumnTests: XCTestCase {
+    let zone = TimeZone(identifier: "Asia/Kolkata")!
+    let csv = """
+    Date,Time,Transaction Details,Transaction ID,UTR No.,Type,Account,Amount
+    2026-11-02,20:21,Paid to RAVI KUMAR,T2611022021000000000001,612345678901,Debit,XXXXXXXX1111,450.00
+    2026-11-02,20:40,Received from ASHA SINGH,T2611022040000000000002,612345678902,Credit,XXXXXXXX2222,450.00
+    2026-11-03,09:05,Paid to NIRAJ YADAV,T2611030905000000000003,612345678903,Debit,XXXXXXXX2222,1200.00
+    2026-11-04,18:00,Received from ANKIT TIWARI,T2611041800000000000004,612345678904,Credit,XXXXXXXX1111,300.00
+    """
+
+    func parse(_ text: String, account: String? = nil) -> [ParsedRecord] {
+        StatementImporter.import(fileName: "phonepe.csv", content: text, accountLast4: account, zone: zone).records
+    }
+
+    func testEachRowTakesItsAccount() {
+        XCTAssertEqual(parse(csv).map(\.accountLast4), ["1111", "2222", "2222", "1111"])
+        XCTAssertEqual(parse(csv, account: "9999").map(\.accountLast4), ["1111", "2222", "2222", "1111"], "the row wins")
+        // Found by its contents when the header says something else.
+        XCTAssertEqual(parse(csv.replacingOccurrences(of: ",Account,", with: ",Instrument,")).map(\.accountLast4), ["1111", "2222", "2222", "1111"])
+    }
+
+    func testImportHasNoTransfersAndReimportAddsNothing() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        _ = repo.ingestAll(parse(csv))
+        XCTAssertEqual(repo.txns.count, 4)
+        XCTAssertFalse(repo.allTxns.contains { $0.category == .TRANSFER || $0.transferPeerId != nil })
+        XCTAssertTrue(repo.openReviews.isEmpty)
+        XCTAssertEqual(repo.ingestAll(parse(csv))[.DUPLICATE], 4)
+    }
+
+    /// Rows imported before the account column was read have no account; the other accounts are
+    /// known from elsewhere. Recomputing must not call the row's own account a destination.
+    func testRecomputeOverOldRowsLeavesNoTransfer() throws {
+        let old = parse(csv).map { r in
+            var x = r
+            x.accountLast4 = nil
+            x.rawHash = "old-" + x.rawHash
+            return x
+        }
+        let fresh = try Repository(store: nil, zone: zone)
+        _ = fresh.ingestAll(old)
+        for l4 in ["1111", "2222"] { fresh.saveAccount(AccountRow(key: AccountKeys.key(l4), last4: l4, type: .SAVINGS, createdAt: 0)) }
+        fresh.recomputeAccountRules()
+        XCTAssertEqual(fresh.txns.count, 4)
+        XCTAssertTrue(fresh.allTxns.allSatisfy { $0.accountLast4 == nil && $0.category != .TRANSFER }, "\(fresh.allTxns.map(\.category))")
+    }
+
+    func testOnlyTransferContextNamesAnotherAccount() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        for l4 in ["1111", "2222"] { repo.saveAccount(AccountRow(key: AccountKeys.key(l4), last4: l4, type: .SAVINGS, createdAt: 0)) }
+        func named(_ raw: String, _ counterparty: [String] = []) -> String? {
+            AccountRules.namedAccount([(raw, true)], counterparties: counterparty, own: nil, book: repo.book)?.last4
+        }
+        XCTAssertEqual(named("IMPS TRANSFER TO XXXX2222 REF 1"), "2222")
+        XCTAssertEqual(named("NEFT/XX2222/ref"), "2222")
+        XCTAssertEqual(named("row", ["Self transfer to Kotak Mahindra Bank XX2222"]), "2222")
+        XCTAssertNil(named("2026-11-02,Paid to RAM,Debit,XXXXXXXX2222,450.00"), "a cell of its own")
+        XCTAssertNil(named("Paid to RAVI by State Bank of India XX1111"))
+        XCTAssertNil(named("Rs.5 debited from A/c XX2222"))
+        XCTAssertNil(named("POS PURCHASE XX2222"))
+    }
+}

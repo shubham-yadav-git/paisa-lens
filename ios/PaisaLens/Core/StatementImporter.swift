@@ -26,6 +26,12 @@ enum StatementImporter {
     static let REF_COLS = ["upi ref no", "utr", "utr no", "reference no", "ref no", "chq/ref no", "chq./ref.no.", "reference", "transaction id", "ref"]
     static let BAL_COLS = ["closing balance", "balance", "running balance", "available balance"]
 
+    /// Columns naming the account a row's money left or arrived in (PhonePe: "XXXXXXXX3531").
+    static let ACCOUNT_COLS = ["account", "account no", "paid by", "debited from", "credited to"]
+    private static let MASKED_CELL = Rx(#"^[Xx*•]{2,}\d{3,6}$"#)
+    /// "XXXXXXXX3531", "Kotak Bank XX3531" or a full account number; never a UPI ID.
+    private static let ACCOUNT_CELL = Rx(#"^[^@]*?(\d{3,})$"#)
+
     static func `import`(fileName: String, content: String, accountLast4: String? = nil, zone: TimeZone = .current) -> Report {
         let rows = parseCsv(content)
         let amountish = (DEBIT_COLS + CREDIT_COLS + AMOUNT_COLS).map(norm)
@@ -42,6 +48,17 @@ enum StatementImporter {
         let cDate = col(DATE_COLS), cDesc = col(DESC_COLS), cDebit = col(DEBIT_COLS)
         let cCredit = col(CREDIT_COLS), cAmount = col(AMOUNT_COLS), cType = col(TYPE_COLS)
         let cRef = col(REF_COLS), cBal = col(BAL_COLS)
+        // Named account columns, else any column that is mostly masked account numbers.
+        var accountCols = ACCOUNT_COLS.compactMap { n in header.firstIndex(of: n).map { (col: $0, name: n) } }
+        if accountCols.isEmpty {
+            let data = rows.dropFirst(headerIdx + 1).filter { cDate < $0.count && parseDate($0[cDate].trimmed) != nil }
+            let used: Set<Int> = [cDate, cDesc, cDebit, cCredit, cAmount, cType, cRef, cBal]
+            if let i = header.indices.first(where: { i in
+                if used.contains(i) { return false }
+                let cells = data.compactMap { i < $0.count ? $0[i].trimmed : nil }.filter { !$0.isEmpty }
+                return !cells.isEmpty && cells.filter { MASKED_CELL.contains($0) }.count * 2 > cells.count
+            }) { accountCols = [(i, "account")] }
+        }
 
         var out: [ParsedRecord] = []
         var skipped = 0
@@ -71,8 +88,13 @@ enum StatementImporter {
                 return (r.count >= 9 && r.contains(where: { $0.isNumber }) && !r.allSatisfy({ $0 == "0" })) ? r : nil
             }()
             let rowText = row.joined(separator: ",")
+            // The row's own account wins over the one picked for the whole statement. On money out,
+            // "credited to" is the payee's account; on money in, "paid by" is the payer's.
+            let others = direction == .DEBIT ? ["credited to"] : ["paid by", "debited from"]
+            let rowAccount = accountCols.lazy.filter { !others.contains($0.name) }
+                .compactMap { ACCOUNT_CELL.find(cell($0.col)).map { String($0.g(1).suffix(4)) } }.first
             out.append(record(fileName: fileName, desc: desc, amount: amount, direction: direction, ts: ts,
-                              ref: refCell, accountLast4: accountLast4, balance: money(cell(cBal)).map { abs($0) }, rowText: rowText))
+                              ref: refCell, accountLast4: rowAccount ?? accountLast4, balance: money(cell(cBal)).map { abs($0) }, rowText: rowText))
         }
         let ends = Reconcile.balanceEnds(out)
         return Report(records: out, skippedRows: skipped, headerFound: true, skippedLines: StatementImport.capped(skippedLines),

@@ -348,19 +348,48 @@ enum AccountRules {
     /// Kinds that can be one side of a transfer between your accounts.
     static let PAIR_KINDS: Set<Kind> = [.PAYMENT, .BILL_PAYMENT, .WALLET_TOPUP]
 
-    /// Another of your accounts named in the text, other than the transaction's own (by root).
+    /// Words that, just before a masked number, say money moved to or from it. "by" and "from" come
+    /// before the account that paid, so the nearest of these words decides.
+    private static let CONTEXT_WORDS = Rx(#"\b(to|trf|tfr|transfer(?:red)?|self|imps|neft|rtgs|by|from)\b"#, ignoreCase: true)
+    private static let CONTEXT_CHARS = 25
+    private static let CELL_SEPARATORS: Set<Character> = [",", ";", "\t", "|"]
+
+    /// Where the masked number at `range` sits in a raw message or statement row. A number filling
+    /// a whole CSV cell is the row's own account, and one after "by" / "from" is who paid: neither
+    /// names another account. `needsWord`: a transfer word must come before it.
+    private static func namesDestination(_ text: String, _ range: NSRange, needsWord: Bool) -> Bool {
+        let s = text as NSString
+        let before = s.substring(to: range.location), after = s.substring(from: range.location + range.length)
+        let pad = CharacterSet(charactersIn: " \"")
+        let left = before.trimmingCharacters(in: pad).last, right = after.trimmingCharacters(in: pad).first
+        if left.map(CELL_SEPARATORS.contains) ?? true && right.map(CELL_SEPARATORS.contains) ?? true { return false }
+        let window = String(before.suffix(CONTEXT_CHARS))
+        guard let word = CONTEXT_WORDS.findAll(window).last?.g(1).lowercased() else { return !needsWord }
+        return word != "by" && word != "from"
+    }
+
+    /// Another of your accounts named by the records, other than the transaction's own (by root):
+    /// any masked number in a payee / payer name, or one in transfer context in the raw text. A
+    /// loan or credit card is named by "for / towards …" too, unless a statement row has no account.
     /// Debit cards and unknown-type cards are never a destination: "POS 4160XXXX5678" is the card used.
-    static func namedAccount(_ texts: [String], own: String?, book: AccountBook) -> Account? {
+    static func namedAccount(_ records: [(raw: String, statement: Bool)], counterparties: [String], own: String?, book: AccountBook) -> Account? {
         if book.accounts.isEmpty { return nil }
         let ownRoot = own.flatMap { book.root($0)?.key }
-        for t in texts {
-            for m in MASKED.findAll(t) {
-                let digits = m.g(1)
-                guard let r = book.root(digits), book.isMine(digits), r.key != ownRoot else { continue }
-                if r.type == .DEBIT_CARD || (r.type == .OTHER && !r.typeSetByUser) { continue }
-                if let o = own, book.same(o, digits) { continue }
-                return r
+        func other(_ digits: String) -> Account? {
+            guard let r = book.root(digits), book.isMine(digits), r.key != ownRoot else { return nil }
+            if r.type == .DEBIT_CARD || (r.type == .OTHER && !r.typeSetByUser) { return nil }
+            if let o = own, book.same(o, digits) { return nil }
+            return r
+        }
+        for x in records {
+            for m in MASKED.findAll(x.raw) {
+                guard let r = other(m.g(1)) else { continue }
+                let lender = r.type == .LOAN || r.type == .CREDIT_CARD
+                if namesDestination(x.raw, m.range, needsWord: !lender || (own == nil && x.statement)) { return r }
             }
+        }
+        for t in counterparties {
+            for m in MASKED.findAll(t) { if let r = other(m.g(1)) { return r } }
         }
         return nil
     }
@@ -409,8 +438,8 @@ enum AccountRules {
             if book.isNotMine(p.accountLast4) || !ownMine { peerIsSomeoneElse = true }
             else { target = book.root(p.accountLast4) }
         } else if ownMine && PAIR_KINDS.contains(t.kind) {
-            let texts = records.map(\.raw) + records.compactMap(\.counterparty)
-            target = namedAccount(texts, own: t.accountLast4, book: book)
+            target = namedAccount(records.map { ($0.raw, $0.source == .STATEMENT) }, counterparties: records.compactMap(\.counterparty),
+                                  own: t.accountLast4, book: book)
         }
         let isSelf = PAIR_KINDS.contains(t.kind) && ownMine &&
             (records.contains { book.isSelf($0.counterparty) } || book.isSelf(t.counterparty))
@@ -491,7 +520,9 @@ enum AccountRules {
         let names = side.counterparties
         if names.contains(where: { SELF_TRANSFER.contains($0) || book.isSelf($0) }) { return .ownAccount }
         if let o = other.flatMap({ book.root($0)?.key }),
-           namedAccount(names + side.texts, own: side.accountLast4, book: book)?.key == o { return .ownAccount }
+           namedAccount(side.texts.map { ($0, side.statement) }, counterparties: names, own: side.accountLast4, book: book)?.key == o {
+            return .ownAccount
+        }
         let thirdParty = names.contains { n in
             isRealName(n) && !MASKED.findAll(n).contains { book.account($0.g(1)) != nil && book.isMine($0.g(1)) }
         }
