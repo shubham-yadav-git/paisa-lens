@@ -24,9 +24,10 @@ struct TxnEntity: Codable, Equatable, Identifiable {
 
     var displayName: String { Categorizer.displayName(counterparty) }
 
-    func toView() -> TxnView {
+    func toView(book: AccountBook = .empty) -> TxnView {
         TxnView(id: id, amountPaise: amountPaise, direction: direction, kind: kind, category: category,
-                merchant: displayName, timestamp: timestamp, channel: channel, timeKnown: timeKnown, excluded: excluded, accountLast4: accountLast4)
+                merchant: displayName, timestamp: timestamp, channel: channel, timeKnown: timeKnown, excluded: excluded, accountLast4: accountLast4,
+                notMine: book.isNotMine(accountLast4), accountName: book.displayName(accountLast4))
     }
 }
 

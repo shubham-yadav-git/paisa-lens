@@ -13,11 +13,23 @@ struct AccountBalance: Identifiable, Equatable {
     let balancePaise: Int64
     /// Timestamp of the record the balance came from.
     let asOf: Int64
-    var isMealCard: Bool { Banks.isMealCard(bank) }
+    /// The user's nickname for the account.
+    var nickname: String? = nil
+    /// Type from My accounts (nil: not known).
+    var type: AccountType? = nil
+    /// The account and the debit cards linked to it: its drill-down includes them all.
+    var members: Set<String> = []
+    var isMealCard: Bool { Banks.isMealCard(bank) || type == .MEAL_CARD || type == .WALLET }
     var id: String { last4 }
+    var shortName: String { "\(bank) ••\(last4)" }
+    /// Nickname when set (tight rows).
+    var displayName: String { nickname ?? shortName }
     /// The account's transactions, all time (the balance itself comes from the bank's message).
     var filter: TxnFilter {
-        TxnFilter(accountLast4: last4, title: "\(bank) ••\(last4)", subtitle: "All transactions · balance \(Amounts.format(balancePaise)) per the bank's latest message")
+        var f = TxnFilter(accountLast4: members.count > 1 ? nil : last4, title: nickname.map { "\($0) (\(shortName))" } ?? shortName,
+                          subtitle: "All transactions · balance \(Amounts.format(balancePaise)) per the bank's latest message")
+        if members.count > 1 { f.accounts = members; f.subtitle = "With linked cards · balance \(Amounts.format(balancePaise)) per the bank's latest message" }
+        return f
     }
 }
 
@@ -25,6 +37,8 @@ struct BalancesSummary: Equatable {
     /// Bank accounts, largest balance first.
     let accounts: [AccountBalance]
     let mealCards: [AccountBalance]
+    /// Loan accounts whose outstanding amount a message gave (not in the bank total).
+    var loans: [AccountBalance] = []
     let bankTotalPaise: Int64
     let cardDuesPaise: Int64
     /// Bank balances minus card dues; nil when there are no bank balances (the line is hidden).
@@ -38,26 +52,38 @@ enum Balances {
     /// `records` with a balance and a last4; `cardLast4s` are known credit cards (their "Bal" is
     /// a limit, not money you have). `cardDuesPaise` is the unpaid credit-card total.
     /// `hiddenAccounts`: last4s the user hid ("Hide this account"): left out of the list and net worth.
+    /// `book`: the user's accounts. "Not mine" accounts are left out; a linked debit card's
+    /// balance message counts for its bank account (newest per account, so once in net worth);
+    /// accounts the user typed as credit cards never show; loans show as outstanding.
     static func compute(records: [ParsedRecord], cardLast4s: Set<String> = [], cardDuesPaise: Int64 = 0,
-                        hiddenAccounts: Set<String> = [], now: Int64) -> BalancesSummary {
+                        hiddenAccounts: Set<String> = [], now: Int64, book: AccountBook = .empty) -> BalancesSummary {
         var newest: [String: ParsedRecord] = [:]
         for r in records {
             guard let l4 = r.accountLast4, r.balancePaise != nil, !hiddenAccounts.contains(l4) else { continue }
+            if book.isNotMine(l4) { continue }
             // A card alert on a known credit card: its "Bal" is the limit. A bank account that
             // happens to share the last four digits still shows.
             if r.channel == .CARD && cardLast4s.contains(l4) { continue }
+            let root = book.root(l4)
+            if let a = root, a.typeSetByUser, a.type == .CREDIT_CARD { continue }
+            let key = root?.last4 ?? l4
+            if hiddenAccounts.contains(key) { continue }
             // Newest wins; on a tie the later record in the list wins.
-            if let cur = newest[l4], cur.timestamp > r.timestamp { continue }
-            newest[l4] = r
+            if let cur = newest[key], cur.timestamp > r.timestamp { continue }
+            newest[key] = r
         }
-        let all = newest.values.compactMap { r -> AccountBalance? in
+        let all = newest.compactMap { key, r -> AccountBalance? in
             guard now - r.timestamp <= STALE_DAYS * DAY_MS else { return nil }
-            return AccountBalance(last4: r.accountLast4!, bank: Banks.displayName(sender: r.sender, body: r.raw),
-                                  balancePaise: r.balancePaise!, asOf: r.timestamp)
+            let a = book.account(key)
+            return AccountBalance(last4: key, bank: a?.bank ?? Banks.displayName(sender: r.sender, body: r.raw),
+                                  balancePaise: r.balancePaise!, asOf: r.timestamp, nickname: a?.nickname,
+                                  type: a?.type, members: book.members(of: key))
         }.sorted { $0.balancePaise != $1.balancePaise ? $0.balancePaise > $1.balancePaise : $0.last4 < $1.last4 }
-        let banks = all.filter { !$0.isMealCard }
+        let loans = all.filter { $0.type == .LOAN }
+        let held = all.filter { $0.type != .LOAN }
+        let banks = held.filter { !$0.isMealCard }
         let total = banks.reduce(Int64(0)) { $0 + $1.balancePaise }
-        return BalancesSummary(accounts: banks, mealCards: all.filter(\.isMealCard), bankTotalPaise: total,
+        return BalancesSummary(accounts: banks, mealCards: held.filter(\.isMealCard), loans: loans, bankTotalPaise: total,
                                cardDuesPaise: cardDuesPaise, netWorthPaise: banks.isEmpty ? nil : total - cardDuesPaise)
     }
 
@@ -100,8 +126,14 @@ struct CardSummary: Identifiable, Equatable {
     var cycleSince: Int64 = 0
     /// The payments counted in `paidPaise`.
     var paidIds: [Int64] = []
+    /// The user's nickname for the card (My accounts).
+    var nickname: String? = nil
     var id: String { last4 }
-    var title: String { "\(issuer) ••\(last4)" }
+    var shortTitle: String { "\(issuer) ••\(last4)" }
+    /// Nickname when set, else "HDFC ••1234".
+    var title: String { nickname ?? shortTitle }
+    /// Detail screens: "Travel card (HDFC ••1234)".
+    var fullTitle: String { nickname.map { "\($0) (\(shortTitle))" } ?? shortTitle }
 
     /// "Spent since the statement" / "in the last 30 days".
     var cycleFilter: TxnFilter {
@@ -119,9 +151,10 @@ enum Cards {
     private static let CRED = Rx(#"\bcred\b"#, ignoreCase: true)
 
     /// One summary per card last4 that has any card event; cards with an unpaid due date first.
-    static func summaries(events: [CardEvent], txns: [TxnEntity], now: Int64, zone: TimeZone = .current) -> [CardSummary] {
+    /// `book`: cards marked "Not mine" are left out (dues, Upcoming, reminders); nicknames are applied.
+    static func summaries(events: [CardEvent], txns: [TxnEntity], now: Int64, zone: TimeZone = .current, book: AccountBook = .empty) -> [CardSummary] {
         let today = EpochDay.from(ms: now, zone: zone)
-        let byCard = events.orderedGroups { $0.cardLast4 }
+        let byCard = events.filter { !book.isNotMine($0.cardLast4) }.orderedGroups { $0.cardLast4 }
         let out = byCard.map { (last4, list) -> CardSummary in
             let sorted = list.sorted { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
             // A later "is due" reminder for the same due date is the same bill: keep the first one,
@@ -133,7 +166,7 @@ enum Cards {
             let avail = sorted.last { $0.type == .LIMIT }?.amountPaise
             var status: CardPayStatus? = nil, paid: Int64 = 0, remaining: Int64 = 0, paidIds: [Int64] = []
             if let s = statement {
-                let p = paidTxns(statement: s, issuer: issuer, txns: txns)
+                let p = paidTxns(statement: s, issuer: issuer, txns: txns, book: book)
                 paid = p.reduce(Int64(0)) { $0 + $1.amountPaise }
                 paidIds = p.map(\.id)
                 status = self.status(totalDuePaise: s.amountPaise, paidPaise: paid)
@@ -145,7 +178,7 @@ enum Cards {
                 cycleSpendPaise: cycleSpend(last4: last4, since: statement?.timestamp ?? (now - 30 * DAY_MS), txns: txns),
                 creditLimitPaise: credit, availableLimitPaise: avail,
                 utilisation: utilisation(creditLimitPaise: credit, availableLimitPaise: avail),
-                cycleSince: statement?.timestamp ?? (now - 30 * DAY_MS), paidIds: paidIds)
+                cycleSince: statement?.timestamp ?? (now - 30 * DAY_MS), paidIds: paidIds, nickname: book.nickname(last4))
         }
         return out.enumerated().sorted { a, b in
             let ka = sortKey(a.element), kb = sortKey(b.element)
@@ -173,15 +206,30 @@ enum Cards {
     }
 
     /// The payments `paidSince` adds up.
-    static func paidTxns(statement s: CardEvent, issuer: String, txns: [TxnEntity]) -> [TxnEntity] {
-        let after = txns.filter { $0.timestamp > s.timestamp && !$0.excluded && $0.kind == .BILL_PAYMENT }
-        let credits = after.filter { $0.direction == .CREDIT && $0.accountLast4 == s.cardLast4 }
+    /// With `book`: a CARD_BILL (account-rule) payment counts too: the card's own credit, a debit
+    /// linked to it, or, when it is the user's only card, any card-bill debit from a bank account.
+    static func paidTxns(statement s: CardEvent, issuer: String, txns: [TxnEntity], book: AccountBook = .empty) -> [TxnEntity] {
+        let byId = book.isEmpty ? [:] : Dictionary(uniqueKeysWithValues: txns.map { ($0.id, $0) })
+        func onCard(_ l4: String?) -> Bool { l4 == s.cardLast4 || (l4.map { book.same($0, s.cardLast4) } ?? false) && !book.isEmpty }
+        let isBill: (TxnEntity) -> Bool = { $0.kind == .BILL_PAYMENT || (!book.isEmpty && $0.category == .CARD_BILL) }
+        let after = txns.filter { $0.timestamp > s.timestamp && !$0.excluded && isBill($0) }
+        let credits = after.filter { $0.direction == .CREDIT && onCard($0.accountLast4) }
         if credits.reduce(Int64(0), { $0 + $1.amountPaise }) > 0 { return credits }
         let issuerWord = issuer == CardAlerts.UNKNOWN_ISSUER ? nil : Rx("\\b" + NSRegularExpression.escapedPattern(for: issuerKeyword(issuer)) + "\\b", ignoreCase: true)
         // A debit that another card reported receiving (same amount within 3 days) paid that card.
-        let otherCardCredits = txns.filter { $0.kind == .BILL_PAYMENT && $0.direction == .CREDIT && !$0.excluded && $0.accountLast4 != s.cardLast4 }
+        let otherCardCredits = txns.filter { isBill($0) && $0.direction == .CREDIT && !$0.excluded && !onCard($0.accountLast4) }
+        let onlyCard = book.mineCreditCards.count == 1 && book.mineCreditCards[0].last4 == s.cardLast4
         return after.filter { t in
-            guard t.direction == .DEBIT, let cp = t.counterparty, CRED.contains(cp) || (issuerWord?.contains(cp) ?? false) else { return false }
+            guard t.direction == .DEBIT else { return false }
+            // Someone else's account paying: not counted (the drill-down leaves it out too).
+            if book.isNotMine(t.accountLast4) { return false }
+            // A bank debit the parser filed under the card ("from A/c XX1234 towards Card XX4002").
+            if !book.isEmpty && t.accountLast4 == s.cardLast4 && t.category == .CARD_BILL { return true }
+            // A purchase on a credit card never pays a card bill.
+            if !book.isEmpty && (onCard(t.accountLast4) || book.rootType(t.accountLast4) == .CREDIT_CARD) { return false }
+            if let p = t.transferPeerId, let peer = byId[p] { return onCard(peer.accountLast4) }
+            let byName = t.counterparty.map { CRED.contains($0) || (issuerWord?.contains($0) ?? false) } ?? false
+            guard byName || (onlyCard && t.category == .CARD_BILL) else { return false }
             return !otherCardCredits.contains { $0.amountPaise == t.amountPaise && abs($0.timestamp - t.timestamp) <= 3 * 86_400_000 }
         }
     }
@@ -194,7 +242,8 @@ enum Cards {
 
     /// PAYMENT debits on the card since `since` (exclusive).
     static func cycleSpend(last4: String, since: Int64, txns: [TxnEntity]) -> Int64 {
-        txns.filter { $0.accountLast4 == last4 && $0.direction == .DEBIT && $0.kind == .PAYMENT && !$0.excluded && $0.timestamp > since }
+        // Exact last4: purchases are recorded on the card itself.
+        txns.filter { $0.accountLast4 == last4 && $0.direction == .DEBIT && $0.kind == .PAYMENT && $0.category != .CARD_BILL && !$0.excluded && $0.timestamp > since }
             .reduce(Int64(0)) { $0 + $1.amountPaise }
     }
 
@@ -289,7 +338,7 @@ enum Upcoming {
             guard let s = c.statement, let due = s.dueDate, c.status != .paid, c.remainingPaise > 0 else { continue }
             let days = Int(due - today)
             guard inWindow(days) else { continue }
-            out.append(UpcomingItem(id: "card.\(c.last4)", title: "\(c.issuer) card ••\(c.last4)", amountPaise: c.remainingPaise,
+            out.append(UpcomingItem(id: "card.\(c.last4)", title: c.nickname.map { "\($0) bill" } ?? "\(c.issuer) card ••\(c.last4)", amountPaise: c.remainingPaise,
                                     dueDay: due, days: days, group: group(days: days, dueDay: due, today: today),
                                     cardLast4: c.last4, intervalDays: nil, priceChange: nil, history: c.allFilter))
         }
@@ -367,8 +416,9 @@ enum ReminderPlan {
             if dismissed.hidesCard(c.last4) || dismissed.hidesBill(DismissalKeys.card(c.last4), day: due) { continue }
             let minText = s.minDuePaise.flatMap { $0 > 0 ? " (minimum \(Amounts.format($0)))" : nil } ?? ""
             for d in [3, 1] {
-                add("card.\(c.last4).\(due).d\(d)", "\(c.issuer) card bill due \(d == 1 ? "tomorrow" : "in \(d) days")",
-                    "\(Amounts.format(c.remainingPaise)) due on \(dayLabel(due))\(minText) for card ••\(c.last4).", due - Int64(d))
+                let what = c.nickname.map { "\($0) (card ••\(c.last4))" } ?? "card ••\(c.last4)"
+                add("card.\(c.last4).\(due).d\(d)", "\(c.nickname ?? "\(c.issuer) card") bill due \(d == 1 ? "tomorrow" : "in \(d) days")",
+                    "\(Amounts.format(c.remainingPaise)) due on \(dayLabel(due))\(minText) for \(what).", due - Int64(d))
             }
         }
         for u in upcoming where !u.isCardBill && u.amountPaise >= MIN_RECURRING_PAISE && !dismissed.hides(u) {

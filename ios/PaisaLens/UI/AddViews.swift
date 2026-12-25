@@ -84,6 +84,9 @@ struct ImportFileSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var last4 = ""
+    /// Key of the account picked; "" = "Other account…" (type the digits).
+    @State private var accountKey = ""
+    @State private var guessed = false
     @State private var password = ""
     @State private var needsPassword = false
     @State private var result: String?
@@ -99,28 +102,42 @@ struct ImportFileSheet: View {
                     RestoreBackupSection(url: url) { dismiss() }
                 } else {
                     Section {
-                        TextField("Last 4 digits of the account (optional)", text: $last4).keyboardType(.numberPad)
+                        let choices = model.statementAccounts
+                        if !choices.isEmpty {
+                            Picker("Account", selection: $accountKey) {
+                                ForEach(choices) { a in Text(a.displayName == a.shortName ? a.shortName : "\(a.displayName) ••\(a.last4)").tag(a.key) }
+                                Text("Other account…").tag("")
+                            }
+                        }
+                        if accountKey.isEmpty {
+                            TextField("Last 4 digits of the account (optional)", text: $last4).keyboardType(.numberPad)
+                        }
                         if needsPassword {
-                            SecureField("PDF password", text: $password)
+                            SecureField("PDF password", text: $password).onSubmit { preselect() }
                         }
                     } footer: {
                         Text(needsPassword ? "This PDF is password protected (banks often use your date of birth or customer ID). It's opened on this iPhone only."
-                             : "The account number helps match statement rows with bank messages you already logged.")
+                             : (guessed ? "Picked from the account number in the statement. " : "") + "The account helps match statement rows with bank messages you already logged.")
                     }
                     if let result { Section { Text(result).font(.footnote) } }
                 }
             }
             .navigationTitle(isBackup ? "Restore backup" : "Import statement").navigationBarTitleDisplayMode(.inline)
+            .onAppear { if !isBackup { preselect() } }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(result == nil ? "Cancel" : "Done") { dismiss() } }
                 if !isBackup && result == nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Import") {
-                            switch model.importFile(url, accountLast4: last4.isEmpty ? nil : last4, password: needsPassword ? password : nil) {
+                            // A locked PDF: guess the account once the password is known.
+                            if accountKey.isEmpty && last4.isEmpty && needsPassword && !password.isEmpty { preselect() }
+                            let l4 = accountKey.isEmpty ? (last4.isEmpty ? nil : last4) : model.statementAccounts.first { $0.key == accountKey }?.last4
+                            switch model.importFile(url, accountLast4: l4, password: needsPassword ? password : nil) {
                             case .message(let m): result = m; model.status = m
                             case .needsPassword:
                                 if needsPassword { result = nil; model.status = "Wrong PDF password." }
                                 needsPassword = true
+                                preselect()
                             case .backup: break
                             }
                         }
@@ -128,6 +145,13 @@ struct ImportFileSheet: View {
                 }
             }
         }
+    }
+
+    /// Picks the account whose number the statement prints ("XXXXXXXX1234"), if it's one of yours.
+    private func preselect() {
+        guard result == nil, let a = model.statementAccountGuess(url, password: needsPassword ? password : nil) else { return }
+        accountKey = a.key
+        guessed = true
     }
 }
 

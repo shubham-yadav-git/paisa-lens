@@ -55,6 +55,12 @@ struct PrivacyView: View {
                         }
                     }
 
+                    Section("Your accounts") {
+                        NavigationLink(value: MoneyRoute.accounts) {
+                            row("person.crop.rectangle.stack", "My accounts", "Name your accounts, set their type, link debit cards, mark family accounts as not yours, and add your names and UPI IDs.")
+                        }
+                    }
+
                     Section("What's stored on this iPhone") {
                         row("internaldrive", "\(repo.txns.count) transactions",
                             "From \(counts[.SMS] ?? 0) bank messages, \(counts[.STATEMENT] ?? 0) statement rows, \(counts[.MANUAL] ?? 0) manual entries, \(counts[.ORDER] ?? 0) orders")
@@ -103,6 +109,8 @@ struct PrivacyView: View {
             }
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
+            .moneyDestinations()
+            .drillDestinations()
             .sheet(isPresented: $askExportPass) {
                 PassphraseSheet(confirm: true) { pass in
                     do {

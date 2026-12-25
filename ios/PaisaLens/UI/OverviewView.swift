@@ -124,12 +124,13 @@ struct OverviewView: View {
                                 }
                             }
 
-                            if !summary.byChannel.isEmpty {
+                            if !summary.byAccount.isEmpty {
+                                // By account display name (linked cards under their account), else channel.
                                 SectionTitle("How you paid")
-                                let max = summary.byChannel.first?.1 ?? 1
-                                ForEach(Array(summary.byChannel.enumerated()), id: \.offset) { i, c in
-                                    NavigationLink(value: summary.channelFilter(c.0)) {
-                                        BarRow(label: c.0.label, value: c.1, max: max, color: Brand.series[(i + 4) % Brand.series.count]).contentShape(Rectangle())
+                                let max = summary.byAccount.first?.1 ?? 1
+                                ForEach(Array(summary.byAccount.prefix(6).enumerated()), id: \.offset) { i, c in
+                                    NavigationLink(value: summary.accountFilter(c.0)) {
+                                        BarRow(label: c.0, value: c.1, max: max, color: Brand.series[(i + 4) % Brand.series.count]).contentShape(Rectangle())
                                     }.buttonStyle(.plain)
                                 }
                             }

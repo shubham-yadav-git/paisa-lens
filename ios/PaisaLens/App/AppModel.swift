@@ -58,6 +58,8 @@ final class AppModel: ObservableObject {
         if isDemo {
             DemoData.seed(repo)
             if args.contains("-PLDemoHidden") { DemoData.seedHidden(repo) }
+            if args.contains("-PLDemoAccounts") { DemoData.seedAccounts(repo) }
+            if args.contains("-PLDemoBillPay") { DemoData.seedBillPayment(repo) }
             onboarded = !args.contains("-PLOnboarding")
             if let i = args.firstIndex(of: "-PLTab"), i + 1 < args.count {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
@@ -108,7 +110,7 @@ final class AppModel: ObservableObject {
 
     /// Every card, hidden ones included (the "Hidden cards" list).
     var allCardSummaries: [CardSummary] {
-        repo.cached("allCardSummaries") { Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs()) }
+        repo.cached("allCardSummaries") { Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs(), book: repo.book) }
     }
 
     /// Cards the user hasn't hidden: the Credit cards section, net worth, Upcoming and reminders.
@@ -135,8 +137,110 @@ final class AppModel: ObservableObject {
         repo.cached("balances", cards.map(\.last4)) {
             Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p),
                              cardLast4s: Set(repo.cardEvents.values.map(\.cardLast4)),
-                             cardDuesPaise: Cards.duesPaise(cards), hiddenAccounts: repo.dismissalSet().hiddenAccounts, now: Clock.nowMs())
+                             cardDuesPaise: Cards.duesPaise(cards), hiddenAccounts: repo.dismissalSet().hiddenAccounts, now: Clock.nowMs(),
+                             book: repo.book)
         }
+    }
+
+    // MARK: my accounts
+
+    /// Every account the app has seen or the user added, with transaction counts and last seen.
+    var accounts: [Account] {
+        repo.cached("accountsList") {
+            let book = repo.book
+            var count: [String: Int] = [:], last: [String: Int64] = [:]
+            for t in repo.txns.values {
+                guard let k = book.account(t.accountLast4)?.key else { continue }
+                count[k, default: 0] += 1
+                last[k] = max(last[k] ?? 0, t.timestamp)
+            }
+            for e in repo.cardEvents.values { let k = AccountKeys.key(e.cardLast4); last[k] = max(last[k] ?? 0, e.timestamp) }
+            return book.accounts.values.map { a in
+                var x = a; x.txnCount = count[a.key] ?? 0; x.lastSeen = last[a.key]; return x
+            }.sorted { a, b in
+                a.group != b.group ? AccountGroup.allCases.firstIndex(of: a.group)! < AccountGroup.allCases.firstIndex(of: b.group)!
+                    : (a.txnCount != b.txnCount ? a.txnCount > b.txnCount : a.key < b.key)
+            }
+        }
+    }
+
+    func account(_ key: String) -> Account? { accounts.first { $0.key == key } }
+
+    /// The stored row for an account, or a fresh one from what was detected.
+    func row(for a: Account) -> AccountRow {
+        repo.accountRows[a.key] ?? AccountRow(key: a.key, last4: a.last4, createdAt: Clock.nowMs())
+    }
+
+    /// "Updated 12 transactions" with Undo (puts the previous row back and recomputes).
+    func saveAccount(_ row: AccountRow) {
+        let before = repo.accountRows[row.key]
+        let n = repo.saveAccount(row)
+        let msg = n == 0 ? "Saved" : "Updated \(n) transaction\(n == 1 ? "" : "s")"
+        toast(msg) { [weak self] in
+            guard let self else { return }
+            let m = self.repo.setAccountRow(row.key, before)
+            self.status = m == 0 ? "Undone" : "Undone · \(m) transaction\(m == 1 ? "" : "s") updated"
+        }
+    }
+
+    /// Manual account (bank, last4 3–6 digits, type, nickname). Returns an error text or nil.
+    func addAccount(bank: String, last4: String, type: AccountType, nickname: String) -> String? {
+        let l4 = last4.trimmed
+        guard AccountKeys.validLast4(l4) else { return "Enter 3 to 6 digits." }
+        let key = AccountKeys.key(l4)
+        if repo.book.accounts[key] != nil { return "That account is already in the list." }
+        saveAccount(AccountRow(key: key, last4: l4, bank: bank.trimmed.isEmpty ? nil : bank.trimmed, type: type,
+                               nickname: nickname.trimmed.isEmpty ? nil : nickname, manual: true, createdAt: Clock.nowMs()))
+        return nil
+    }
+
+    func deleteAccount(_ key: String) {
+        guard let before = repo.accountRows[key], repo.deleteAccount(key) else { return }
+        toast("Account deleted") { [weak self] in self?.repo.setAccountRow(key, before) }
+    }
+
+    func addSelfId(_ text: String) {
+        guard let id = SelfId.make(text) else { return }
+        if repo.selfIds[id.value] != nil { status = "Already added"; return }
+        let n = repo.addSelfId(id)
+        toast(n == 0 ? "Added \(id.value)" : "Added \(id.value) · updated \(n) transaction\(n == 1 ? "" : "s")") { [weak self] in
+            self?.repo.removeSelfId(id.value)
+        }
+    }
+
+    func removeSelfId(_ id: SelfId) {
+        let n = repo.removeSelfId(id.value)
+        toast(n == 0 ? "Removed \(id.value)" : "Removed \(id.value) · updated \(n) transaction\(n == 1 ? "" : "s")") { [weak self] in
+            self?.repo.addSelfId(id)
+        }
+    }
+
+    /// Names and UPI IDs seen on both sides of transfers between your accounts.
+    var selfIdSuggestions: [SelfId] {
+        repo.cached("selfIdSuggestions") {
+            AccountRules.suggestSelfIds(txns: Array(repo.txns.values), records: { self.repo.records(of: $0).map(\.p) }, book: repo.book)
+        }
+    }
+
+    /// Statement import: the user's accounts to pick from (not credit cards).
+    var statementAccounts: [Account] { AccountRules.statementChoices(repo.book) }
+
+    /// Account to preselect for a statement file, from the account number printed in it. Reads the
+    /// file without importing it; a locked PDF needs its password first.
+    func statementAccountGuess(_ url: URL, password: String? = nil) -> Account? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let text: String
+        if url.pathExtension.lowercased() == "pdf" {
+            guard case .text(let t) = PdfText.extract(url, password: password) else { return nil }
+            text = t
+        } else {
+            guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? h.close() }
+            let data = (try? h.read(upToCount: 16_384)) ?? Data()
+            text = String(decoding: data, as: UTF8.self)
+        }
+        return AccountRules.preselect(text, choices: statementAccounts)
     }
 
     // MARK: delete, dismiss, hide
@@ -181,11 +285,11 @@ final class AppModel: ObservableObject {
     }
 
     func hideAccount(_ last4: String) {
-        dismiss(DismissalKeys.account(last4), .HIDE_ACCOUNT, message: "Account ••\(last4) hidden")
+        dismiss(DismissalKeys.account(last4), .HIDE_ACCOUNT, message: "\(repo.book.account(last4)?.displayName ?? "Account ••\(last4)") hidden")
     }
 
     func hideCard(_ last4: String) {
-        dismiss(DismissalKeys.card(last4), .HIDE_CARD, message: "Card ••\(last4) hidden")
+        dismiss(DismissalKeys.card(last4), .HIDE_CARD, message: "\(repo.book.nickname(last4) ?? "Card ••\(last4)") hidden")
     }
 
     /// Active dismissals in a group, newest first.
@@ -207,6 +311,7 @@ final class AppModel: ObservableObject {
         switch d.kind {
         case .HIDE_ACCOUNT:
             let l4 = DismissalKeys.last4(d.key) ?? d.key
+            if let a = repo.book.account(l4), a.nickname != nil || a.bank != "Account" { return a.fullName }
             let rec = repo.records.values.filter { $0.p.accountLast4 == l4 }.max { $0.p.timestamp < $1.p.timestamp }
             return rec.map { "\(Banks.displayName(sender: $0.p.sender, body: $0.p.raw)) ••\(l4)" } ?? "Account ••\(l4)"
         case .HIDE_CARD: return cardName(DismissalKeys.last4(d.key) ?? d.key)
@@ -372,7 +477,8 @@ final class AppModel: ObservableObject {
             // Files opened via the share sheet are copied into Documents/Inbox; don't keep them.
             if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
         }
-        let acct = accountLast4.flatMap { (3...4).contains($0.count) ? $0 : nil }
+        // Manual accounts may have up to 6 digits; rows store the last 4 like SMS do.
+        let acct = accountLast4.flatMap { AccountKeys.validLast4($0) ? String($0.suffix(4)) : nil }
         let name = url.lastPathComponent
         let report: StatementImporter.Report
         if url.pathExtension.lowercased() == "pdf" {
@@ -400,7 +506,13 @@ final class AppModel: ObservableObject {
                 return .message("Couldn't find Date / Debit / Credit columns in this file.")
             }
         }
-        let counts = repo.ingestAll(report.records)
+        // The row hash includes the account: rows imported before without one are the same rows.
+        let fresh = report.records.filter { r in
+            guard r.accountLast4 != nil else { return true }
+            return !repo.knowsHash(rawHashOf(.STATEMENT, "", r.timestamp, r.raw.lowercased()))
+        }
+        var counts = repo.ingestAll(fresh)
+        if fresh.count < report.records.count { counts[.DUPLICATE, default: 0] += report.records.count - fresh.count }
         return .message(Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil]))
     }
 

@@ -22,6 +22,8 @@ enum Matcher {
         let kind: Kind
         let timestamp: Int64
         let records: [ParsedRecord]
+        /// Already one side of a transfer link.
+        var linked: Bool = false
         var refs: Set<String> { Set(records.compactMap { $0.ref.map(Matcher.normRef) }) }
         var sources: Set<Source> { Set(records.map(\.source)) }
         var accounts: Set<String> { Set(records.compactMap(\.accountLast4)) }
@@ -44,7 +46,9 @@ enum Matcher {
 
     private static let OFFSET_KINDS: Set<Kind> = [.REVERSAL, .REFUND]
 
-    static func decide(_ record: ParsedRecord, _ candidates: [Candidate], zone: TimeZone = .current) -> Decision {
+    /// `book`: the user's accounts. Empty (tests, no accounts known) keeps the original behaviour:
+    /// a possible self-transfer is only suggested.
+    static func decide(_ record: ParsedRecord, _ candidates: [Candidate], zone: TimeZone = .current, book: AccountBook = .empty) -> Decision {
         // 1. duplicates of an already stored raw record
         for c in candidates {
             for r in c.records {
@@ -80,7 +84,7 @@ enum Matcher {
         var best: (Candidate, Int)? = nil
         var tie = false
         for c in candidates {
-            guard let s = score(record, c, normRef: ref, zone: zone) else { continue }
+            guard let s = score(record, c, normRef: ref, zone: zone, book: book) else { continue }
             if best == nil || s > best!.1 { best = (c, s); tie = false } else if s == best!.1 { tie = true }
         }
         if let (c, s) = best {
@@ -88,26 +92,37 @@ enum Matcher {
             if s >= ASK { return .ask(txnId: c.txnId, score: s) }
         }
 
-        // 4. possible self-transfer between two own accounts
-        if let acct = record.accountLast4, record.source == .SMS {
-            if let c = candidates.first(where: { c in
+        // 4. a transfer between two of the user's accounts: linked when both are known to be theirs
+        // and only one transaction fits (spec my-accounts §5.1), otherwise suggested as before.
+        if let acct = record.accountLast4 {
+            if !book.isEmpty {
+                let me = AccountRules.Side(record)
+                let fits = candidates.filter { c in
+                    let o = AccountRules.Side(id: c.txnId, c)
+                    return record.direction == .DEBIT ? AccountRules.canPair(debit: me, credit: o, book: book, zone: zone)
+                                                      : AccountRules.canPair(debit: o, credit: me, book: book, zone: zone)
+                }
+                if fits.count == 1 { return .link(txnId: fits[0].txnId, type: .TRANSFER) }
+            }
+            if record.source == .SMS, let c = candidates.first(where: { c in
                 c.direction == record.direction.opposite && c.amountPaise == record.amountPaise &&
                     abs(c.timestamp - record.timestamp) <= LIVE_WINDOW_MS &&
-                    !c.accounts.isEmpty && !c.accounts.contains(acct)
+                    !c.accounts.isEmpty && !c.accounts.contains(where: { book.same($0, acct) }) &&
+                    !(book.isNotMine(acct) && c.accounts.allSatisfy(book.isNotMine))
             }) { return .ask(txnId: c.txnId, score: ASK, asTransfer: true) }
         }
         return .new
     }
 
     /// Nil when the record cannot be the same payment as `c`.
-    static func score(_ r: ParsedRecord, _ c: Candidate, normRef: String?, zone: TimeZone) -> Int? {
+    static func score(_ r: ParsedRecord, _ c: Candidate, normRef: String?, zone: TimeZone, book: AccountBook = .empty) -> Int? {
         if r.amountPaise != c.amountPaise || r.direction != c.direction { return nil }
         // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
         // Different statement files (a PhonePe statement and a bank statement) are different feeds.
         if c.records.contains(where: { sameFeed($0, r) }) { return nil }
         // two different reference numbers mean two different payments
         if let nr = normRef, !c.refs.isEmpty, !c.refs.contains(nr) { return nil }
-        if let a = r.accountLast4, !c.accounts.isEmpty, !c.accounts.contains(where: { sameAccount($0, a) }) { return nil }
+        if let a = r.accountLast4, !c.accounts.isEmpty, !c.accounts.contains(where: { book.same($0, a) }) { return nil }
 
         let statementInvolved = r.source == .STATEMENT || c.sources.contains(.STATEMENT)
         let orderInvolved = r.source == .ORDER || c.sources.contains(.ORDER)
@@ -125,7 +140,7 @@ enum Matcher {
             score += 50
             if dt <= 2 * 60_000 { score += 15 }
         }
-        if let a = r.accountLast4, c.accounts.contains(where: { sameAccount($0, a) }) { score += 15 }
+        if let a = r.accountLast4, c.accounts.contains(where: { book.same($0, a) }) { score += 15 }
         let names = c.records.compactMap(\.counterparty)
         let nameSim = r.counterparty.flatMap { n in names.map { Similarity.merchant(n, $0) }.max() } ?? 0.0
         score += nameSim >= 0.8 ? 25 : (nameSim >= 0.5 ? 15 : 0)
@@ -138,11 +153,6 @@ enum Matcher {
 
     private static func sameFeed(_ a: ParsedRecord, _ b: ParsedRecord) -> Bool {
         a.source == b.source && (a.source != .STATEMENT || a.sender.caseInsensitiveCompare(b.sender) == .orderedSame)
-    }
-
-    private static func sameAccount(_ a: String, _ b: String) -> Bool {
-        let n = min(a.count, b.count, 4)
-        return n >= 3 && a.suffix(n) == b.suffix(n)
     }
 
     static func dayOf(_ ts: Int64, _ zone: TimeZone) -> Int {

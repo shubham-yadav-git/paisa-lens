@@ -14,8 +14,12 @@ struct TxnView: Equatable {
     var timeKnown: Bool = true
     var excluded: Bool = false
     var accountLast4: String? = nil
+    /// On an account marked "Not mine": listed under it, never counted (docs/specs/my-accounts.md §5.5).
+    var notMine: Bool = false
+    /// Display name of the account it was paid from (root of a linked card), when known.
+    var accountName: String? = nil
 
-    var counts: Bool { !excluded && kind != .FAILED }
+    var counts: Bool { !excluded && !notMine && kind != .FAILED }
     var isSpend: Bool { counts && direction == .DEBIT && category.isSpending }
     var isRefund: Bool { counts && direction == .CREDIT && category == .REFUND }
     var isIncome: Bool { counts && direction == .CREDIT && category == .INCOME }
@@ -34,6 +38,9 @@ struct MonthSummary {
     var zone: TimeZone = .current
     /// The month's spending rows (for exact-name merchant and channel drill-downs).
     var spends: [TxnView] = []
+    /// "How you paid": by account display name (a linked card under its account); rows without an
+    /// account by channel.
+    var byAccount: [(String, Int64)] = []
 
     // Drill-down filters for each number this summary shows (docs/specs/drill-down.md).
     private func f(_ basis: TxnBasis, _ title: String) -> TxnFilter { TxnFilter.month(month, zone: zone, basis: basis, title: title) }
@@ -53,6 +60,11 @@ struct MonthSummary {
     func channelFilter(_ ch: Channel) -> TxnFilter {
         var x = f(.spend, "Paid by \(ch.label)"); x.ids = Set(spends.filter { $0.channel == ch }.map(\.id)); return x
     }
+    /// A `byAccount` row.
+    func accountFilter(_ name: String) -> TxnFilter {
+        var x = f(.spend, "Paid from \(name)"); x.ids = Set(spends.filter { Self.payKey($0) == name }.map(\.id)); return x
+    }
+    static func payKey(_ t: TxnView) -> String { t.accountName ?? t.channel.label }
 }
 
 struct Recurring: Equatable, Identifiable {
@@ -108,7 +120,8 @@ struct Insights {
             topMerchants: Array(Self.sumDesc(spends) { $0.merchant }.prefix(10)),
             byChannel: Self.sumDesc(spends) { $0.channel },
             txnCount: inMonth.filter(\.counts).count,
-            zone: zone, spends: spends
+            zone: zone, spends: spends,
+            byAccount: Self.sumDesc(spends) { MonthSummary.payKey($0) }
         )
     }
 

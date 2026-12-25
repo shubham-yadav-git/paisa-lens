@@ -51,6 +51,8 @@ struct TxnFilter: Hashable, Identifiable {
     /// `Similarity.key` of the merchant, as recurring and patterns group them. "Unknown" never matches.
     var merchantKey: String? = nil
     var accountLast4: String? = nil
+    /// An account with its linked cards (my-accounts spec): any of these last4s.
+    var accounts: Set<String>? = nil
     /// ISO weekday, Monday = 1 ... Sunday = 7.
     var weekday: Int? = nil
     /// Local hour range [hourFrom, hourTo); wraps past midnight when hourFrom > hourTo (22..4 =
@@ -74,6 +76,7 @@ struct TxnFilter: Hashable, Identifiable {
         if let k = kinds, !k.contains(t.kind) { return false }
         if let c = category, t.category != c { return false }
         if let a = accountLast4, t.accountLast4 != a { return false }
+        if let s = accounts, !(t.accountLast4.map(s.contains) ?? false) { return false }
         if !basis.includes(t) { return false }
         if let w = weekday, Self.isoWeekday(t.timestamp, cal) != w { return false }
         if hourFrom != nil || hourTo != nil {

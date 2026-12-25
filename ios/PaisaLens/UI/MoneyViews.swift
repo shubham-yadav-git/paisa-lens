@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Screens reachable from Overview: balances, credit cards and upcoming bills.
 enum MoneyRoute: Hashable {
-    case balances, cards, card(String), upcoming, hidden(HiddenGroup)
+    case balances, cards, card(String), upcoming, hidden(HiddenGroup), accounts, account(String)
 
     /// DEBUG -PLScreen values (screenshots).
     static func from(_ s: String?) -> [MoneyRoute] {
@@ -13,6 +13,9 @@ enum MoneyRoute: Hashable {
         case "upcoming": return [.upcoming]
         case "hidden": return [.upcoming, .hidden(.upcoming)]
         case "hiddenCards": return [.cards, .hidden(.cards)]
+        case "accounts", "accountsYou": return [.accounts]
+        case "accountEditor": return [.accounts, .account("")]
+        case "accountEditorCard": return [.accounts, .account("acct:5678")]
         default: return []
         }
     }
@@ -117,7 +120,7 @@ struct MoneySection: View {
     private func balanceRow(_ a: AccountBalance, now: Int64) -> some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("\(a.bank) ••\(a.last4)").font(.subheadline)
+                Text(a.displayName).font(.subheadline).lineLimit(1)
                 Text(Balances.ageLabel(asOf: a.asOf, now: now)).font(.caption2).foregroundStyle(Brand.muted)
             }
             Spacer()
@@ -172,7 +175,12 @@ struct BalancesView: View {
                 Section("Bank accounts") { ForEach(bal.accounts) { hideable($0, now) } }
             }
             if !bal.mealCards.isEmpty {
-                Section("Meal card") { ForEach(bal.mealCards) { hideable($0, now) } }
+                Section("Wallets & meal cards") { ForEach(bal.mealCards) { hideable($0, now) } }
+            }
+            if !bal.loans.isEmpty {
+                Section {
+                    ForEach(bal.loans) { hideable($0, now) }
+                } header: { Text("Loans") } footer: { Text("Outstanding per the lender's latest message. Not in net worth.") }
             }
             HiddenRow(group: .accounts)
             Section {} footer: {
@@ -181,6 +189,11 @@ struct BalancesView: View {
         }
         .navigationTitle("Balances").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink(value: MoneyRoute.accounts) { Label("My accounts", systemImage: "person.crop.rectangle.stack") }
+            }
+        }
     }
 
     private func hideable(_ a: AccountBalance, _ now: Int64) -> some View {
@@ -196,8 +209,8 @@ struct BalancesView: View {
     private func row(_ a: AccountBalance, _ now: Int64) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(a.bank) ••\(a.last4)").font(.subheadline.weight(.medium))
-                Text(Balances.ageLabel(asOf: a.asOf, now: now)).font(.caption).foregroundStyle(Brand.muted)
+                Text(a.nickname.map { "\($0) (\(a.shortName))" } ?? a.shortName).font(.subheadline.weight(.medium)).lineLimit(2)
+                Text(Balances.ageLabel(asOf: a.asOf, now: now) + (a.members.count > 1 ? " · with linked card" : "")).font(.caption).foregroundStyle(Brand.muted)
             }
             Spacer()
             Text(Amounts.format(a.balancePaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
@@ -307,7 +320,7 @@ struct CardDetailView: View {
                     Text("Hidden cards leave the Credit cards list, net worth, Upcoming and reminders. Nothing is deleted; show it again from Hidden cards.")
                 }
             }
-            .navigationTitle(c.title).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(c.fullTitle).navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
         } else {
             Text("Card not found").foregroundStyle(Brand.muted)
@@ -391,6 +404,8 @@ extension View {
             case .card(let l4): CardDetailView(last4: l4)
             case .upcoming: UpcomingView()
             case .hidden(let g): HiddenListView(group: g)
+            case .accounts: MyAccountsView()
+            case .account(let k): AccountEditorView(key: k)
             }
         }
     }

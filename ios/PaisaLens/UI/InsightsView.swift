@@ -111,6 +111,7 @@ struct InsightsView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showBudgets) { NavigationStack { BudgetsView() } }
             .drillDestinations()
+            .moneyDestinations()
             .onAppear {
                 #if DEBUG
                 if let s = model.demoScreen, s.hasPrefix("drillMonth") || s.hasPrefix("drillPat") { showOverview = s.hasPrefix("drillPat") }
