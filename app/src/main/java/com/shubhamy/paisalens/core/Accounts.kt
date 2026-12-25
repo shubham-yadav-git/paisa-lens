@@ -216,18 +216,22 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
     }
 
     /** One of the user's other MINE accounts named in a narration ("TRANSFER TO XXXX9876"); never the row's own account. */
-    fun namedAccount(narration: String, ownLast4: String?): Account? {
-        if (narration.isBlank()) return null
-        for (m in MASKED.findAll(narration)) {
-            val digits = m.groupValues[1]
-            val a = find(digits)?.takeIf { it.mine && Matcher.sameAccount(it.last4, digits) } ?: continue
-            if (ownLast4 != null && same(a.last4, ownLast4)) continue
+    fun namedAccount(narration: String, ownLast4: String?): Account? = namedAccounts(narration, ownLast4).firstOrNull()
+
+    /** Every such account, in the order named. */
+    fun namedAccounts(narration: String, ownLast4: String?): Sequence<Account> {
+        if (narration.isBlank()) return emptySequence()
+        return MASKED.findAll(narration).mapNotNull { m ->
+            val a = mineEndingIn(m.groupValues[1]) ?: return@mapNotNull null
             // "from A/c XX1234 via Debit Card XX9999": a card is how money left, not where it went.
-            if (a.type == AccountType.DEBIT_CARD) continue
-            return a
+            a.takeUnless { ownLast4 != null && same(it.last4, ownLast4) || it.type == AccountType.DEBIT_CARD }
         }
-        return null
     }
+
+    /** [text] names any account of the user's ("XX2459"). */
+    fun namesMine(text: String): Boolean = MASKED.findAll(text).any { mineEndingIn(it.groupValues[1]) != null }
+
+    private fun mineEndingIn(digits: String): Account? = find(digits)?.takeIf { it.mine && Matcher.sameAccount(it.last4, digits) }
 
     internal fun hasLoan() = hasMineLoan
 
@@ -265,6 +269,8 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
  */
 object AccountRules {
     private const val DAY = 86_400_000L
+    /** Bump when a rule change must be applied to stored data. 1: account rules; 2: third-party evidence (5a). */
+    const val VERSION = 2
     const val CARD_PAYMENT_WINDOW_MS = 3 * DAY
     private val NO_PAIR = setOf(Kind.FAILED, Kind.REFUND, Kind.REVERSAL, Kind.CASHBACK)
     private val CARD_GIVEBACK = Regex("""waiver|waived|reward|redemption|redeem|surcharge|merchant ?credit|chargeback|dispute|credit ?adj|cashback|refund""", RegexOption.IGNORE_CASE)
@@ -391,13 +397,66 @@ object AccountRules {
     /** One side of a possible own-account transfer. */
     data class Side(val id: Long, val amountPaise: Long, val direction: Direction, val kind: Kind, val last4: String?, val timestamp: Long,
                     /** Statement rows only (no time of day). */
-                    val statementOnly: Boolean)
+                    val statementOnly: Boolean,
+                    /** Every name / VPA the transaction and its records carry. */
+                    val counterparties: List<String> = emptyList(),
+                    /** Each record's raw text. */
+                    val narrations: List<String> = emptyList())
+
+    /** What one side of a possible own-account transfer says about where the money went / came from. */
+    enum class TransferEvidence { OWN_ACCOUNT, THIRD_PARTY, NONE }
+
+    /** Words that alone name nobody (accounts spec 5a; same list on iOS). */
+    private val GENERIC = Regex("""(?<![\p{L}])(?:a/c|upi|imps|neft|rtgs|transfer|trf|ft|to|from|by|self|own|account)(?![\p{L}])""", RegexOption.IGNORE_CASE)
+    private val MASK_OR_DIGITS = Regex("""(?<![\p{L}])[xX*•]+(?![\p{L}])|(?<![\p{L}])[xX*•]*\d+|\d+""")
+    private val SELF_TRANSFER = Regex("""(?:^|[\n,|\t])\s*"?self[\s\-]*transfer""", RegexOption.IGNORE_CASE)
+
+    /** A real name or merchant: something is left after generic words, numbers, masks and bank names. */
+    fun isRealName(counterparty: String): Boolean =
+        Banks.removeNames(counterparty).replace(GENERIC, " ").replace(MASK_OR_DIGITS, " ").any(Char::isLetter)
+
+    /**
+     * Accounts spec 5a, for the side on [ownLast4] against the other account [peerLast4]:
+     * OWN_ACCOUNT when it names that account, says "Self transfer" or carries one of the user's
+     * names / UPI IDs; else THIRD_PARTY when a counterparty is a real name that is neither the
+     * user nor one of their accounts; else NONE.
+     */
+    fun transferEvidence(counterparties: List<String>, narrations: List<String>, ownLast4: String?, peerLast4: String?, book: AccountBook): TransferEvidence {
+        val texts = counterparties + narrations
+        if (texts.any { SELF_TRANSFER.containsMatchIn(it) } || book.isSelf(counterparties, narrations.joinToString("\n")) ||
+            peerLast4 != null && texts.any { t -> book.namedAccounts(t, ownLast4).any { book.same(it.last4, peerLast4) } } ||
+            namesWallet(texts, book.find(peerLast4))
+        ) return TransferEvidence.OWN_ACCOUNT
+        val third = counterparties.any { isRealName(it) && !book.isSelf(listOf(it)) && !book.namesMine(it) }
+        return if (third) TransferEvidence.THIRD_PARTY else TransferEvidence.NONE
+    }
+
+    /** A top-up names the wallet it goes to ("ADD MONEY PAYTM"), not its number: that is naming the other account (rule 3). */
+    private fun namesWallet(texts: List<String>, peer: Account?): Boolean {
+        val name = peer?.takeIf { it.mine && it.type.isWalletLike }?.bank?.takeIf { it.length >= 3 && it != "Account" } ?: return false
+        val word = Regex("""(?<![\p{L}])${Regex.escape(name)}(?![\p{L}])""", RegexOption.IGNORE_CASE)
+        return texts.any { word.containsMatchIn(it) }
+    }
+
+    /**
+     * True when [a] and [b] must not be auto-linked, or asked about, as an own-account transfer:
+     * one went to / came from somebody else and neither says it's the user's own. Money arriving
+     * on a credit card is a bill payment (rule 2), matched on amount and date: not judged here.
+     */
+    fun thirdPartyBlocks(a: Side, b: Side, book: AccountBook): Boolean {
+        val credit = if (a.direction == Direction.CREDIT) a else b
+        if (book.type(credit.last4) == AccountType.CREDIT_CARD) return false
+        val ea = transferEvidence(a.counterparties, a.narrations, a.last4, b.last4, book)
+        val eb = transferEvidence(b.counterparties, b.narrations, b.last4, a.last4, book)
+        if (ea == TransferEvidence.OWN_ACCOUNT || eb == TransferEvidence.OWN_ACCOUNT) return false
+        return ea == TransferEvidence.THIRD_PARTY || eb == TransferEvidence.THIRD_PARTY
+    }
 
     /**
      * Rule 1: a debit on one MINE account and a credit of the same amount on another MINE account
      * within the live window (statement rows: same or next day) are one transfer. A credit-card
      * payment (credit on the card) may come up to 3 days after the bank debit. A purchase on a
-     * credit card is never half of a transfer.
+     * credit card is never half of a transfer, and third-party evidence blocks the link ([thirdPartyBlocks]).
      */
     fun canPair(a: Side, b: Side, book: AccountBook, zone: ZoneId = ZoneId.systemDefault()): Boolean {
         if (!book.enabled) return false
@@ -408,6 +467,7 @@ object AccountRules {
         if (!book.isMine(la) || !book.isMine(lb) || book.same(la, lb)) return false
         val (debit, credit) = if (a.direction == Direction.DEBIT) a to b else b to a
         if (book.type(debit.last4) == AccountType.CREDIT_CARD) return false
+        if (thirdPartyBlocks(a, b, book)) return false
         val dt = abs(a.timestamp - b.timestamp)
         return when {
             book.type(credit.last4) == AccountType.CREDIT_CARD -> dt <= CARD_PAYMENT_WINDOW_MS
@@ -479,7 +539,8 @@ object SelfIdSuggestions {
             for (cp in s.counterparties) {
                 val kind = SelfId.kindOf(cp)
                 val v = SelfId.normalize(cp, kind) ?: continue
-                if (v.length < 3 || v in have || v.all { it.isDigit() || it == ' ' }) continue
+                // "Self transfer to Kotak Mahindra Bank XX2222" or a bank's name is not the user's name.
+                if (v.length < 3 || v in have || !AccountRules.isRealName(cp) || cp.startsWith("self transfer", ignoreCase = true)) continue
                 out.putIfAbsent(v, SelfId(v, kind))
             }
         }

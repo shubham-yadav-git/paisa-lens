@@ -113,6 +113,9 @@ class Repository(
                 // A merge that moves the payment (account, day, amount, kind) changes what was reconciled.
                 if (before != null && (after == null || before.accountLast4 != after.accountLast4 || before.amountPaise != after.amountPaise ||
                         before.kind != after.kind || dayOf(before.timestamp) != dayOf(after.timestamp))) clearMarks(listOfNotNull(before, after), book)
+                // A new name on one side of a transfer (or of a transfer question) may be somebody else's.
+                if (record.counterparty != null && after != null && (after.transferPeerId != null ||
+                        dao.allReviews().any { !it.resolved && it.asTransfer && (it.txnId == after.id || it.otherTxnId == after.id) })) recomputeLocked()
                 Outcome.MERGED
             }
             is Decision.Link -> {
@@ -891,7 +894,8 @@ class Repository(
      *
      *  - Transfer links: a link backed by a shared reference number or by the user accepting
      *    "Is this a transfer?" is the user's / the bank's and is kept. Any other link was made by the
-     *    account rules and is dropped when a side is now "Not mine" or both sides became one account.
+     *    account rules and is dropped when a side is now "Not mine", both sides became one account,
+     *    or third-party evidence blocks it ([AccountRules.thirdPartyBlocks]; open questions too).
      *    New qualifying pairs are linked one-to-one; a pair the user said no to never is. An open
      *    question about a pair that gets linked is removed, and asked again if the link goes away.
      *  - Categories: [AccountRules.category] for every row whose category the user didn't pick.
@@ -918,12 +922,20 @@ class Repository(
         val overrides = overrideMap()
         val reviews = dao.allReviews().filter { it.asTransfer }
         val confirmed = reviews.filter { it.resolved }.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
-        val open = reviews.filter { !it.resolved }
         val peer = HashMap<Long, Long?>()
         txns.forEach { peer[it.id] = it.transferPeerId }
         fun refs(t: TxnEntity) = (listOfNotNull(t.ref) + recs[t.id].orEmpty().mapNotNull { it.ref }).toSet()
-        fun side(t: TxnEntity) = AccountRules.Side(t.id, t.amountPaise, t.direction, t.kind, t.accountLast4, t.timestamp, !t.timeKnown)
+        fun side(t: TxnEntity) = AccountRules.Side(t.id, t.amountPaise, t.direction, t.kind, t.accountLast4, t.timestamp, !t.timeKnown,
+            (listOfNotNull(t.counterparty) + recs[t.id].orEmpty().mapNotNull { it.counterparty }).distinct(), recs[t.id].orEmpty().map { it.raw })
+        fun thirdParty(a: TxnEntity, b: TxnEntity) = AccountRules.thirdPartyBlocks(side(a), side(b), book)
         fun live(t: TxnEntity) = recs[t.id].orEmpty().any { it.source == Source.SMS }
+
+        // Open questions the rules no longer ask. Deleted, not resolved: resolved would read as the user's "no".
+        val (stale, open) = reviews.filter { !it.resolved }.partition { rv ->
+            val a = byId[rv.txnId]; val b = byId[rv.otherTxnId]
+            a != null && b != null && thirdParty(a, b)
+        }
+        if (stale.isNotEmpty()) dao.deleteReviews(stale.map { it.id })
 
         // 1. Drop automatic links that no longer qualify.
         val reask = mutableListOf<Pair<Long, Long>>()
@@ -931,13 +943,16 @@ class Repository(
             val p = t.transferPeerId?.let { byId[it] } ?: continue
             if (t.id > p.id) continue
             val durable = refs(t).intersect(refs(p)).isNotEmpty() || AccountRules.key(t.id, p.id) in confirmed
-            // Only account facts undo a link: a side marked not mine, or both sides now one account (linked card).
+            if (durable) continue
+            // Account facts undo a link (a side marked not mine, or both sides now one account: linked card),
+            // and so does third-party evidence (5a), which also leaves no question behind.
+            val third = thirdParty(t, p)
             val broken = book.isNotMine(t.accountLast4) || book.isNotMine(p.accountLast4) ||
                 t.accountLast4 != null && p.accountLast4 != null && book.same(t.accountLast4, p.accountLast4)
-            if (durable || !broken) continue
+            if (!broken && !third) continue
             peer[t.id] = null; peer[p.id] = null
             // Today's behaviour without the account rules: ask about a live debit/credit pair minutes apart.
-            if (live(t) && live(p) && kotlin.math.abs(t.timestamp - p.timestamp) <= Matcher.LIVE_WINDOW_MS) reask += t.id to p.id
+            if (!third && live(t) && live(p) && kotlin.math.abs(t.timestamp - p.timestamp) <= Matcher.LIVE_WINDOW_MS) reask += t.id to p.id
         }
         // 2. Link new pairs between the user's own accounts. A resolved question on an unlinked pair = the user said no.
         val rejected = confirmed.filterTo(HashSet()) { (a, b) -> peer[a] != b }

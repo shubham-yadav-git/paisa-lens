@@ -342,7 +342,7 @@ class AccountsTest {
     }
 
     @Test fun matcherLinksOwnTransfersAndAsksWhenASideIsNotMine() {
-        val debit = rec(Source.SMS, 10_000_00, Direction.DEBIT, ts(5, 9), "1234", "MY SAVINGS")
+        val debit = rec(Source.SMS, 10_000_00, Direction.DEBIT, ts(5, 9), "1234", "SELF")
         val credit = rec(Source.SMS, 10_000_00, Direction.CREDIT, ts(5, 9, 1), "9876")
         assertEquals(Decision.Ask(1, Matcher.ASK, asTransfer = true), Matcher.decide(credit, listOf(cand(1, debit)), zone))
         assertEquals(Decision.Link(1, Matcher.LinkType.TRANSFER), Matcher.decide(credit, listOf(cand(1, debit)), zone, book(acct("1234"), acct("9876"))))

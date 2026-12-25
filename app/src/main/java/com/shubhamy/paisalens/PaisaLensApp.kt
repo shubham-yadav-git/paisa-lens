@@ -80,8 +80,8 @@ class Prefs(context: Context) {
     var remindersSent: Set<String> get() = p.getStringSet("remindersSent", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("remindersSent", v).apply() }
     /** Epoch day of the last reminder check. */
     var reminderCheckDay: Long get() = p.getLong("reminderCheckDay", -1); set(v) { p.edit().putLong("reminderCheckDay", v).apply() }
-    /** Existing data was re-derived once with the account rules (after the v4 upgrade). */
-    var accountsRecomputed: Boolean get() = p.getBoolean("accountsRecomputed", false); set(v) { p.edit().putBoolean("accountsRecomputed", v).apply() }
+    /** The [AccountRules.VERSION] existing data was last re-derived with; each new version runs the recompute once. */
+    var accountRulesVersion: Int get() = p.getInt("accountRulesVersion", 0); set(v) { p.edit().putInt("accountRulesVersion", v).apply() }
     /** Reconciliation marks cleared by a later change ("accountKey|throughDay"), see [PaisaLensApp.clearedMarks]. */
     var clearedMarks: Set<String> get() = p.getStringSet("clearedMarks", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("clearedMarks", v).apply() }
     /** "On-device AI" switch (Privacy); on by default, used only when the OS says the model is available. */

@@ -270,7 +270,7 @@ class ExplainTest {
     private suspend fun ambiguousTransfer(env: Env, balance: Long? = null): List<Long> {
         env.repo.ingest(sms("SHARMA STORES", account = "7788", balance = balance))
         env.repo.ingest(row("SS RETAIL", balance = balance, minutes = 2))
-        env.repo.ingest(other(Source.SMS, "AD-SBIINB", Direction.CREDIT, "9876", null, 1))
+        env.repo.ingest(other(Source.SMS, "AD-SBIINB", Direction.CREDIT, "9876", "Self transfer", 1))
         env.link()
         val debits = env.dao.txns.values.filter { it.direction == Direction.DEBIT }.map { it.id }.sorted()
         assertEquals(2, debits.size)

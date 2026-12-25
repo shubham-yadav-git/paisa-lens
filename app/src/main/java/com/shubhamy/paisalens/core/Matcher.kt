@@ -20,7 +20,8 @@ import kotlin.math.abs
  *       Score >= [AUTO_MERGE] merges; [ASK] .. AUTO_MERGE asks the user.
  *  4. A debit and a credit of the same amount on two different own accounts within minutes looks like a
  *     self-transfer. With an [AccountBook] (the user's accounts) a pair between two MINE accounts is
- *     linked as a transfer ([AccountRules.canPair]); otherwise it is suggested to the user.
+ *     linked as a transfer ([AccountRules.canPair]); otherwise it is suggested to the user. Neither happens when
+ *     a side names somebody else and neither says it's the user's own ([AccountRules.thirdPartyBlocks]).
  *
  * With a book, a linked debit card and its bank account count as the same account ([AccountBook.same]).
  *
@@ -171,8 +172,9 @@ object Matcher {
         }
 
         // 4. transfer between two of the user's own accounts
+        val side = AccountRules.Side(0, record.amountPaise, record.direction, record.kind, record.accountLast4, record.timestamp, record.source == Source.STATEMENT,
+            listOfNotNull(record.counterparty), listOf(record.raw))
         if (book.enabled && record.accountLast4 != null) {
-            val side = AccountRules.Side(0, record.amountPaise, record.direction, record.kind, record.accountLast4, record.timestamp, record.source == Source.STATEMENT)
             val fits = candidates.filter { !it.linked && AccountRules.canPair(side, it.side(), book, zone) }
             val closest = fits.minOfOrNull { abs(it.timestamp - record.timestamp) }
             val best = fits.filter { abs(it.timestamp - record.timestamp) == closest }
@@ -182,7 +184,8 @@ object Matcher {
             candidates.firstOrNull { c ->
                 c.direction == record.direction.opposite() && c.amountPaise == record.amountPaise &&
                     abs(c.timestamp - record.timestamp) <= LIVE_WINDOW_MS &&
-                    c.accounts.isNotEmpty() && record.accountLast4 !in c.accounts
+                    c.accounts.isNotEmpty() && record.accountLast4 !in c.accounts &&
+                    !(book.enabled && AccountRules.thirdPartyBlocks(side, c.side(), book))
             }?.let { return Decision.Ask(it.txnId, ASK, asTransfer = true) }
         }
         return Decision.New
@@ -191,7 +194,7 @@ object Matcher {
     private val OFFSET_KINDS = setOf(Kind.REVERSAL, Kind.REFUND)
 
     private fun Candidate.side() = AccountRules.Side(txnId, amountPaise, direction, kind, records.firstNotNullOfOrNull { it.accountLast4 }, timestamp,
-        records.isNotEmpty() && records.all { it.source == Source.STATEMENT })
+        records.isNotEmpty() && records.all { it.source == Source.STATEMENT }, records.mapNotNull { it.counterparty }.distinct(), records.map { it.raw })
 
     /**
      * Which of several identical candidates a statement row (or a live copy of statement rows) takes

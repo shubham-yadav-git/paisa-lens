@@ -57,9 +57,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { reviews.debounce(2000).collect { judgePairs() } }
         // Skipped occurrences a week past their day are no longer needed.
         viewModelScope.launch(Dispatchers.IO) { runCatching { dao.pruneDismissals(java.time.LocalDate.now().toEpochDay()) } }
-        // Once after the upgrade that brought account rules: card bills, meal cards etc. in existing data.
-        if (!app.prefs.accountsRecomputed && !app.demoMode) viewModelScope.launch(Dispatchers.IO) {
-            runCatching { repo.recomputeAccounts() }.onSuccess { app.prefs.accountsRecomputed = true }
+        // Once after an upgrade that changed the account rules: existing data is re-derived with them.
+        if (app.prefs.accountRulesVersion < AccountRules.VERSION && !app.demoMode) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.recomputeAccounts() }.onSuccess { app.prefs.accountRulesVersion = AccountRules.VERSION }
         }
     }
 

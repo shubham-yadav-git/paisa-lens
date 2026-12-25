@@ -130,7 +130,7 @@ class AccountsRepositoryTest {
 
     // ---- rule 1: own transfers ----
 
-    private val toSavings = "Sent Rs.10000.00 From HDFC Bank A/C *1234 To MY SAVINGS On 05/12/26 Ref 436512340010"
+    private val toSavings = "Sent Rs.10000.00 From HDFC Bank A/C *1234 To SELF On 05/12/26 Ref 436512340010"
     private val intoSbi = "Rs.10,000.00 credited to A/c XX9876 on 05-12-26 by IMPS"
 
     @Test fun ownTransferIsLinkedAutomaticallyAndNotMineUndoesItReversibly() = runBlocking {
