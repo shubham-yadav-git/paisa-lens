@@ -56,6 +56,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        // PdfBox logs through android.util.Log; in JVM unit tests those calls just return.
+        unitTests.isReturnDefaultValues = true
+    }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -85,7 +89,26 @@ dependencies {
     implementation(libs.androidx.sqlite)
     implementation(libs.sqlcipher.android)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.pdfbox.android)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+}
+
+// Unit tests run PdfBox on the JVM, where Android assets don't exist. PdfBox then looks for its
+// bundled font metrics on the classpath, so put the AAR's assets there (tests only).
+val pdfboxTestResources = tasks.register<Jar>("pdfboxTestResources") {
+    val aar = configurations.detachedConfiguration(
+        dependencies.create(libs.pdfbox.android.get().let { "${it.group}:${it.name}:${it.version}@aar" })
+    ).apply { isTransitive = false }
+    from(zipTree(aar.singleFile)) {
+        include("assets/**")
+        eachFile { relativePath = RelativePath(true, *relativePath.segments.drop(1).toTypedArray()) }
+        includeEmptyDirs = false
+    }
+    archiveFileName.set("pdfbox-test-resources.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("pdfbox-test-resources"))
+}
+dependencies {
+    testImplementation(files(pdfboxTestResources))
 }

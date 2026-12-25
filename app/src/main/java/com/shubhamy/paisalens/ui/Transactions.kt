@@ -62,7 +62,7 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
                     items(usedCats) { c -> FilterChip(filter == c, { filter = if (filter == c) null else c }, label = { Text("${c.emoji} ${c.label}") }) }
                 }
             }
-            if (all.isEmpty()) item { EmptyState("Nothing here yet", "Import a bank or UPI statement (CSV), or turn on SMS / notification reading in Privacy.") }
+            if (all.isEmpty()) item { EmptyState("Nothing here yet", "Import a bank or UPI statement (PDF, Excel or CSV), or turn on SMS / notification reading in Privacy.") }
             grouped.forEach { (day, txns) ->
                 item(key = "h$day") {
                     Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -98,6 +98,44 @@ fun TxnRow(t: TxnEntity, onClick: () -> Unit) {
     )
 }
 
+private val STATEMENT_MIME_TYPES = arrayOf(
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "text/csv", "text/comma-separated-values", "application/csv", "text/plain",
+    // Some file managers and mail apps label downloads generically.
+    "application/octet-stream",
+)
+
+/** Asks for the password of a locked PDF statement, then retries the import. */
+@Composable
+fun PdfPasswordDialog(vm: AppViewModel) {
+    val req by vm.pdfPassword.collectAsState()
+    val r = req ?: return
+    var password by remember(r) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = vm::cancelPdfPassword,
+        title = { Text("Statement password") },
+        text = {
+            Column {
+                Text(
+                    if (r.wrongPassword) "That password didn't open the PDF. Try again."
+                    else "This PDF is password-protected. Banks often use your date of birth (DDMMYYYY) or customer ID; check the email it came with.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (r.wrongPassword) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(password, { password = it }, label = { Text("Password") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true, isError = r.wrongPassword)
+                Text("Used once to open the file; not saved.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(enabled = password.isNotEmpty(), onClick = { vm.submitPdfPassword(password) }) { Text("Open") } },
+        dismissButton = { TextButton(onClick = vm::cancelPdfPassword) { Text("Cancel") } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -114,13 +152,13 @@ private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp).verticalScroll(rememberScrollState())) {
             Text("Import a statement", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Text("Pick a CSV exported from your bank, PhonePe, Google Pay or Paytm. The file is read on this phone; rows already known are matched, not doubled.",
+            Text("Import PhonePe, Paytm and bank statements (PDF, Excel or CSV). Password-protected PDFs ask for the password. The file is read on this phone; rows already known are matched, not doubled.",
                 style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(last4, { if (it.length <= 4 && it.all(Char::isDigit)) last4 = it }, label = { Text("Account last 4 digits (optional)") },
                 supportingText = { Text("Helps match rows to the right account's SMS.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
             Spacer(Modifier.height(12.dp))
-            Button(onClick = { picker.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/csv", "application/vnd.ms-excel", "application/pdf")) },
+            Button(onClick = { picker.launch(STATEMENT_MIME_TYPES) },
                 modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Choose file") }
             Spacer(Modifier.height(20.dp))
             HorizontalDivider()

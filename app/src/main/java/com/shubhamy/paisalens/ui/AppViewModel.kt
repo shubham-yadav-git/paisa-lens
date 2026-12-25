@@ -8,6 +8,7 @@ import com.shubhamy.paisalens.app
 import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.data.*
 import com.shubhamy.paisalens.ingest.Alerts
+import com.shubhamy.paisalens.ingest.PdfText
 import com.shubhamy.paisalens.ingest.SmsScanner
 import com.shubhamy.paisalens.security.DbKey
 import kotlinx.coroutines.Dispatchers
@@ -52,18 +53,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } finally { _scanning.value = false }
     }
 
-    fun importStatement(uri: Uri, accountLast4: String?) = viewModelScope.launch(Dispatchers.IO) {
+    /** A locked PDF statement waiting for its password (banks use DOB or customer id). */
+    data class PdfPasswordRequest(val uri: Uri, val accountLast4: String?, val wrongPassword: Boolean)
+
+    private val _pdfPassword = MutableStateFlow<PdfPasswordRequest?>(null)
+    val pdfPassword: StateFlow<PdfPasswordRequest?> = _pdfPassword
+
+    fun submitPdfPassword(password: String) {
+        val req = _pdfPassword.value ?: return
+        _pdfPassword.value = null
+        importStatement(req.uri, req.accountLast4, password)
+    }
+
+    fun cancelPdfPassword() { _pdfPassword.value = null }
+
+    /**
+     * A statement file from a bank or UPI app: PDF (PhonePe, banks), Excel .xlsx (Paytm, banks) or CSV.
+     * The format is told from the file's first bytes, since document URIs often carry no extension.
+     */
+    fun importStatement(uri: Uri, accountLast4: String?, password: String? = null) = viewModelScope.launch(Dispatchers.IO) {
         try {
-            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "statement.csv"
-            val lower = name.lowercase()
+            val name = displayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
+            val acct = accountLast4?.takeIf { it.length in 3..4 }
+            val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: run { _status.value = "Couldn't read that file."; return@launch }
+            val head = bytes.copyOf(minOf(8, bytes.size))
             val type = app.contentResolver.getType(uri).orEmpty()
-            if (lower.endsWith(".pdf") || type == "application/pdf") {
-                _status.value = "PDF statements are coming soon. Export the statement as CSV/Excel from your bank or app and import that."
-                return@launch
+            val report: StatementImporter.Report = when {
+                PdfText.looksLikePdf(head) || (bytes.isEmpty() && type == "application/pdf") -> {
+                    when (val r = PdfText.extract(app, bytes, password)) {
+                        PdfText.Result.Locked -> { _pdfPassword.value = PdfPasswordRequest(uri, accountLast4, wrongPassword = password != null); return@launch }
+                        PdfText.Result.Failed -> { _status.value = "Couldn't read that PDF. If it's a scanned image, ask your bank for a CSV or Excel statement."; return@launch }
+                        is PdfText.Result.Text -> PdfStatementParser.parse(name, r.text, acct).also {
+                            if (it.records.isEmpty()) {
+                                _status.value = "No transactions found in this PDF. If your bank or app offers a CSV or Excel download, import that instead."
+                                return@launch
+                            }
+                        }
+                    }
+                }
+                Xlsx.looksLikeOldXls(head) -> {
+                    _status.value = "This is an old .xls or a password-protected Excel file. Open it and save it as an unprotected .xlsx or CSV, then import that."
+                    return@launch
+                }
+                Xlsx.looksLikeXlsx(head) -> {
+                    val sheets = Xlsx.read(bytes)
+                    // Paytm puts a summary sheet before the transactions; use the first sheet with a header row.
+                    val reports = sheets.map { StatementImporter.importRows(name, it.rows, acct) }
+                    reports.firstOrNull { it.headerFound && it.records.isNotEmpty() } ?: reports.firstOrNull { it.headerFound }
+                        ?: run { _status.value = "Couldn't find Date / Debit / Credit columns in this spreadsheet."; return@launch }
+                }
+                else -> {
+                    val r = StatementImporter.import(name, bytes.toString(Charsets.UTF_8), acct)
+                    if (!r.headerFound) { _status.value = "Couldn't find Date / Debit / Credit columns in this file."; return@launch }
+                    r
+                }
             }
-            val text = app.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-            val report = StatementImporter.import(name, text, accountLast4?.takeIf { it.length in 3..4 })
-            if (!report.headerFound) { _status.value = "Couldn't find Date / Debit / Credit columns in this file."; return@launch }
             val res = repo.ingestAll(report.records)
             val added = res[Repository.Outcome.ADDED] ?: 0
             val merged = res[Repository.Outcome.MERGED] ?: 0
@@ -74,6 +118,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             _status.value = "Couldn't read that file."
         }
+    }
+
+    private fun displayName(uri: Uri): String? = try {
+        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) { null }
+
+    private fun readCapped(input: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            if (out.size() > MAX_STATEMENT_BYTES) throw java.io.IOException("statement too large")
+        }
+        return out.toByteArray()
     }
 
     private val _importing = MutableStateFlow(false)
@@ -186,5 +248,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         DbKey.destroy(app)
         app.prefs.clear()
         withContext(Dispatchers.Main) { onDone() }
+    }
+
+    private companion object {
+        const val MAX_STATEMENT_BYTES = 40 * 1024 * 1024
     }
 }
