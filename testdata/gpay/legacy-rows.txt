@@ -1,0 +1,17 @@
+Date & time Transaction details Amount
+01 Jul, 2026
+08:21 PM
+Paid to VERY LONG MERCHANT NAME
+PRIVATE LIMITED
+UPI Transaction ID: 600000000009
+Paid by State Bank of India 1111
+₹99
+02 Jul, 2026
+09:00 AM
+Paid to CORNER SHOP
+Paid by State Bank of India 1111
+₹12.50
+03 Jul, 2026
+UPI Transaction ID: 600000000010
+Paid to X SHOP
+₹5

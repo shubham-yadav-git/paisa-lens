@@ -1,0 +1,56 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Refund from Online Mart
+UPI Transaction ID: 790000000001
+Paid to Kotak Mahindra Bank 2222
+₹250
+02 Jun, 2026
+10:00 AM
+Refunded by Ticket Desk
+UPI Transaction ID: 790000000002
+Credited to Kotak Mahindra Bank 2222
+₹99
+03 Jun, 2026
+10:00 AM
+Cashback from Google Pay rewards
+UPI Transaction ID: 790000000003
+Received in Kotak Mahindra Bank 2222
+₹5
+04 Jun, 2026
+10:00 AM
+Received from Google Pay Rewards
+UPI Transaction ID: 790000000004
+Paid to Kotak Mahindra Bank 2222
+₹7
+05 Jun, 2026
+10:00 AM
+Reward
+Transaction ID: GPAY790005
+₹3
+06 Jun, 2026
+10:00 AM
+Paid to City Power (Bill payment)
+UPI Transaction ID: 790000000006
+Paid by State Bank of India 1111
+₹1,200
+07 Jun, 2026
+10:00 AM
+Paid to Fast Mobile (Recharge)
+UPI Transaction ID: 790000000007
+Paid by State Bank of India 1111
+₹299
+08 Jun, 2026
+10:00 AM
+Paid via card
+₹150
+09 Jun, 2026
+10:00 AM
+Paid to Book Nook
+Google Transaction ID: CICAgOD790009
+Paid via HDFC Bank Credit Card XXXX4321
+₹450

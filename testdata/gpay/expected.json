@@ -1,0 +1,1702 @@
+{
+ "_about": "Google Pay statement PDF text in the variations both apps must read alike. Fake names and ids. 'when' has no time when the statement prints none.",
+ "cases": {
+  "id-labels": {
+   "about": "every transaction id label, the value on the next line, and a row with none",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 10000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP A",
+     "accountLast4": "1111",
+     "ref": "700000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 700000000001 2026-06-01 10:00 Paid to SHOP A by State Bank of India XX1111 100.00",
+     "rawHash": "0c293f5ceaf48cb63fef029b5f2d32b7e48a436cc302bf7d2d4c1a0a50a55178"
+    },
+    {
+     "amountPaise": 10100,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP B",
+     "accountLast4": "1111",
+     "ref": "700000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 700000000002 2026-06-02 10:00 Paid to SHOP B by State Bank of India XX1111 101.00",
+     "rawHash": "f0924f84cb8731780d9a28ce39336bc07f26cbc36990fda3a199e6e8bca053b3"
+    },
+    {
+     "amountPaise": 10200,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP C",
+     "accountLast4": "1111",
+     "ref": "700000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 700000000003 2026-06-03 10:00 Paid to SHOP C by State Bank of India XX1111 102.00",
+     "rawHash": "a2a69dcfd5c3810d9587ba7358dda159c1a1f832351e652427a931228a80991f"
+    },
+    {
+     "amountPaise": 10300,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP D",
+     "accountLast4": "1111",
+     "ref": "700000000004",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 700000000004 2026-06-04 10:00 Paid to SHOP D by State Bank of India XX1111 103.00",
+     "rawHash": "0f3e02b23bb2a88c7c724a3eec81ded6d0e9b1f11d4a7647e093ae9548aaab06"
+    },
+    {
+     "amountPaise": 10400,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP E",
+     "accountLast4": "1111",
+     "ref": "700000000005",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 700000000005 2026-06-05 10:00 Paid to SHOP E by State Bank of India XX1111 104.00",
+     "rawHash": "df6e0a15d61a8a370bb90d7b4202dbade5fcb43b0a06efe194d03628255a9412"
+    },
+    {
+     "amountPaise": 10500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP F",
+     "accountLast4": "1111",
+     "ref": "700000000006",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 700000000006 2026-06-06 10:00 Paid to SHOP F by State Bank of India XX1111 105.00",
+     "rawHash": "0d76b021b83a8767c7017f5c5e811be09bec5d0750a3dd172ef28542c34c46a2"
+    },
+    {
+     "amountPaise": 10600,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP G",
+     "accountLast4": "1111",
+     "ref": "700000000007",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 700000000007 2026-06-07 10:00 Paid to SHOP G by State Bank of India XX1111 106.00",
+     "rawHash": "984994ee40922c062ac261b257ca68e35def747126aedec19b3ee3dde16c378d"
+    },
+    {
+     "amountPaise": 10700,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP H",
+     "accountLast4": "1111",
+     "ref": "700000000008",
+     "when": "2026-06-08 10:00",
+     "raw": "gpay 700000000008 2026-06-08 10:00 Paid to SHOP H by State Bank of India XX1111 107.00",
+     "rawHash": "92b7f98071892409d87ebb47ef6cee7b12af11312b82663b36d8e697d0c0105c"
+    },
+    {
+     "amountPaise": 10800,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP I",
+     "accountLast4": "1111",
+     "ref": "700000000009",
+     "when": "2026-06-09 10:00",
+     "raw": "gpay 700000000009 2026-06-09 10:00 Paid to SHOP I by State Bank of India XX1111 108.00",
+     "rawHash": "8fcc2d51471b41c19c77c13af7e0061ec2fa40c7aca2ffc4233069f19a9d7b49"
+    },
+    {
+     "amountPaise": 10900,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP J",
+     "accountLast4": "1111",
+     "ref": null,
+     "when": "2026-06-10 10:00",
+     "raw": "gpay 2026-06-10 10:00 Paid to SHOP J by State Bank of India XX1111 109.00",
+     "rawHash": "56044defd546efc9e0a4103e00960f346cf0ce3973a513bc79e4e6337c294f81"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "dates": {
+   "about": "every date spelling; the period line is not a row",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000000",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 710000000000 2026-06-01 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "dd778707e293ba9a848d21dbd6f78f1f04b464097bf96d3c2f7f35461b79f87e"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000001",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 710000000001 2026-06-02 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "a8c3d18c08764d9ad07f077c14073754cea0cb587966ef25a6b731ad79d17fac"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000002",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 710000000002 2026-06-03 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "6c409847a441638a9a30fd85c86474d5f272c41caad06f93217ebf9ca998676c"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000003",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 710000000003 2026-06-04 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "56244fa041a3932238377cbf9923135a24e7f606c934c5769398ea027483980f"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000004",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 710000000004 2026-06-05 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "68a1baea2437c6a2ffaa9fd7679b6cecd41fa42856ea136f77d3fa80ebbc2700"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000005",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 710000000005 2026-06-06 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "09f758adf35c347ccb3b7762859138b954343c50d7e3ce2ca0ff9d5f2ac0f2ab"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000006",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 710000000006 2026-06-07 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "74065ca5c61cca252649d1ff4b119a3de53a8df6e44f0d313032b96382a645d8"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000007",
+     "when": "2026-06-08 10:00",
+     "raw": "gpay 710000000007 2026-06-08 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "b1063b66602cc37fa3612068b836597443f8c8e45026de1872ef76de242d9e88"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000008",
+     "when": "2026-09-09 10:00",
+     "raw": "gpay 710000000008 2026-09-09 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "a1b1eaad0c5c7c9cebcc327fd01ac508f574ddf0744b13dc9af6ca8fb75a8055"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "DATE SHOP",
+     "accountLast4": "1111",
+     "ref": "710000000009",
+     "when": "2026-09-10 10:00",
+     "raw": "gpay 710000000009 2026-09-10 10:00 Paid to DATE SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "0ce33c961d4355cd57d00a2d5cdd1585ea745020753ba73b9e9d07ea1d0fdac0"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "times": {
+   "about": "every time spelling, none, and date with time on one line",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000000",
+     "when": "2026-06-01 20:21",
+     "raw": "gpay 720000000000 2026-06-01 20:21 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "9de299ceea648f3039cad0a457faec54a47a7bebdff2e73904b782b4bf074bdd"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000001",
+     "when": "2026-06-02 20:21",
+     "raw": "gpay 720000000001 2026-06-02 20:21 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "ddea06160236082667ce5ed85a206cd12653ded809895f649022af54dfae0e63"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000002",
+     "when": "2026-06-03 20:21",
+     "raw": "gpay 720000000002 2026-06-03 20:21 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "39b47386ed25ed3a8fdd6599c7dca4a8985c5cc466d1badacdcf2d6dafb8441d"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000003",
+     "when": "2026-06-04 20:21",
+     "raw": "gpay 720000000003 2026-06-04 20:21 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "75ae83a514a84476681f7ac997d83d2a6c840a1685b4a5c29e02560f0f451aa0"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000004",
+     "when": "2026-06-05 20:21",
+     "raw": "gpay 720000000004 2026-06-05 20:21 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "2949e6ebe518181d366dbbf7c3e75a1b11bc1554fc0d5656b2136742eb072120"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000005",
+     "when": "2026-06-06 00:05",
+     "raw": "gpay 720000000005 2026-06-06 00:05 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "e7b0f366a6354086dcd6c12fd6ed0cf16d53cf3130e832b09b1782ef6a47c886"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000006",
+     "when": "2026-06-07 12:05",
+     "raw": "gpay 720000000006 2026-06-07 12:05 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "d71726989720432061f6221290749b2dca591705991ec383868988b161c9551b"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000007",
+     "when": "2026-06-08",
+     "raw": "gpay 720000000007 2026-06-08 12:00 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "81909316ebd0ee2237b81599a7f7edf78a35b9ff13216535e38e2f9b725f34ee"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "TIME SHOP",
+     "accountLast4": "1111",
+     "ref": "720000000008",
+     "when": "2026-06-09 19:45",
+     "raw": "gpay 720000000008 2026-06-09 19:45 Paid to TIME SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "19c913f2b17d86d2ff5768d035c9589ac828979ef39fda04a32ec716212c2057"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "time-before-date": {
+   "about": "the time printed above the date",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 2000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "EARLY BIRD",
+     "accountLast4": "1111",
+     "ref": "730000000000",
+     "when": "2026-06-01 06:10",
+     "raw": "gpay 730000000000 2026-06-01 06:10 Paid to EARLY BIRD by State Bank of India XX1111 20.00",
+     "rawHash": "d93f4c3ccc949b64883451c2d8636d08c1af2bd587aebe2875f3060f2375fa44"
+    },
+    {
+     "amountPaise": 2100,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "EARLY BIRD",
+     "accountLast4": "1111",
+     "ref": "730000000001",
+     "when": "2026-06-02 07:20",
+     "raw": "gpay 730000000001 2026-06-02 07:20 Paid to EARLY BIRD by State Bank of India XX1111 21.00",
+     "rawHash": "52fe45629b13f97c1232df3d4a5aebae31d44194aee23e86c48eb5a8d766acb2"
+    },
+    {
+     "amountPaise": 2200,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "EARLY BIRD",
+     "accountLast4": "1111",
+     "ref": "730000000002",
+     "when": "2026-06-03 21:30",
+     "raw": "gpay 730000000002 2026-06-03 21:30 Paid to EARLY BIRD by State Bank of India XX1111 22.00",
+     "rawHash": "4bc71f31599cee1c0ae09171511b3a1b79a7ea7d9c1c2b275e5935d9863901a2"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "amounts": {
+   "about": "rupee spellings and Indian grouping",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000000",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 740000000000 2026-06-01 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.00",
+     "rawHash": "6fba41695257295f40af28d2b6e5e5d5f118ba25eb14cc5e3c2e295ec4789ae4"
+    },
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000001",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 740000000001 2026-06-02 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.00",
+     "rawHash": "a23dfe072b45fbfffd11e3ddd8ae58d544fb9cc8f9d5229ab36719cab0620d28"
+    },
+    {
+     "amountPaise": 200050,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000002",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 740000000002 2026-06-03 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.50",
+     "rawHash": "9c064c8543ac7e043946b9ceabb9449e113ddeccd288b262e88ab839077263f1"
+    },
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000003",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 740000000003 2026-06-04 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.00",
+     "rawHash": "10b874e6e854af242adc94e4ee855cf10fe43f95589f793b63d6a496da655401"
+    },
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000004",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 740000000004 2026-06-05 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.00",
+     "rawHash": "1b3c9677c3a81c3023be50bbd7db0113114191cdbfea4d3e765653dad76a63b3"
+    },
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000005",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 740000000005 2026-06-06 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 2000.00",
+     "rawHash": "38316081699cc4a503d73c34118e61483bca162fe509ee47d64458b0e9250138"
+    },
+    {
+     "amountPaise": 10000000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000006",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 740000000006 2026-06-07 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 100000.00",
+     "rawHash": "5273e3ddd2fdd06983d232c9a4084bcecfa80a87a9b41da5680c2e08ae702c5f"
+    },
+    {
+     "amountPaise": 50,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "AMOUNT SHOP",
+     "accountLast4": "1111",
+     "ref": "740000000007",
+     "when": "2026-06-08 10:00",
+     "raw": "gpay 740000000007 2026-06-08 10:00 Paid to AMOUNT SHOP by State Bank of India XX1111 0.50",
+     "rawHash": "d31b890708f149509d64e411e8201ae51695719edc90181ee49138abd547d0a0"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "glyphs": {
+   "about": "the rupee sign extracted as another character, or lost",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000000",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 750000000000 2026-06-01 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "78977c146c7a17e7086e76fc6c029b5787a0f487a4c4a49b6fe3e9fb708111ce"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000001",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 750000000001 2026-06-02 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "4eac4105b69afbb11e7d2c80e28a6a4c542c6894c1816a84add61f50c819d735"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000002",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 750000000002 2026-06-03 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "e78fd7a254488b29deecf3cb7ffe28b4f2979b3a9e942ce45649033c51627224"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000003",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 750000000003 2026-06-04 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "60306ffb7f9ca70340993e4ae0faf64ba648e55b3b8b5b728aca84bd0662cadb"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000004",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 750000000004 2026-06-05 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "0819c5d7e10a76d5a28d4ec6c9395b36f3ec8eae172d556d6ad16a2aff33a573"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000005",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 750000000005 2026-06-06 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "b1f2959358231c58906b4cbbe67b05d66a7e498c3707cb780d3158ac59546421"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000006",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 750000000006 2026-06-07 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "b118396d11d5b0614cc6bd9e2b52279e47fb96bfb6ef7d00357c8b7121336ced"
+    },
+    {
+     "amountPaise": 150000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "GLYPH SHOP",
+     "accountLast4": "1111",
+     "ref": "750000000007",
+     "when": "2026-06-08 10:00",
+     "raw": "gpay 750000000007 2026-06-08 10:00 Paid to GLYPH SHOP by State Bank of India XX1111 1500.00",
+     "rawHash": "4451f7713d8754dc5c6d663fb870d22ad9ae4f05c54a1a68dffb2dd6633413c2"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "payee-digits": {
+   "about": "digits in names are not amounts; a self transfer's account number is never its amount",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 75000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SHOP 24",
+     "accountLast4": "1111",
+     "ref": "760000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 760000000001 2026-06-01 10:00 Paid to SHOP 24 by State Bank of India XX1111 750.00",
+     "rawHash": "25a747a31d2238e7d39dfab70e799e52b6e75976b7daabb66c940cb9e1edab0a"
+    },
+    {
+     "amountPaise": 30000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "9876500000",
+     "accountLast4": "1111",
+     "ref": "760000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 760000000002 2026-06-02 10:00 Paid to 9876500000 by State Bank of India XX1111 300.00",
+     "rawHash": "683482f3a366b21da4d3c2bdf19c0fbe7663d0512fda2e275ee577a1ba5213ca"
+    }
+   ],
+   "skipped": 1,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "signs": {
+   "about": "a sign gives the direction only without a kind phrase; neither means skipped",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 12000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Corner Store",
+     "accountLast4": null,
+     "ref": "770000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 770000000001 2026-06-01 10:00 Corner Store 120.00",
+     "rawHash": "74a773ec13624a9ade6d265ed4844bd32377be2f6fcd34bb092a4ee59b9d5bb3"
+    },
+    {
+     "amountPaise": 8000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "Office Canteen",
+     "accountLast4": null,
+     "ref": "770000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 770000000002 2026-06-02 10:00 Office Canteen 80.00",
+     "rawHash": "682254df7139d0978ee56923a5c11a8b8ebdb69842087c01102d424dfff6971d"
+    },
+    {
+     "amountPaise": 4500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Metro Card",
+     "accountLast4": null,
+     "ref": "770000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 770000000003 2026-06-03 10:00 Metro Card 45.00",
+     "rawHash": "e632533c51b714bba9ff2209cec2134e306897dd1ec7429d9c2e28889e331849"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": null,
+     "ref": "770000000004",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 770000000004 2026-06-04 10:00 Received from ASHA SINGH 10.00",
+     "rawHash": "2a55fd8cb6dc91aaeb4dbbd590a5230fac0155266ef65ef1a1040832b4d4d8f2"
+    }
+   ],
+   "skipped": 1,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "kinds": {
+   "about": "money in, money out and self transfers",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "780000000000",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 780000000000 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 10.00",
+     "rawHash": "d26b03caab3669080a728e684af8d358a1291bb3b88ccf20790be18f50ff5528"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "780000000001",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 780000000001 2026-06-02 10:00 Sent to RAVI KUMAR by State Bank of India XX1111 10.00",
+     "rawHash": "b192fe5aa83f99063d7367640ce137f928611d0ef5265587456c87039012baa2"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "780000000002",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 780000000002 2026-06-03 10:00 Sent to RAVI KUMAR by State Bank of India XX1111 10.00",
+     "rawHash": "6ae215e23205b9db67789949b7b25ed6340f6b5d57bbfe9cc0b0bd0add32aa15"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "780000000003",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 780000000003 2026-06-04 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 10.00",
+     "rawHash": "723441f7aac4f5b3b86940c62b43a346135382b36194ebb516a21edc3fe40c42"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "780000000004",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 780000000004 2026-06-05 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 10.00",
+     "rawHash": "eb0a07be904a37c6e8b9b1b146bd600a77327dbe72521b7f2444e6e8a1365d17"
+    },
+    {
+     "amountPaise": 50000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "780000000006",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 780000000006 2026-06-06 10:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 500.00",
+     "rawHash": "537b96def35048210b4e0c43d266af5c6c3576c0828ed85b7483b6f857e25466"
+    },
+    {
+     "amountPaise": 60000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer from State Bank of India XX1111",
+     "accountLast4": "2222",
+     "ref": "780000000007",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 780000000007 2026-06-07 10:00 Self transfer from State Bank of India XX1111 to Kotak Mahindra Bank XX2222 600.00",
+     "rawHash": "5c0052f482ceeb646ae9124ea739b72bffa36a35961b4899c9d883e42cec4f31"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "refunds-cashback-bills": {
+   "about": "refunds, rewards, billers, card payments",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 25000,
+     "direction": "CREDIT",
+     "kind": "REFUND",
+     "counterparty": "Online Mart",
+     "accountLast4": "2222",
+     "ref": "790000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 790000000001 2026-06-01 10:00 Refund from Online Mart to Kotak Mahindra Bank XX2222 250.00",
+     "rawHash": "3707fcc899ac2a7b8b7bca012435b190bf06bca7ae2ac30214a97cebac3275d4"
+    },
+    {
+     "amountPaise": 9900,
+     "direction": "CREDIT",
+     "kind": "REFUND",
+     "counterparty": "Ticket Desk",
+     "accountLast4": "2222",
+     "ref": "790000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 790000000002 2026-06-02 10:00 Refund from Ticket Desk to Kotak Mahindra Bank XX2222 99.00",
+     "rawHash": "09dc5939cd6015afb3c1415cf33fa8082b354133cf21a6d6ce560243ebec4067"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "CREDIT",
+     "kind": "CASHBACK",
+     "counterparty": "Google Pay rewards",
+     "accountLast4": "2222",
+     "ref": "790000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 790000000003 2026-06-03 10:00 Cashback from Google Pay rewards to Kotak Mahindra Bank XX2222 5.00",
+     "rawHash": "dfa9f2cf6d722f52129f7a457bcdd0f1a428b4c863a5ac21eb4170e92c673e20"
+    },
+    {
+     "amountPaise": 700,
+     "direction": "CREDIT",
+     "kind": "CASHBACK",
+     "counterparty": "Google Pay Rewards",
+     "accountLast4": "2222",
+     "ref": "790000000004",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 790000000004 2026-06-04 10:00 Received from Google Pay Rewards to Kotak Mahindra Bank XX2222 7.00",
+     "rawHash": "43e9d86ac907b2c42207203f8d539b09c8ec5861b9a8849b1c5c8ab06eb141a4"
+    },
+    {
+     "amountPaise": 300,
+     "direction": "CREDIT",
+     "kind": "CASHBACK",
+     "counterparty": "Cashback",
+     "accountLast4": null,
+     "ref": "GPAY790005",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay GPAY790005 2026-06-05 10:00 Cashback 3.00",
+     "rawHash": "9f1fb84ec0c77d861cb0b5af5c78ce3d0c00ff5052f0422eb3dd2258fbc775f6"
+    },
+    {
+     "amountPaise": 120000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "City Power",
+     "accountLast4": "1111",
+     "ref": "790000000006",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 790000000006 2026-06-06 10:00 Paid to City Power (Bill payment) by State Bank of India XX1111 1200.00",
+     "rawHash": "53e75e4f0e186ce28a30b105490090a4d57d7346b545c482e904f26cbe47556d"
+    },
+    {
+     "amountPaise": 29900,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Fast Mobile",
+     "accountLast4": "1111",
+     "ref": "790000000007",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 790000000007 2026-06-07 10:00 Paid to Fast Mobile (Recharge) by State Bank of India XX1111 299.00",
+     "rawHash": "db43596f405676677930dea0c1dee2c4a1d34fc3bd2e3593d3fd28036c0bf050"
+    },
+    {
+     "amountPaise": 15000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Card payment",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-08 10:00",
+     "raw": "gpay 2026-06-08 10:00 Paid via card 150.00",
+     "rawHash": "b7e44b549ca15b097d4051cdb3946cf90a74d26789bea991adbbc28477d83e30"
+    },
+    {
+     "amountPaise": 45000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Book Nook",
+     "accountLast4": "4321",
+     "ref": "CICAGOD790009",
+     "when": "2026-06-09 10:00",
+     "raw": "gpay CICAgOD790009 2026-06-09 10:00 Paid to Book Nook by HDFC Bank Credit Card XX4321 450.00",
+     "rawHash": "cabea36b693f9f3051aa0586c049a4ec845c2c79d1a1509613b54430fdf4821f"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "status": {
+   "about": "payments that moved no money are counted, not imported",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Pending Cafe",
+     "accountLast4": "1111",
+     "ref": "800000000010",
+     "when": "2026-06-10 10:00",
+     "raw": "gpay 800000000010 2026-06-10 10:00 Paid to Pending Cafe by State Bank of India XX1111 10.00",
+     "rawHash": "b2594f974dc20bb2a9d1b9cdbd1066eac9f6c00147baf866d644f103111e2433"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 9,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "status-inline": {
+   "about": "a status on the payment's own line; a price inside a name",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 25000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Rs 10 Store",
+     "accountLast4": "1111",
+     "ref": "800000000202",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 800000000202 2026-06-02 10:00 Paid to Rs 10 Store by State Bank of India XX1111 250.00",
+     "rawHash": "26e0fed031748d09b9c26e9173bc525c360ea191d0905746db0170d9dd03c408"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 1,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "all-failed": {
+   "about": "nothing completed",
+   "reader": "gpay",
+   "rows": [],
+   "skipped": 0,
+   "skippedStatus": 1,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "own-account": {
+   "about": "the user's own account on each row",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": "1111",
+     "ref": "810000000000",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 810000000000 2026-06-01 10:00 Paid to OWN SHOP by State Bank of India XX1111 10.00",
+     "rawHash": "8ffeaf441caedab27cadcddcc633391baf3d3d4307fb96d22e1d928704a81824"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": "1234",
+     "ref": "810000000001",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 810000000001 2026-06-02 10:00 Paid to OWN SHOP by State Bank of India XX1234 10.00",
+     "rawHash": "a445672d5f904075341ae149f3490ec916c88d005c9b10d0ac8d78b63d52dda6"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": "4444",
+     "ref": "810000000002",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 810000000002 2026-06-03 10:00 Paid to OWN SHOP by HDFC Bank XX4444 10.00",
+     "rawHash": "c741854b0fd06f0b7e6333d7f9684e4f65d3a5bdbd18fab426c07ce16aa506bb"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": "5555",
+     "ref": "810000000003",
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 810000000003 2026-06-04 10:00 Paid to OWN SHOP by XX5555 10.00",
+     "rawHash": "6c89ca35c02bfe968f6140f80b16559957d352078e75fc29a962a294d7c45596"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": "6666",
+     "ref": "810000000004",
+     "when": "2026-06-05 10:00",
+     "raw": "gpay 810000000004 2026-06-05 10:00 Paid to OWN SHOP by Axis Bank XX6666 10.00",
+     "rawHash": "8fe74be39f7a24a90c22e59b1ce7fc1cc36cdd97b3e9e3ef9716f5d6c46b18fd"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": null,
+     "ref": "810000000005",
+     "when": "2026-06-06 10:00",
+     "raw": "gpay 810000000005 2026-06-06 10:00 Paid to OWN SHOP 10.00",
+     "rawHash": "6fb9f3267c45c487a1ea4a40ab0e79ecd45f1bc4a0022eee83b72e23415fa741"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "OWN SHOP",
+     "accountLast4": null,
+     "ref": "810000000006",
+     "when": "2026-06-07 10:00",
+     "raw": "gpay 810000000006 2026-06-07 10:00 Paid to OWN SHOP 10.00",
+     "rawHash": "2701bdbd56fa57fa5ab0f266312fe22a4e11d308202b297982c151af1d3c6165"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "810000000100",
+     "when": "2026-07-01 10:00",
+     "raw": "gpay 810000000100 2026-07-01 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 10.00",
+     "rawHash": "484df21eb9ae171d677e22bad1612e26e5c5fc3dbb470621854c2221e8de51a9"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "3333",
+     "ref": "810000000101",
+     "when": "2026-07-02 10:00",
+     "raw": "gpay 810000000101 2026-07-02 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX3333 10.00",
+     "rawHash": "c6e102c98d0bcabe3e9f86a9a94c04b6634b09da91d703f16a7ee4e268a03c75"
+    },
+    {
+     "amountPaise": 1000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2459",
+     "ref": "810000000102",
+     "when": "2026-07-03 10:00",
+     "raw": "gpay 810000000102 2026-07-03 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2459 10.00",
+     "rawHash": "978d03e0e0e5128e86a7315573eb44e86113a7f1806d57044ae5922402a80eaa"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "one-line": {
+   "about": "everything about a payment on one line",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "820000000001",
+     "when": "2026-06-01 20:21",
+     "raw": "gpay 820000000001 2026-06-01 20:21 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "318e5da958fc3cda720e75a7b5be9f5bbc5ee7dd320e1da8415687a29c373b53"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "820000000002",
+     "when": "2026-06-02 07:29",
+     "raw": "gpay 820000000002 2026-06-02 07:29 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+     "rawHash": "90e3b7f61f87af3c36f3ac9f5f0ac77ae43be24c77b519ede3a5f66793dfcf9a"
+    },
+    {
+     "amountPaise": 4000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "CORNER SHOP",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-03 08:00",
+     "raw": "gpay 2026-06-03 08:00 Paid to CORNER SHOP 40.00",
+     "rawHash": "e3a47a1ac1ef27b3db430e773bdba233f4d95d8685d77b75b9b3e4415bf8ac5f"
+    },
+    {
+     "amountPaise": 10000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "820000000004",
+     "when": "2026-06-04",
+     "raw": "gpay 820000000004 2026-06-04 12:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 100.00",
+     "rawHash": "1b8afb4dc2e889950f755103bb8fadf8c2f242482619831df30e5d4e8c96da9b"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "wrapped-names": {
+   "about": "counterparty names that wrap onto a second line",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "SUNRISE GENERAL STORES AND PROVISIONS",
+     "accountLast4": "1111",
+     "ref": "830000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 830000000001 2026-06-01 10:00 Paid to SUNRISE GENERAL STORES AND by State Bank of India XX1111 10.00",
+     "rawHash": "1dd6aafc7fc9abb8df89f0e6ac152f7de18f79697e7c173e8efb89bdd01a7072"
+    },
+    {
+     "amountPaise": 2000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "MOONLIGHT BAKERY",
+     "accountLast4": "1111",
+     "ref": "830000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 830000000002 2026-06-02 10:00 Paid to MOONLIGHT BAKERY by State Bank of India XX1111 20.00",
+     "rawHash": "a2d67e6193a7d51a2833b699758cdb4f33c53c25a4dee06fa13699a6d0ddee2d"
+    },
+    {
+     "amountPaise": 3000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "BLUE RIVER HOSPITALITY PRIVATE LIMITED",
+     "accountLast4": "1111",
+     "ref": "830000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 830000000003 2026-06-03 10:00 Paid to BLUE RIVER HOSPITALITY by State Bank of India XX1111 30.00",
+     "rawHash": "184214dcff1752118f79979ceba5b7e120677e18d1de6bff3aaa3ff30f7d4b1e"
+    },
+    {
+     "amountPaise": 4000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "GREEN VALLEY FARMS",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-04 10:00",
+     "raw": "gpay 2026-06-04 10:00 Received from GREEN VALLEY 40.00",
+     "rawHash": "d77a3566d2528483718f16f816784222e867185f7e898f0e260de350e0ce76db"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "page-break": {
+   "about": "a payment split by page furniture",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 500000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "840000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 840000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 5000.00",
+     "rawHash": "a7055e1e22e420612643fdd8079b0e153afcf87abcd9b39c5fa2361b779ae565"
+    },
+    {
+     "amountPaise": 7000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "840000000002",
+     "when": "2026-06-02 11:00",
+     "raw": "gpay 840000000002 2026-06-02 11:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 70.00",
+     "rawHash": "b8e9249b056fcb97973d1936d88716248c10f9fa1ecd21f946baf4dece62dee9"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": 500000,
+   "expectedReceived": 7000,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "totals-match": {
+   "about": "header totals that agree (self transfers left out)",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "850000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 850000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "e3c20e381c2bd693d86367d4873190111e3ea37149bbf1e60a7bda46a9736bef"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "850000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 850000000002 2026-06-02 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+     "rawHash": "b271a581bc00db1eea0ebfec0cdd2e52a979efcab07636ece3afcbd093819537"
+    },
+    {
+     "amountPaise": 900000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "850000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 850000000003 2026-06-03 10:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 9000.00",
+     "rawHash": "1098a8340ae59d20657b6c0c38e928d6dc148f9d2e0cedbeb6e4ec98e522e5ba"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": 200000,
+   "expectedReceived": 500000,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "totals-mismatch": {
+   "about": "header totals that don't agree",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "850000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 850000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "e3c20e381c2bd693d86367d4873190111e3ea37149bbf1e60a7bda46a9736bef"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "850000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 850000000002 2026-06-02 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+     "rawHash": "b271a581bc00db1eea0ebfec0cdd2e52a979efcab07636ece3afcbd093819537"
+    },
+    {
+     "amountPaise": 900000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "850000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 850000000003 2026-06-03 10:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 9000.00",
+     "rawHash": "1098a8340ae59d20657b6c0c38e928d6dc148f9d2e0cedbeb6e4ec98e522e5ba"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": 250000,
+   "expectedReceived": 500000,
+   "mismatch": true,
+   "notEnglish": false
+  },
+  "totals-columns": {
+   "about": "Sent and Received side by side",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "850000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 850000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "e3c20e381c2bd693d86367d4873190111e3ea37149bbf1e60a7bda46a9736bef"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "850000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 850000000002 2026-06-02 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+     "rawHash": "b271a581bc00db1eea0ebfec0cdd2e52a979efcab07636ece3afcbd093819537"
+    },
+    {
+     "amountPaise": 900000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "850000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 850000000003 2026-06-03 10:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 9000.00",
+     "rawHash": "1098a8340ae59d20657b6c0c38e928d6dc148f9d2e0cedbeb6e4ec98e522e5ba"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": 200000,
+   "expectedReceived": 500000,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "totals-stacked": {
+   "about": "both labels, then both amounts",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "850000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 850000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "e3c20e381c2bd693d86367d4873190111e3ea37149bbf1e60a7bda46a9736bef"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHA SINGH",
+     "accountLast4": "2222",
+     "ref": "850000000002",
+     "when": "2026-06-02 10:00",
+     "raw": "gpay 850000000002 2026-06-02 10:00 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+     "rawHash": "b271a581bc00db1eea0ebfec0cdd2e52a979efcab07636ece3afcbd093819537"
+    },
+    {
+     "amountPaise": 900000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX2222",
+     "accountLast4": "1111",
+     "ref": "850000000003",
+     "when": "2026-06-03 10:00",
+     "raw": "gpay 850000000003 2026-06-03 10:00 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 9000.00",
+     "rawHash": "1098a8340ae59d20657b6c0c38e928d6dc148f9d2e0cedbeb6e4ec98e522e5ba"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": 200000,
+   "expectedReceived": 500000,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "unreadable": {
+   "about": "a row without an amount",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "860000000001",
+     "when": "2026-06-01 10:00",
+     "raw": "gpay 860000000001 2026-06-01 10:00 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "73f7a57fc4f74396dec19cd73e970968c7e0c7858d4121f0fcc41ee649efc781"
+    }
+   ],
+   "skipped": 1,
+   "skippedStatus": 0,
+   "expectedSent": 210000,
+   "expectedReceived": 0,
+   "mismatch": true,
+   "notEnglish": false
+  },
+  "squished": {
+   "about": "text whose spaces were lost in extraction",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVIKUMAR",
+     "accountLast4": "1111",
+     "ref": "870000000001",
+     "when": "2026-06-01 20:21",
+     "raw": "gpay 870000000001 2026-06-01 20:21 Paid to RAVIKUMAR by StateBankofIndia XX1111 2000.00",
+     "rawHash": "69b24c7796f827429e8e19ae35c9c8e62dd3025fa693886fe42844ebbb5492e8"
+    },
+    {
+     "amountPaise": 500000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "ASHASINGH",
+     "accountLast4": "2222",
+     "ref": "870000000002",
+     "when": "2026-06-02 07:29",
+     "raw": "gpay 870000000002 2026-06-02 07:29 Received from ASHASINGH to KotakMahindraBank XX2222 5000.00",
+     "rawHash": "18daa139058a4ed9406bb10493a35e45dfcc0d0e44caa444f86a8b7e0cc199bd"
+    },
+    {
+     "amountPaise": 1000000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to KotakMahindraBank XX2222",
+     "accountLast4": "1111",
+     "ref": "870000000003",
+     "when": "2026-06-03 00:05",
+     "raw": "gpay 870000000003 2026-06-03 00:05 Self transfer to KotakMahindraBank XX2222 by StateBankofIndia XX1111 10000.00",
+     "rawHash": "d7afaad3ce2740cd1f075cd5476e40ecd3a825a59c519d37fb0c4c2c0d8c8fdb"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "odd-spaces": {
+   "about": "NBSP, tabs, zero-width characters, soft hyphens",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 200000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "880000000001",
+     "when": "2026-06-01 20:21",
+     "raw": "gpay 880000000001 2026-06-01 20:21 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+     "rawHash": "a44cb4e7a9b5bf4fbb1db2e56955a53a08d4e382158ad6eae02b355109e0d7d2"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "plain-kinds-only": {
+   "about": "no title, ids or totals: three payment blocks are enough",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 100,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "PLAIN SHOP",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-01",
+     "raw": "gpay 2026-06-01 12:00 Paid to PLAIN SHOP 1.00",
+     "rawHash": "31a24c7d46d09466406ee1717cd665f2841d1250a724db662c5834ae8e8c71fc"
+    },
+    {
+     "amountPaise": 200,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "PLAIN SHOP",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-02",
+     "raw": "gpay 2026-06-02 12:00 Paid to PLAIN SHOP 2.00",
+     "rawHash": "9880696e62098fdc623bb3dc8179ab3263f4c28ce823d382dcbeec1d3a1e7daa"
+    },
+    {
+     "amountPaise": 300,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "PLAIN SHOP",
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-03",
+     "raw": "gpay 2026-06-03 12:00 Paid to PLAIN SHOP 3.00",
+     "rawHash": "da538a9293cc63398282d4ce678b1e061ef0e01912234f353272238bee6a31a4"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "mention": {
+   "about": "the Google Pay name and one payment",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 1500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "PLAIN SHOP",
+     "accountLast4": "1111",
+     "ref": null,
+     "when": "2026-06-01",
+     "raw": "gpay 2026-06-01 12:00 Paid to PLAIN SHOP by State Bank of India XX1111 15.00",
+     "rawHash": "1b1380db450a722d67baa21e2648240fb83d32bf021a96b2810ba0687c4c34c2"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "hindi": {
+   "about": "a statement in Hindi",
+   "reader": "bank",
+   "rows": [],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": true
+  },
+  "bank-narration": {
+   "about": "a bank statement that only mentions Google Pay",
+   "reader": "bank",
+   "rows": [
+    {
+     "amountPaise": 45000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-01"
+    },
+    {
+     "amountPaise": 10000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-02"
+    },
+    {
+     "amountPaise": 5000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-03"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "phonepe": {
+   "about": "PhonePe keeps its own reader",
+   "reader": "phonepe",
+   "rows": [
+    {
+     "amountPaise": 20000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "RAVI KUMAR",
+     "accountLast4": "1111",
+     "ref": "890000000001",
+     "when": "2026-06-01 20:21"
+    },
+    {
+     "amountPaise": 5000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": "Google Pay user",
+     "accountLast4": "1111",
+     "ref": "890000000002",
+     "when": "2026-06-02 20:21"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
+  "legacy-rows": {
+   "about": "rows the previous reader already imported: their text and hash must not change",
+   "reader": "gpay",
+   "rows": [
+    {
+     "amountPaise": 9900,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "VERY LONG MERCHANT NAME PRIVATE LIMITED",
+     "accountLast4": "1111",
+     "ref": "600000000009",
+     "when": "2026-07-01 20:21",
+     "raw": "gpay 600000000009 2026-07-01 20:21 Paid to VERY LONG MERCHANT NAME by State Bank of India XX1111 99.00",
+     "rawHash": "93b8cd419e79b8664d933731abb73ae0c89da5c6080d36961384b1793fbf729d"
+    },
+    {
+     "amountPaise": 1250,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "CORNER SHOP",
+     "accountLast4": "1111",
+     "ref": null,
+     "when": "2026-07-02 09:00",
+     "raw": "gpay 2026-07-02 09:00 Paid to CORNER SHOP by State Bank of India XX1111 12.50",
+     "rawHash": "834f2ff6f84b68a7137adf6dfc243feb9ef3b2f71e1c419ffebcce2d3231b065"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "X SHOP",
+     "accountLast4": null,
+     "ref": "600000000010",
+     "when": "2026-07-03",
+     "raw": "gpay 600000000010 2026-07-03 12:00 Paid to X SHOP 5.00",
+     "rawHash": "28bc753c299803d2f9e12cf2151cbf5591049f18bf44b902f6a274493e235441"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  }
+ },
+ "pinned": [
+  {
+   "raw": "gpay 600000000001 2026-06-02 20:21 Paid to RAVI KUMAR by State Bank of India XX1111 2000.00",
+   "rawHash": "dcb94752011ff94c0ef8fc56ff7496c71cb90734be7b344a40aa70943014fd81"
+  },
+  {
+   "raw": "gpay 600000000002 2026-06-05 07:29 Received from ASHA SINGH to Kotak Mahindra Bank XX2222 5000.00",
+   "rawHash": "250cd53e05aaa7da52b210ba492c0207c8e252fc4ba33f0fdd2cdb4d2d3c9ddd"
+  },
+  {
+   "raw": "gpay 600000000003 2026-06-10 00:05 Self transfer to Kotak Mahindra Bank XX2222 by State Bank of India XX1111 10000.00",
+   "rawHash": "ce65b611e2c9f025b964e2f799676e23d91d8ef86bce0eecf1a35744d68ce5ba"
+  },
+  {
+   "raw": "gpay 600000000004 2026-06-21 13:36 Paid to Policy Insurance Brokers by Kotak Mahindra Bank XX2222 450.50",
+   "rawHash": "026037573715ee3474ac396eb51aed597a1f2500b48ba470c9105e0961079b34"
+  }
+ ]
+}

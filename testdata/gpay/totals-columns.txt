@@ -1,0 +1,24 @@
+Transaction statement
+Transaction statement period
+01 June 2026 - 30 June 2026
+Sent Received
+₹2,000 ₹5,000
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to RAVI KUMAR
+UPI Transaction ID: 850000000001
+Paid by State Bank of India 1111
+₹2,000
+02 Jun, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 850000000002
+Paid to Kotak Mahindra Bank 2222
+₹5,000
+03 Jun, 2026
+10:00 AM
+Self transfer to Kotak Mahindra Bank 2222
+UPI Transaction ID: 850000000003
+Paid by State Bank of India 1111
+₹9,000

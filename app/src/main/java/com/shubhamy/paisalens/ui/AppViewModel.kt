@@ -226,19 +226,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: run { _status.value = "Couldn't read that file."; return@launch }
             val head = bytes.copyOf(minOf(8, bytes.size))
             val type = app.contentResolver.getType(uri).orEmpty()
+            // Set for a PDF that didn't read cleanly: the dialog with the masked layout report.
+            var pdfIssue: ImportIssue? = null
             val report: StatementImporter.Report = when {
                 PdfText.looksLikePdf(head) || (bytes.isEmpty() && type == "application/pdf") -> {
                     when (val r = PdfText.extract(app, bytes, password)) {
                         PdfText.Result.Locked -> { _pdfPassword.value = PdfPasswordRequest(uri, accountLast4, wrongPassword = password != null); return@launch }
-                        PdfText.Result.Failed -> { _status.value = "Couldn't read that PDF. If it's a scanned image, ask your bank for a CSV or Excel statement."; return@launch }
+                        PdfText.Result.Failed -> {
+                            _importIssue.value = ImportIssue(ImportNotice.UNREADABLE_PDF, emptyList(),
+                                LayoutReport.build("", 0, "none", 0, mapOf("no text in PDF" to 1), "none"), null)
+                            return@launch
+                        }
                         is PdfText.Result.Text -> run {
                             if (!accountChosen) { askAccount(uri, password, r.text); return@launch }
                             PdfStatementParser.parse(name, r.text, acct)
                         }.also {
-                            if (it.records.isEmpty()) {
-                                _status.value = "No transactions found in this PDF. If your bank or app offers a CSV or Excel download, import that instead."
-                                return@launch
-                            }
+                            val notice = ImportNotice.message(it)
+                            if (notice != null || ImportNotice.needsReport(it)) pdfIssue = ImportIssue(
+                                notice.orEmpty(), it.skippedLines + it.statusLines,
+                                if (ImportNotice.needsReport(it)) LayoutReport.of(r.text, r.pages, it) else null, null)
+                            if (it.records.isEmpty()) { _importIssue.value = pdfIssue; return@launch }
                         }
                     }
                 }
@@ -272,10 +279,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // A bank statement for a known account can be reconciled: keep what it read and offer the report.
             val accountKey = acct?.let { repo.loadBook().find(it)?.key ?: AccountSetting.keyOf(it) }
             val meta = if (accountKey == null) null else StatementImportEntity.of(report, accountKey, name, System.currentTimeMillis())
-            if (meta != null) {
-                val id = repo.addStatementImport(meta)
-                _importDone.value = ImportDone(summary, Overlay.Reconcile(accountKey!!, meta.fromDay!!, meta.toDay!!, id))
-            } else _status.value = summary
+            val reconcile = if (meta == null) null else Overlay.Reconcile(accountKey!!, meta.fromDay!!, meta.toDay!!, repo.addStatementImport(meta))
+            val issue = pdfIssue
+            if (issue != null) _importIssue.value = issue.copy(message = "$summary. ${issue.message}".trim(), reconcile = reconcile)
+            else if (reconcile != null) _importDone.value = ImportDone(summary, reconcile)
+            else _status.value = summary
         } catch (e: Exception) {
             _status.value = "Couldn't read that file."
         }
@@ -305,6 +313,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _importDone = MutableStateFlow<ImportDone?>(null)
     val importDone: StateFlow<ImportDone?> = _importDone
     fun clearImportDone() { _importDone.value = null }
+
+    /**
+     * A PDF import that needs explaining: what went wrong, the lines left out, and for a statement that
+     * didn't read, a masked layout report the user can copy and send to the developer themselves.
+     */
+    data class ImportIssue(val message: String, val lines: List<String>, val layoutReport: String?, val reconcile: Overlay.Reconcile?)
+
+    private val _importIssue = MutableStateFlow<ImportIssue?>(null)
+    val importIssue: StateFlow<ImportIssue?> = _importIssue
+    fun clearImportIssue() { _importIssue.value = null }
 
     // ---- reconciliation ----
 

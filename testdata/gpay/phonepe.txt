@@ -1,0 +1,13 @@
+Transaction Statement for 9000000000
+Jun 01, 2026
+08:21 PM
+Paid to RAVI KUMAR DEBIT ₹200
+Transaction ID T2606012021
+UTR No. 890000000001
+Paid by XXXXXX1111
+Jun 02, 2026
+08:21 PM
+Received from Google Pay user CREDIT ₹50
+Transaction ID T2606022021
+UTR No. 890000000002
+Credited to XXXXXX1111

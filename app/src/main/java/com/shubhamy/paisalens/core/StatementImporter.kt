@@ -21,12 +21,25 @@ object StatementImporter {
      * [skippedLines]: the raw text of rows that weren't read (capped, for "Add manually").
      * [upiApp]: a UPI-app statement (PhonePe), which lists only that app's payments, so it can't be
      * reconciled against a bank account.
+     *
+     * The rest is filled by the PDF readers. [skippedStatus] / [statusLines]: payments marked failed,
+     * pending and the like, which moved no money. [expectedSentPaise] / [expectedReceivedPaise]: the
+     * totals printed on a Google Pay statement; [readSentPaise] / [readReceivedPaise]: what the rows
+     * read add up to on the same basis (no self transfers).
      */
     data class Report(
         val records: List<ParsedRecord>, val skippedRows: Int, val headerFound: Boolean,
         val openingPaise: Long? = null, val closingPaise: Long? = null,
         val skippedLines: List<String> = emptyList(), val upiApp: Boolean = false,
-    )
+        val reader: String = "", val skippedStatus: Int = 0, val statusLines: List<String> = emptyList(),
+        val skipReasons: Map<String, Int> = emptyMap(), val notEnglish: Boolean = false,
+        val expectedSentPaise: Long? = null, val expectedReceivedPaise: Long? = null,
+        val readSentPaise: Long = 0, val readReceivedPaise: Long = 0,
+    ) {
+        val sumMismatch: Boolean
+            get() = expectedSentPaise != null && expectedSentPaise != readSentPaise ||
+                expectedReceivedPaise != null && expectedReceivedPaise != readReceivedPaise
+    }
 
     const val MAX_SKIPPED_LINES = 50
     const val MAX_SKIPPED_LINE_CHARS = 300

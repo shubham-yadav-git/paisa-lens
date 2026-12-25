@@ -1,0 +1,6 @@
+Opening Balance 50,000.00
+Statement of account
+Date Narration Withdrawal Amt. Deposit Amt. Closing Balance
+01/06/2026 UPI-GOOGLE PAY-gpay@okaxis-Sent to friend 450.00 49,550.00
+02/06/2026 UPI-GPAY-Paid to shop 100.00 49,450.00
+03/06/2026 UPI-GOOGLE PAY-Received from friend 50.00 49,500.00

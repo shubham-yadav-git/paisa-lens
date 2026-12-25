@@ -13,7 +13,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
  */
 object PdfText {
     sealed interface Result {
-        data class Text(val text: String) : Result
+        data class Text(val text: String, val pages: Int = 0) : Result
         data object Locked : Result
         data object Failed : Result
     }
@@ -46,7 +46,7 @@ object PdfText {
             doc.use {
                 // Statements are tables: keep each row's cells on one line, left to right.
                 val text = PDFTextStripper().apply { sortByPosition = true }.getText(it)
-                if (text.isBlank()) Result.Failed else Result.Text(text)
+                if (text.isBlank()) Result.Failed else Result.Text(text, it.numberOfPages)
             }
         } catch (_: Exception) {
             Result.Failed
