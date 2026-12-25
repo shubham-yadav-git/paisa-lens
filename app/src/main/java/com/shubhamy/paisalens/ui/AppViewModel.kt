@@ -24,7 +24,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val dao get() = repo.dao
 
     val txns: StateFlow<List<TxnEntity>> = dao.observeAll().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val views: StateFlow<List<TxnView>> = txns.map { l -> l.map { it.toView() } }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** The user's accounts (stored edits + auto-detected + self IDs), rebuilt when any input changes. */
+    private val bookFlow: Flow<AccountBook> = combine(dao.observeAccounts(), dao.observeSelfIds(), dao.observeAccountUsage(), dao.observeAccountTxnCounts(),
+        dao.observeCardEvents()) { stored, self, usage, counts, events ->
+        AccountBook.build(stored.map { it.toSetting() }, self.mapNotNull { it.toSelfId() },
+            AccountDetect.detect(usage.map { it.toUsage() }, counts.associate { it.last4 to (it.n to it.lastSeen) }, events.map { it.toEvent() }))
+    }.flowOn(Dispatchers.Default)
+    val book: StateFlow<AccountBook> = bookFlow.stateIn(viewModelScope, SharingStarted.Eagerly, AccountBook.EMPTY)
+    val selfIds: StateFlow<List<SelfId>> = dao.observeSelfIds().map { l -> l.mapNotNull { it.toSelfId() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val views: StateFlow<List<TxnView>> = combine(txns, book) { l, b -> l.map { it.toView(b) } }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val reviews = dao.openReviews().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val budgets = dao.observeBudgets().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val unparsed = dao.observeUnparsed().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -32,15 +42,58 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
     // From the DAO, not `views` (which starts empty): a paid card must not flash as due on start.
-    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll().map { l -> l.map { it.toView() } }, dao.observeCardEvents(), dao.observeBalanceRows(),
-        dao.observeDismissals()) { v, events, rows, dismissals ->
-        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
-            dismissals = dismissals.mapNotNull { it.toDismissal() })
+    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll(), dao.observeCardEvents(), dao.observeBalanceRows(),
+        dao.observeDismissals(), combine(bookFlow, dao.observeCardBillRaws()) { b, raws -> b to raws }) { t, events, rows, dismissals, (b, raws) ->
+        MoneySnapshot.of(t.map { it.toView(b) }, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
+            dismissals = dismissals.mapNotNull { it.toDismissal() }, book = b, paysCard = AccountRules.cardPayments(raws.map { it.toRow() }, b))
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
 
     init {
         // Skipped occurrences a week past their day are no longer needed.
         viewModelScope.launch(Dispatchers.IO) { runCatching { dao.pruneDismissals(java.time.LocalDate.now().toEpochDay()) } }
+        // Once after the upgrade that brought account rules: card bills, meal cards etc. in existing data.
+        if (!app.prefs.accountsRecomputed && !app.demoMode) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.recomputeAccounts() }.onSuccess { app.prefs.accountsRecomputed = true }
+        }
+    }
+
+    // ---- My accounts ----
+
+    /** Every account, card and wallet the app has seen or the user added. */
+    val accounts: StateFlow<List<Account>> = book.map { it.accounts }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Names / UPI IDs seen on transfers between the user's own accounts, not saved yet. */
+    val selfIdSuggestions: StateFlow<List<SelfId>> = combine(txns, selfIds) { t, saved ->
+        SelfIdSuggestions.suggest(t.filter { it.category == Category.TRANSFER }.map { SelfIdSuggestions.Side(it.id, it.direction, listOfNotNull(it.counterparty), it.transferPeerId) }, saved)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private fun updated(n: Int) = if (n == 0) "Saved" else "Updated $n transaction${if (n == 1) "" else "s"}"
+
+    /** Saves an account's edits and re-derives existing data; the snackbar says how many transactions changed, with Undo. */
+    fun saveAccount(s: AccountSetting) = viewModelScope.launch(Dispatchers.IO) {
+        val prev = dao.accounts().firstOrNull { it.key == s.key }?.toSetting()
+        val n = repo.saveAccount(s)
+        _undo.value = UndoAction(updated(n)) { repo.restoreAccount(s.key, prev) }
+        Alerts.checkBudgets(app)
+    }
+
+    /** Back to auto-detected (drops the stored edits), or removes a manual account. */
+    fun forgetAccount(key: String) = viewModelScope.launch(Dispatchers.IO) {
+        val prev = dao.accounts().firstOrNull { it.key == key }?.toSetting()
+        val n = repo.forgetAccount(key)
+        _undo.value = UndoAction(if (prev?.manual == true) "Account removed" else updated(n)) { repo.restoreAccount(key, prev) }
+    }
+
+    fun addSelfId(value: String) = viewModelScope.launch(Dispatchers.IO) {
+        val kind = SelfId.kindOf(value)
+        val v = SelfId.normalize(value, kind) ?: return@launch
+        val n = repo.addSelfId(v, kind)
+        _undo.value = UndoAction(updated(n)) { repo.removeSelfId(v) }
+    }
+
+    fun removeSelfId(s: SelfId) = viewModelScope.launch(Dispatchers.IO) {
+        val n = repo.removeSelfId(s.value)
+        _undo.value = UndoAction(if (n == 0) "Removed" else updated(n)) { repo.addSelfId(s.value, s.kind) }
     }
 
     /** The last delete / dismiss, offered as "Undo" in a snackbar for a few seconds. */
@@ -132,14 +185,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelPdfPassword() { _pdfPassword.value = null }
 
+    /** "Which account is this statement for?": asked after the file is read, with the account its header names preselected. */
+    data class StatementPick(val uri: Uri, val password: String?, val detectedLast4: String?, val choices: List<Account>, val preselected: Account?)
+
+    private val _statementPick = MutableStateFlow<StatementPick?>(null)
+    val statementPick: StateFlow<StatementPick?> = _statementPick
+
+    /** [last4] null = not sure (rows are matched without an account). */
+    fun confirmStatementAccount(last4: String?) {
+        val p = _statementPick.value ?: return
+        _statementPick.value = null
+        importStatement(p.uri, last4, p.password, accountChosen = true)
+    }
+
+    fun cancelStatementPick() { _statementPick.value = null }
+
+    private suspend fun askAccount(uri: Uri, password: String?, text: String) {
+        val choices = repo.loadBook().accounts.filter { it.mine && it.type != AccountType.CREDIT_CARD && it.type != AccountType.DEBIT_CARD }
+            .sortedWith(compareByDescending<Account> { it.stored }.thenByDescending { it.txnCount })
+        _statementPick.value = StatementPick(uri, password, StatementAccount.last4(text), choices, StatementAccount.preselect(text, choices))
+    }
+
     /**
      * A statement file from a bank or UPI app: PDF (PhonePe, banks), Excel .xlsx (Paytm, banks) or CSV.
      * The format is told from the file's first bytes, since document URIs often carry no extension.
      */
-    fun importStatement(uri: Uri, accountLast4: String?, password: String? = null) = viewModelScope.launch(Dispatchers.IO) {
+    fun importStatement(uri: Uri, accountLast4: String?, password: String? = null, accountChosen: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
         try {
             val name = displayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
-            val acct = accountLast4?.takeIf { it.length in 3..4 }
+            // Manual accounts may have 3 to 6 digits; matching uses the last 4.
+            val acct = accountLast4?.filter { it.isDigit() }?.takeIf { it.length in 3..6 }?.takeLast(4)
             val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: run { _status.value = "Couldn't read that file."; return@launch }
             val head = bytes.copyOf(minOf(8, bytes.size))
             val type = app.contentResolver.getType(uri).orEmpty()
@@ -148,7 +223,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     when (val r = PdfText.extract(app, bytes, password)) {
                         PdfText.Result.Locked -> { _pdfPassword.value = PdfPasswordRequest(uri, accountLast4, wrongPassword = password != null); return@launch }
                         PdfText.Result.Failed -> { _status.value = "Couldn't read that PDF. If it's a scanned image, ask your bank for a CSV or Excel statement."; return@launch }
-                        is PdfText.Result.Text -> PdfStatementParser.parse(name, r.text, acct).also {
+                        is PdfText.Result.Text -> run {
+                            if (!accountChosen) { askAccount(uri, password, r.text); return@launch }
+                            PdfStatementParser.parse(name, r.text, acct)
+                        }.also {
                             if (it.records.isEmpty()) {
                                 _status.value = "No transactions found in this PDF. If your bank or app offers a CSV or Excel download, import that instead."
                                 return@launch
@@ -162,12 +240,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 Xlsx.looksLikeXlsx(head) -> {
                     val sheets = Xlsx.read(bytes)
+                    if (!accountChosen) { askAccount(uri, password, sheets.flatMap { it.rows.take(30) }.joinToString("\n") { it.joinToString(" ") }); return@launch }
                     // Paytm puts a summary sheet before the transactions; use the first sheet with a header row.
                     val reports = sheets.map { StatementImporter.importRows(name, it.rows, acct) }
                     reports.firstOrNull { it.headerFound && it.records.isNotEmpty() } ?: reports.firstOrNull { it.headerFound }
                         ?: run { _status.value = "Couldn't find Date / Debit / Credit columns in this spreadsheet."; return@launch }
                 }
                 else -> {
+                    if (!accountChosen) { askAccount(uri, password, bytes.copyOf(minOf(bytes.size, 8000)).toString(Charsets.UTF_8)); return@launch }
                     val r = StatementImporter.import(name, bytes.toString(Charsets.UTF_8), acct)
                     if (!r.headerFound) { _status.value = "Couldn't find Date / Debit / Credit columns in this file."; return@launch }
                     r
@@ -297,6 +377,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             app.contentResolver.openInputStream(uri)?.use { Backup.restore(app.db, pass, it) }
             // An older backup has no card events: let the next SMS scan look back for them again.
             app.prefs.cardsBackfilled = false
+            // Restored accounts / self IDs apply to the restored transactions.
+            runCatching { repo.recomputeAccounts() }
             "Backup restored"
         } catch (e: Backup.WrongPassphrase) { "Wrong passphrase or not a Paisa Lens backup" }
         catch (e: Exception) { "Restore failed" } finally { pass.fill(' ') }

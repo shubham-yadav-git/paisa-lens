@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,6 +64,11 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
         SmsPermissionCard(vm)
         if (ctx.hasSms()) TextButton(onClick = { ctx.openAppInfo() }) { Text("Turn off SMS access (App info → Permissions)") }
         NotificationAccessCard()
+
+        SectionTitle("Your accounts")
+        ListItem(headlineContent = { Text("My accounts") }, supportingContent = { Text("Name your accounts, say what each one is, and mark family members' accounts as not yours") },
+            leadingContent = { Icon(Icons.Default.ManageAccounts, null) }, trailingContent = { Icon(Icons.Default.ChevronRight, null) },
+            modifier = Modifier.clickable { open(Overlay.Accounts) })
 
         SectionTitle("What's stored on this phone")
         val bySource = counts.associate { it.source to it.n }

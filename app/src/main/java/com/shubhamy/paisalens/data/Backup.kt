@@ -35,6 +35,8 @@ object Backup {
         root.put("cardEvents", JSONArray().apply { dao.cardEvents().forEach { put(it.toJson()) } })
         root.put("dismissals", dismissalsJson(dao.dismissals()))
         root.put("deletedHashes", deletedHashesJson(dao.deletedHashes()))
+        root.put("accounts", accountsJson(dao.accounts()))
+        root.put("selfIds", selfIdsJson(dao.selfIds()))
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -64,6 +66,9 @@ object Backup {
             // Older backups have neither: restored as empty.
             dismissalsFrom(root.optJSONArray("dismissals")).forEach { dao.putDismissal(it) }
             deletedHashesFrom(root.optJSONArray("deletedHashes")).takeIf { it.isNotEmpty() }?.let { dao.putDeletedHashes(it) }
+            // Backups made before "My accounts" have neither: restored as empty.
+            accountsFrom(root.optJSONArray("accounts")).forEach { dao.putAccount(it) }
+            selfIdsFrom(root.optJSONArray("selfIds")).forEach { dao.putSelfId(it) }
         }
     }
 
@@ -112,6 +117,33 @@ object Backup {
 
     internal fun deletedHashesFrom(a: JSONArray?): List<DeletedHashEntity> = buildList {
         a?.forEachObj { add(DeletedHashEntity(it.getString("h"), it.optLongOrNull("t"))) }
+    }
+
+    /** "accounts": [{"k","l4","b","ty","n","m","ln","man","t"}], m / man = 1 or 0, nulls allowed. Same keys on iOS. */
+    internal fun accountsJson(list: List<AccountEntity>) = JSONArray().apply {
+        list.forEach {
+            put(JSONObject().put("k", it.key).put("l4", it.last4).put("b", it.bank ?: JSONObject.NULL).put("ty", it.type ?: JSONObject.NULL)
+                .put("n", it.nickname ?: JSONObject.NULL).put("m", if (it.mine) 1 else 0).put("ln", it.linkedTo ?: JSONObject.NULL)
+                .put("man", if (it.manual) 1 else 0).put("t", it.createdAt))
+        }
+    }
+
+    /** Also reads true/false for m / man; a missing m means mine. */
+    internal fun accountsFrom(a: JSONArray?): List<AccountEntity> = buildList {
+        a?.forEachObj { o ->
+            fun flag(k: String, default: Boolean) = when (val v = o.opt(k)) { null, JSONObject.NULL -> default; is Boolean -> v; is Number -> v.toInt() != 0; else -> v.toString() == "1" || v.toString() == "true" }
+            add(AccountEntity(o.getString("k"), o.optStr("l4") ?: o.getString("k").removePrefix("acct:"), o.optStr("b"), o.optStr("ty"), o.optStr("n"),
+                flag("m", true), o.optStr("ln"), flag("man", false), o.optLong("t", 0)))
+        }
+    }
+
+    /** "selfIds": [{"v","kind","t"}]. */
+    internal fun selfIdsJson(list: List<SelfIdEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("v", it.value).put("kind", it.kind).put("t", it.createdAt)) }
+    }
+
+    internal fun selfIdsFrom(a: JSONArray?): List<SelfIdEntity> = buildList {
+        a?.forEachObj { add(SelfIdEntity(it.getString("v"), it.getString("kind"), it.optLong("t", 0))) }
     }
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),

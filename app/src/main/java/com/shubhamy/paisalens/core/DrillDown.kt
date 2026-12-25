@@ -15,7 +15,8 @@ import java.util.Locale
  * midnight when [hourTo] <= [hourFrom] (22..4 = 22:00 to 03:59); [hourTo] may be 24, and a missing
  * end defaults to 0 / 24. An hour range only matches
  * transactions with a known time (statement rows have none). [ids] is an explicit set, used
- * where a summary already holds its list. Merchant "Unknown" never matches a [merchantKey].
+ * where a summary already holds its list. Merchant "Unknown" never matches a [merchantKey]. [accountLast4]
+ * also matches rows on a debit card linked to that account (TxnView.rollupLast4).
  *
  * [basis] says which matching rows belong to the number and with what sign (the spec's
  * fields can't express "counted spending" or net-of-refunds); see [Basis].
@@ -43,7 +44,8 @@ data class TxnFilter(
         if (direction != null && t.direction != direction) return false
         if (kinds != null && t.kind !in kinds) return false
         if (category != null && t.category != category) return false
-        if (accountLast4 != null && t.accountLast4 != accountLast4) return false
+        // An account includes its linked debit cards.
+        if (accountLast4 != null && t.accountLast4 != accountLast4 && t.rollupLast4 != accountLast4) return false
         if (!basis.includes(t)) return false
         if (weekday != null || hourFrom != null || hourTo != null) {
             val at = Instant.ofEpochMilli(t.timestamp).atZone(zone)

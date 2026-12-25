@@ -88,7 +88,7 @@ private fun DrillHeader(r: DrillResult) {
                 d.basis == Basis.NET_SPEND && t.inPaise > 0 -> Text("${Amounts.format(t.outPaise)} spent − ${Amounts.format(t.inPaise)} refunds", style = MaterialTheme.typography.bodyMedium)
             }
             Text((if (t.signed) "" else "${t.label} · ") + "${t.count} transaction${if (t.count == 1) "" else "s"}" +
-                (if (notCounted > 0) " · $notCounted more not counted (excluded or failed)" else ""),
+                (if (notCounted > 0) " · $notCounted more not counted (excluded, not mine or failed)" else ""),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
         }
     }

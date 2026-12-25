@@ -66,9 +66,11 @@ class MainActivity : FragmentActivity() {
         if (app.prefs.lockEnabled && !app.demoMode && backgroundedAt > 0 && SystemClock.elapsedRealtime() - backgroundedAt > 60_000) locked = true
     }
 
-    /** Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|drill:<key>` (keys in demoDrill) on the demo launch. */
+    /** Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>` (keys in demoDrill) on the demo launch. */
     private fun demoOverlays(): List<Overlay> {
         if (!BuildConfig.DEBUG || !app.demoMode) return emptyList()
+        // `-e PLImport file:///…` imports a statement into the demo database (the account picker shows).
+        intent?.getStringExtra("PLImport")?.let { vm.importStatement(Uri.parse(it), null) }
         val open = intent?.getStringExtra("PLOpen") ?: return emptyList()
         return when {
             open == "balances" -> listOf(Overlay.Balances)
@@ -76,6 +78,8 @@ class MainActivity : FragmentActivity() {
             open == "upcoming" -> listOf(Overlay.Upcoming)
             open.startsWith("card:") -> listOf(Overlay.Cards, Overlay.Card(open.removePrefix("card:")))
             open.startsWith("drill:") -> listOf(Overlay.DemoDrill(open))
+            open == "accounts" -> listOf(Overlay.Accounts)
+            open.startsWith("account:") -> listOf(Overlay.Accounts, Overlay.AccountEdit("acct:" + open.removePrefix("account:")))
             else -> emptyList()
         }
     }
