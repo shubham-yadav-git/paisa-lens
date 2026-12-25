@@ -116,7 +116,7 @@ fun LazyListScope.moneyPanels(money: MoneySnapshot, open: (Overlay) -> Unit) {
         Panel("Balances", Icons.Default.AccountBalance, onClick = { open(Overlay.Balances) },
             trailing = if (b.accounts.isNotEmpty()) rupees(b.bankTotalPaise) else null) {
             (b.accounts.take(3) + b.mealCards.take(1)).forEach { a ->
-                PanelRow("${if (a.isMealCard) "Meal card · " else ""}${a.bank} ••${a.last4}", "as of ${Balances.age(a.asOf, System.currentTimeMillis())}", rupees(a.balancePaise))
+                Box(Modifier.clickable { open(Overlay.Drill(a.drill)) }) { PanelRow("${if (a.isMealCard) "Meal card · " else ""}${a.bank} ••${a.last4}", "as of ${Balances.age(a.asOf, System.currentTimeMillis())}", rupees(a.balancePaise)) }
             }
             if (b.isEmpty) HiddenNote(money.hiddenAccounts.size, "account")
             b.netWorthPaise?.let { nw ->
@@ -145,7 +145,7 @@ private fun HiddenNote(n: Int, what: String) {
 }
 
 @Composable
-fun BalancesScreen(vm: AppViewModel) {
+fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val money by vm.money.collectAsState()
     val b = money.balances
     val now = remember { System.currentTimeMillis() }
@@ -177,11 +177,11 @@ fun BalancesScreen(vm: AppViewModel) {
         }
         if (b.accounts.isNotEmpty()) {
             item { SectionTitle("Bank accounts") }
-            items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now) { vm.hideAccount(a.last4) } }
+            items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         if (b.mealCards.isNotEmpty()) {
             item { SectionTitle("Meal card") }
-            items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now) { vm.hideAccount(a.last4) } }
+            items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         item(key = "footer") {
             Text(buildString {
@@ -196,8 +196,9 @@ fun BalancesScreen(vm: AppViewModel) {
 }
 
 @Composable
-private fun BalanceRow(a: AccountBalance, now: Long, onHide: () -> Unit) {
+private fun BalanceRow(a: AccountBalance, now: Long, onOpen: () -> Unit, onHide: () -> Unit) {
     ListItem(
+        modifier = Modifier.clickable(onClickLabel = "Show transactions", onClick = onOpen),
         leadingContent = { RoundIcon(if (a.isMealCard) Icons.Default.Restaurant else Icons.Default.AccountBalance) },
         headlineContent = { Text("${a.bank} ••${a.last4}", fontWeight = FontWeight.Medium) },
         supportingContent = { Text("as of ${Balances.age(a.asOf, now)}") },
@@ -274,7 +275,8 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, c
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
                     }
                     Spacer(Modifier.height(8.dp))
-                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)) {
+                    // "Paid" / "Partly paid": the bill payments counted.
+                    Surface(onClick = { if (c.paidPaise > 0) open(Overlay.Drill(c.paidDrill)) }, enabled = c.paidPaise > 0, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)) {
                         Text(c.statusText(), Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold, color = c.statusColor())
                     }
@@ -294,7 +296,7 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, c
         item {
             SectionTitle("This cycle")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile(if (c.statement != null) "Spent since statement" else "Spent, last 30 days", Amounts.format(c.cycleSpendPaise), Modifier.weight(1f))
+                StatTile(if (c.statement != null) "Spent since statement" else "Spent, last 30 days", Amounts.format(c.cycleSpendPaise), Modifier.weight(1f)) { open(Overlay.Drill(c.cycleDrill)) }
                 c.availableLimitPaise?.let { StatTile("Available limit", rupees(it), Modifier.weight(1f), accent = MaterialTheme.colorScheme.secondary) }
             }
             c.utilisation?.let { u ->
@@ -311,7 +313,7 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, c
             }
         }
         if (onCard.isNotEmpty()) {
-            item { SectionTitle("On this card") }
+            item { SectionTitle("On this card", trailing = { TextButton(onClick = { open(Overlay.Drill(DrillDown.account(last4, c.title))) }) { Text("See all") } }) }
             onCard.groupBy { java.time.Instant.ofEpochMilli(it.timestamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }.forEach { (day, list) ->
                 item(key = "d$day") {
                     Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -348,7 +350,7 @@ fun UpcomingScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
             item(key = g.name) { SectionTitle(g.label, trailing = { Text(rupees(list.sumOf { it.amountPaise }), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }) }
             items(list, key = { it.key }) { u ->
                 ListItem(
-                    modifier = if (u.cardLast4 != null) Modifier.clickable { open(Overlay.Card(u.cardLast4)) } else Modifier,
+                    modifier = Modifier.clickable { if (u.cardLast4 != null) open(Overlay.Card(u.cardLast4)) else u.drill?.let { open(Overlay.Drill(it)) } },
                     leadingContent = { RoundIcon(if (u.isCard) Icons.Default.CreditCard else Icons.Default.Autorenew, if (u.overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary) },
                     headlineContent = { Text(u.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {

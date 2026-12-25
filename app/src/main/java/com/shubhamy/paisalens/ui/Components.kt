@@ -2,6 +2,9 @@ package com.shubhamy.paisalens.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,8 +31,9 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier, trailing: @Composa
 }
 
 @Composable
-fun StatTile(label: String, value: String, modifier: Modifier = Modifier, accent: Color = MaterialTheme.colorScheme.onSurface) {
-    Surface(modifier, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+fun StatTile(label: String, value: String, modifier: Modifier = Modifier, accent: Color = MaterialTheme.colorScheme.onSurface, onClick: (() -> Unit)? = null) {
+    val m = if (onClick != null) modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick) else modifier
+    Surface(m, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.padding(14.dp)) {
             Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = accent, maxLines = 1)
@@ -39,8 +43,8 @@ fun StatTile(label: String, value: String, modifier: Modifier = Modifier, accent
 
 /** Horizontal bar with label and value: used for category and merchant breakdowns. */
 @Composable
-fun BarRow(label: String, value: Long, max: Long, color: Color, leading: String? = null, sub: String? = null) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+fun BarRow(label: String, value: Long, max: Long, color: Color, leading: String? = null, sub: String? = null, onClick: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick) else Modifier).padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (leading != null) Text(leading, modifier = Modifier.width(28.dp))
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -54,14 +58,21 @@ fun BarRow(label: String, value: Long, max: Long, color: Color, leading: String?
     }
 }
 
-/** Simple vertical bar chart; the last bar (current period) is highlighted. */
+/** Simple vertical bar chart; the last bar (current period) is highlighted. [onBarClick] makes each bar tappable. */
 @Composable
-fun ColumnChart(values: List<Pair<String, Long>>, modifier: Modifier = Modifier, highlightLast: Boolean = true) {
+fun ColumnChart(values: List<Pair<String, Long>>, modifier: Modifier = Modifier, highlightLast: Boolean = true, onBarClick: ((Int) -> Unit)? = null) {
     val base = MaterialTheme.colorScheme.primary
     val dim = base.copy(alpha = 0.35f)
     val max = values.maxOfOrNull { it.second }?.coerceAtLeast(1) ?: 1
     Column(modifier) {
-        Canvas(Modifier.fillMaxWidth().height(120.dp)) {
+      Box(Modifier.fillMaxWidth().height(120.dp)) {
+        if (onBarClick != null) Row(Modifier.matchParentSize()) {
+            values.forEachIndexed { i, (l, v) ->
+                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Show transactions") { onBarClick(i) }
+                    .semantics { contentDescription = "$l: ${Amounts.format(v)}" })
+            }
+        }
+        Canvas(Modifier.matchParentSize()) {
             val n = values.size.coerceAtLeast(1)
             val slot = size.width / n
             val w = slot * 0.56f
@@ -71,6 +82,7 @@ fun ColumnChart(values: List<Pair<String, Long>>, modifier: Modifier = Modifier,
                 drawRoundRect(c, Offset(i * slot + (slot - w) / 2, size.height - h), Size(w, h.coerceAtLeast(2f)), CornerRadius(6f, 6f))
             }
         }
+      }
         Row(Modifier.fillMaxWidth()) {
             values.forEach { (l, _) -> Text(l, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
         }

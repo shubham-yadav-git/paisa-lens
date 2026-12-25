@@ -1,5 +1,6 @@
 package com.shubhamy.paisalens.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,7 +24,9 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 @Composable
-fun InsightsScreen(vm: AppViewModel, openBudgets: () -> Unit) {
+fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
+    val openBudgets = { open(Overlay.Budgets) }
+    val drill = { d: DrillDown -> open(Overlay.Drill(d)) }
     val views by vm.views.collectAsState()
     val month by vm.month.collectAsState()
     val budgets by vm.budgets.collectAsState()
@@ -44,7 +47,7 @@ fun InsightsScreen(vm: AppViewModel, openBudgets: () -> Unit) {
                 SegmentedButton(!overview, { overview = false }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("By month") }
             }
         }
-        if (overview) { patternsOverview(patterns, period) { period = it }; return@LazyColumn }
+        if (overview) { patternsOverview(patterns, period, { period = it }, open); return@LazyColumn }
         item { MonthSwitcher(vm) }
         item {
             Card(onClick = openBudgets, modifier = Modifier.fillMaxWidth()) {
@@ -65,7 +68,8 @@ fun InsightsScreen(vm: AppViewModel, openBudgets: () -> Unit) {
                 val cat = if (b.key == "ALL") null else runCatching { Category.valueOf(b.key) }.getOrNull()
                 val spent = if (cat == null) summary.netSpentPaise else summary.byCategory.firstOrNull { it.first == cat }?.second ?: 0
                 val pct = (spent.toFloat() / b.monthlyPaise).coerceIn(0f, 1f)
-                Column(Modifier.padding(vertical = 6.dp)) {
+                val d = if (cat == null) summary.spentDrill.let { it.copy(filter = it.filter.copy(title = "Overall budget")) } else summary.categoryDrill(cat)
+                Column(Modifier.fillMaxWidth().clickable { drill(d.copy(filter = d.filter.copy(subtitle = "${d.subtitle} · budget ${Amounts.format(b.monthlyPaise)}"))) }.padding(vertical = 6.dp)) {
                     Row { Text((cat?.let { "${it.emoji} ${it.label}" } ?: "Overall"), Modifier.weight(1f)); Text("${Amounts.format(spent)} / ${Amounts.format(b.monthlyPaise)}", style = MaterialTheme.typography.bodySmall) }
                     LinearProgressIndicator(progress = { pct }, Modifier.fillMaxWidth().padding(top = 4.dp),
                         color = if (pct >= 1f) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
@@ -75,21 +79,23 @@ fun InsightsScreen(vm: AppViewModel, openBudgets: () -> Unit) {
         item {
             SectionTitle("By day of week")
             val days = DayOfWeek.entries
-            ColumnChart(days.map { it.getDisplayName(TextStyle.SHORT, Locale.ENGLISH).take(2) to (weekday[it] ?: 0) }, highlightLast = false)
+            ColumnChart(days.map { it.getDisplayName(TextStyle.SHORT, Locale.ENGLISH).take(2) to (weekday[it] ?: 0) }, highlightLast = false) { i -> drill(ins.weekdayDrill(month, days[i])) }
         }
         item {
             SectionTitle("By time of day")
-            val buckets = listOf("Morning" to (5..11), "Afternoon" to (12..16), "Evening" to (17..21), "Night" to ((22..23) + (0..4)))
-            val values = buckets.map { (l, r) -> l to r.sumOf { hours[it] ?: 0L } }
+            val values = ins.bucketTotals(hours)
             val max = values.maxOf { it.second }
             if (max == 0L) Text("Not enough timed payments yet. Statement rows have no time of day.", style = MaterialTheme.typography.bodySmall)
-            else values.forEach { (l, v) -> BarRow(l, v, max, Brand.Series[2]) }
+            else values.forEach { (b, v) ->
+                BarRow(b.label, v, max, Brand.Series[2], sub = "${TxnFilter.hourLabel(b.fromHour)}–${TxnFilter.hourLabel(b.toHour)}") { drill(ins.hourDrill(month, b.fromHour, b.toHour, b.label)) }
+            }
         }
         item { SectionTitle("Regular payments & subscriptions") }
         if (recurring.isEmpty()) item { Text("None found yet. They show up after a payment repeats at a steady interval.", style = MaterialTheme.typography.bodySmall) }
         items(recurring) { r ->
             val next = Instant.ofEpochMilli(r.nextExpected).atZone(ZoneId.systemDefault()).format(DAY_FMT)
             ListItem(
+                modifier = Modifier.clickable { drill(DrillDown.merchant(r.merchant, "${every(r.intervalDays)} · seen ${r.occurrences}× at about ${Amounts.format(r.typicalPaise)} · all payments")) },
                 headlineContent = { Text(r.merchant, fontWeight = FontWeight.Medium) },
                 supportingContent = { Text("${every(r.intervalDays)} · seen ${r.occurrences}× · next around $next") },
                 trailingContent = { Text(Amounts.format(r.typicalPaise), fontWeight = FontWeight.SemiBold) },

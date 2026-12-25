@@ -27,7 +27,7 @@ data class UpcomingItem(
 ) {
     val isCard get() = cardLast4 != null
     /** Past payments to this merchant; null for a card bill (its card detail lists them). */
-    val drill get() = if (cardLast4 != null) null else DrillDown.merchant(title, "Past payments · about ${Amounts.format(amountPaise)} expected ${date}")
+    val drill get() = if (cardLast4 != null) null else DrillDown.merchant(title, "Past payments · about ${Amounts.format(amountPaise)} expected ${date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH))}")
     /** Stable id for reminders. */
     val key get() = if (cardLast4 != null) "card|$cardLast4|$date" else "bill|${Similarity.key(title)}|$date"
 }

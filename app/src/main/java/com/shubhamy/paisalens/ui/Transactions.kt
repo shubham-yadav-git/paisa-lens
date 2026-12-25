@@ -56,17 +56,7 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
     androidx.activity.compose.BackHandler(enabled = selecting) { selected = emptySet() }
 
     Column(Modifier.fillMaxSize()) {
-        if (selecting) Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
-                Text("${visibleSelected.size} selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { selected = list.map { it.id }.toSet() }) { Text("All") }
-                Button(onClick = { confirmDelete = true }, enabled = visibleSelected.isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
-                    Icon(Icons.Default.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Delete ${visibleSelected.size}")
-                }
-            }
-        }
+        if (selecting) SelectionBar(visibleSelected.size, onCancel = { selected = emptySet() }, onAll = { selected = list.map { it.id }.toSet() }) { confirmDelete = true }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -81,17 +71,8 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
                 }
             }
             if (all.isEmpty()) item { EmptyState("Nothing here yet", "Import a bank or UPI statement (PDF, Excel or CSV), or turn on SMS / notification reading in Privacy.") }
-            grouped.forEach { (day, txns) ->
-                item(key = "h$day") {
-                    Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
-                }
-                items(txns, key = { it.id }) { t ->
-                    TxnRow(t, selected = if (selecting) t.id in selected else null,
-                        onLongClick = { selected = selected + t.id }) {
-                        if (selecting) selected = if (t.id in selected) selected - t.id else selected + t.id else open(t.id)
-                    }
-                }
+            txnDays(grouped, if (selecting) selected else null, onLongClick = { selected = selected + it }) { id ->
+                if (selecting) selected = if (id in selected) selected - id else selected + id else open(id)
             }
         }
     }
@@ -99,6 +80,40 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
     if (showImport) ImportSheet(vm) { showImport = false }
     if (showAdd) AddManualDialog(vm) { showAdd = false }
 }
+
+/** Delete bar shown while rows are selected. */
+@Composable
+fun SelectionBar(count: Int, onCancel: () -> Unit, onAll: () -> Unit, onDelete: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onCancel) { Icon(Icons.Default.Close, "Cancel selection") }
+            Text("$count selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = onAll) { Text("All") }
+            Button(onClick = onDelete, enabled = count > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
+                Icon(Icons.Default.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Delete $count")
+            }
+        }
+    }
+}
+
+/**
+ * The day-grouped transaction list (Transactions tab, drill-downs). [selected] is non-null
+ * while selecting; [onLongClick] starts it; [onClick] gets the row id.
+ */
+fun androidx.compose.foundation.lazy.LazyListScope.txnDays(grouped: Map<LocalDate, List<TxnEntity>>, selected: Set<Long>?, onLongClick: (Long) -> Unit, onClick: (Long) -> Unit) {
+    grouped.forEach { (day, txns) ->
+        item(key = "h$day") {
+            Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
+        }
+        items(txns, key = { it.id }) { t ->
+            TxnRow(t, selected = selected?.let { t.id in it }, onLongClick = { onLongClick(t.id) }) { onClick(t.id) }
+        }
+    }
+}
+
+fun groupByDay(list: List<TxnEntity>): Map<LocalDate, List<TxnEntity>> = list.groupBy { it.date() }
 
 /** [selected] non-null while the list is in selection mode; [onLongClick] starts it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)

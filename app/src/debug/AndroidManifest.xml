@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds only: synthetic data for screenshots. Launch from a cold process:
-     adb shell am start -S -n com.shubhamy.paisalens.debug/com.shubhamy.paisalens.DemoActivity [-e PLOpen balances|cards|upcoming|card:4002]
+     adb shell am start -S -n com.shubhamy.paisalens.debug/com.shubhamy.paisalens.DemoActivity [-e PLOpen balances|cards|upcoming|card:4002|drill:hero|drill:cat:0|drill:trend:4|drill:insight:0|drill:weekday:6|drill:hour:3|drill:pattern:merchant:0|drill:account:1234|drill:upcoming:0 ...]
      Exported only to the shell (DUMP is a signature/privileged permission other apps can't hold). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
