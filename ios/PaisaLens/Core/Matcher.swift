@@ -51,6 +51,10 @@ enum Matcher {
                 if r.rawHash == record.rawHash { return .duplicate }
                 if record.source == .SMS && r.source == .SMS && r.sender.caseInsensitiveCompare(record.sender) == .orderedSame &&
                     r.raw.trimmed == record.raw.trimmed && abs(r.timestamp - record.timestamp) <= NEAR_DUP_WINDOW_MS { return .duplicate }
+                // The same statement row (text includes its running balance) imported again from a renamed
+                // file or with different account digits.
+                if record.source == .STATEMENT && r.source == .STATEMENT && r.timestamp == record.timestamp &&
+                    !r.raw.isEmpty && r.raw.caseInsensitiveCompare(record.raw) == .orderedSame { return .duplicate }
             }
         }
 
@@ -98,7 +102,9 @@ enum Matcher {
     /// Nil when the record cannot be the same payment as `c`.
     static func score(_ r: ParsedRecord, _ c: Candidate, normRef: String?, zone: TimeZone) -> Int? {
         if r.amountPaise != c.amountPaise || r.direction != c.direction { return nil }
-        if c.sources.contains(r.source) { return nil }
+        // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
+        // Different statement files (a PhonePe statement and a bank statement) are different feeds.
+        if c.records.contains(where: { sameFeed($0, r) }) { return nil }
         // two different reference numbers mean two different payments
         if let nr = normRef, !c.refs.isEmpty, !c.refs.contains(nr) { return nil }
         if let a = r.accountLast4, !c.accounts.isEmpty, !c.accounts.contains(where: { sameAccount($0, a) }) { return nil }
@@ -128,6 +134,10 @@ enum Matcher {
         // but only auto-merge when something else agrees.
         if statementInvolved && score < AUTO_MERGE && r.counterparty == nil { score = max(score, ASK) }
         return score
+    }
+
+    private static func sameFeed(_ a: ParsedRecord, _ b: ParsedRecord) -> Bool {
+        a.source == b.source && (a.source != .STATEMENT || a.sender.caseInsensitiveCompare(b.sender) == .orderedSame)
     }
 
     private static func sameAccount(_ a: String, _ b: String) -> Bool {

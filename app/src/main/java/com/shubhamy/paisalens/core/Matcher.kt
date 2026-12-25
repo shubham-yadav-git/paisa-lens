@@ -62,6 +62,10 @@ object Matcher {
             // SMS only: identical text from the same sender within minutes is a carrier redelivery.
             if (record.source == Source.SMS && r.source == Source.SMS && r.sender.equals(record.sender, true) && r.raw.trim() == record.raw.trim() &&
                 abs(r.timestamp - record.timestamp) <= NEAR_DUP_WINDOW_MS) return Decision.Duplicate
+            // The same statement row (text includes its running balance) imported again from a renamed
+            // file or with different account digits.
+            if (record.source == Source.STATEMENT && r.source == Source.STATEMENT && r.timestamp == record.timestamp &&
+                r.raw.isNotEmpty() && r.raw.equals(record.raw, ignoreCase = true)) return Decision.Duplicate
         }
 
         if (record.kind == Kind.FAILED) return Decision.New
@@ -109,7 +113,9 @@ object Matcher {
     /** Null when the record cannot be the same payment as [c]. */
     internal fun score(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId): Int? {
         if (r.amountPaise != c.amountPaise || r.direction != c.direction) return null
-        if (r.source in c.sources) return null
+        // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
+        // Different statement files (a PhonePe statement and a bank statement) are different feeds.
+        if (c.records.any { sameFeed(it, r) }) return null
         // two different reference numbers mean two different payments
         if (normRef != null && c.refs.isNotEmpty() && normRef !in c.refs) return null
         if (r.accountLast4 != null && c.accounts.isNotEmpty() && c.accounts.none { sameAccount(it, r.accountLast4) }) return null
@@ -148,6 +154,9 @@ object Matcher {
         if (statementInvolved && score < AUTO_MERGE && r.counterparty == null) score = maxOf(score, ASK)
         return score
     }
+
+    private fun sameFeed(a: ParsedRecord, b: ParsedRecord): Boolean =
+        a.source == b.source && (a.source != Source.STATEMENT || a.sender.equals(b.sender, ignoreCase = true))
 
     private fun sameAccount(a: String, b: String): Boolean {
         val n = minOf(a.length, b.length, 4)

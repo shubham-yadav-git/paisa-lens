@@ -18,6 +18,10 @@ enum PdfStatementParser {
     static func parse(fileName: String, text: String, accountLast4: String? = nil, zone: TimeZone = .current) -> StatementImporter.Report {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n").map { String($0).collapseSpaces() }.filter { !$0.isEmpty }
+        if lines.contains(where: { PP_TYPE_AMOUNT.contains($0) || PP_AMOUNT_TYPE.contains($0) }) {
+            let pp = parsePhonePe(fileName: fileName, lines: lines, accountLast4: accountLast4, zone: zone)
+            if !pp.records.isEmpty { return pp }
+        }
 
         // Join continuation lines (narrations wrap) onto the row that started with a date.
         var rows: [(StatementImporter.Day, String)] = []
@@ -90,6 +94,74 @@ enum PdfStatementParser {
                                                     ref: nil, accountLast4: accountLast4, balance: c.balance, rowText: rowText))
         }
         return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !rows.isEmpty)
+    }
+}
+
+// MARK: PhonePe statement PDFs (same layout and row text as Android, so both apps hash rows alike)
+//
+// Each transaction starts with "Dec 24, 2026", has a time, "Paid to X" / "Received from X", an
+// explicit DEBIT / CREDIT with a ₹ amount, then Transaction ID, UTR No. and "Paid by XX1234".
+extension PdfStatementParser {
+    // The ₹ glyph sometimes extracts as nothing or as a stray character, so the currency token is optional.
+    static let PP_MONEY = #"(?:₹|Rs\.?|INR|[^\s\d])?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)"#
+    static let PP_TYPE_AMOUNT = Rx(#"\b(DEBIT|CREDIT)\s*"# + PP_MONEY)
+    static let PP_AMOUNT_TYPE = Rx(#"(?:₹|Rs\.?|INR)\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\s+(DEBIT|CREDIT)\b"#)
+    static let PP_DATE = Rx(#"^([A-Z][a-z]{2}) (\d{1,2}),? (\d{4})\b"#)
+    static let PP_TIME = Rx(#"\b(\d{1,2}):(\d{2})\s*([AaPp][Mm])\b"#)
+    static let PP_TXN_ID = Rx(#"Transaction ID\s*:?\s*([A-Za-z0-9]{6,})"#, ignoreCase: true)
+    static let PP_UTR = Rx(#"UTR\s*(?:No\.?|Number)?\s*:?\s*(\d{9,})"#, ignoreCase: true)
+    static let PP_ACCOUNT = Rx(#"\b(?:Paid by|Debited from|Credited to)\s*:?\s*[Xx*]*(\d{4})\b"#)
+    static let PP_PARTY = Rx(#"^(?:Paid to|Received from|Sent to|Payment to|Refund from|Transfer to|Transfer from)\s+(.+)$"#, ignoreCase: true)
+
+    static func parsePhonePe(fileName: String, lines: [String], accountLast4: String?, zone: TimeZone) -> StatementImporter.Report {
+        var blocks: [[String]] = []
+        for line in lines {
+            if PP_DATE.contains(line) { blocks.append([line]) } else if !blocks.isEmpty { blocks[blocks.count - 1].append(line) }
+        }
+        var records: [ParsedRecord] = []
+        var skipped = 0
+        for block in blocks {
+            let text = block.joined(separator: " ")
+            let ns = text as NSString
+            guard let dm = PP_DATE.find(text),
+                  let day = StatementImporter.parseDate("\(dm.g(1)) \(dm.g(2)), \(dm.g(3))") else { skipped += 1; continue }
+            let ta = PP_TYPE_AMOUNT.find(text)
+            let at = ta == nil ? PP_AMOUNT_TYPE.find(text) : nil
+            guard let money = ta ?? at else { skipped += 1; continue }
+            let type = ta?.g(1) ?? at!.g(2)
+            guard let amount = Amounts.toPaise(ta?.g(2) ?? at!.g(1)), amount > 0 else { skipped += 1; continue }
+            let direction: Direction = type == "DEBIT" ? .DEBIT : .CREDIT
+
+            let time = PP_TIME.find(text)
+            var hour = StatementImporter.STATEMENT_HOUR, minute = 0
+            if let tm = time, let h = Int(tm.g(1)), let mi = Int(tm.g(2)), (1...12).contains(h), (0...59).contains(mi) {
+                let ap = tm.g(3).lowercased()
+                hour = ap == "pm" && h < 12 ? h + 12 : (ap == "am" && h == 12 ? 0 : h)
+                minute = mi
+            }
+            let descStart = dm.range.location + dm.range.length
+            var desc = ns.substring(with: NSRange(location: descStart, length: max(0, money.range.location - descStart)))
+            if let tm = time { desc = desc.replacingOccurrences(of: ns.substring(with: tm.range), with: " ") }
+            desc = desc.collapseSpaces().trimmed
+            let txnId = PP_TXN_ID.find(text)?.g(1)
+            let utr = PP_UTR.find(text)?.g(1)
+            // One PhonePe statement can cover several bank accounts: the one printed on the row wins.
+            let acct = PP_ACCOUNT.find(text)?.g(1) ?? accountLast4
+            let party = PP_PARTY.find(desc).map { String($0.g(1).trimmed.prefix(40)) } ?? (desc.isEmpty ? nil : String(desc.prefix(40)))
+
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
+            let date = cal.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: hour, minute: minute))!
+            let ts = Clock.ms(date)
+            let iso = String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+            let rowText = ["phonepe", txnId, "\(iso) \(String(format: "%02d:%02d", hour, minute))", desc, type,
+                           "\(amount / 100).\(String(format: "%02d", amount % 100))", utr].compactMap { $0 }.joined(separator: " ")
+            var r = StatementImporter.record(fileName: fileName, desc: desc, amount: amount, direction: direction, ts: ts,
+                                             ref: utr, accountLast4: acct, balance: nil, rowText: rowText)
+            r.channel = .UPI
+            r.counterparty = party
+            records.append(r)
+        }
+        return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !blocks.isEmpty)
     }
 }
 
