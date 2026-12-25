@@ -53,6 +53,43 @@ Wherever an account is shown (Balances, card list/detail, transaction detail "Ac
 titles, upcoming card bills, reminders text, transaction rows if they show the account), use the
 nickname when set: "Salary account (HDFC ••1234)" in detail screens, just the nickname in tight rows.
 
+## 5. Logic driven by your accounts (required)
+Account identity and type change how money is counted, not just labels. Put these rules in the
+core (pure, unit-tested) and recompute existing transactions whenever accounts or self IDs change
+(never touching user-locked categories, notes, exclusions or deletions).
+
+1. **Transfers between your own accounts are not spending or income.** A debit on one MINE
+   account and a credit of the same amount on another MINE account within the existing live
+   window (statement rows: same or next day) are linked as a TRANSFER automatically (today the
+   matcher only *asks*). If either side is unknown/not mine, keep today's behaviour (ask).
+   Also TRANSFER: a debit/credit whose counterparty is one of your names/UPI IDs (section 2), or
+   whose narration names one of your other MINE accounts' last4 ("TRANSFER TO XXXX9876").
+2. **Credit card bill payments are not spending** (the purchases on the card already were). A
+   debit from a MINE bank account that pays a MINE credit card (BILL_PAYMENT kind, card issuer /
+   CRED / "credit card" narration, or amount+date matching that card's payment credit event) gets
+   the existing category CARD_BILL (isSpending = false) and counts as a payment toward
+   that card's statement (existing Paid / Partly paid logic). The card's own "payment received"
+   credit is likewise not income.
+3. **Wallet / meal card**: a top-up from a MINE bank account to a MINE wallet is a TRANSFER (or the existing WALLET category); spends
+   from the wallet count as spending. Meal-card loads (employer benefit) are not counted as income;
+   meal-card spends are spending (Food by default).
+4. **Loan accounts**: EMI debits to a MINE loan account are spending in the existing category EMI (not
+   transfers), and the loan account's "credit" side is not income.
+5. **Not mine**: excluded everywhere (spending, income, insights, patterns, budgets, upcoming,
+   reminders, balances, net worth, drill-down totals) but still visible under that account.
+6. **Linked debit card → bank account**: the matcher treats the card's last4 and the account's
+   last4 as the same account (sameAccount), so a debit-card SMS and the account's statement row
+   for the same purchase merge; balances/drill-downs roll the card up into the account.
+7. **Account type in summaries**: Balances shows only bank/wallet/meal balances (credit cards as
+   dues, loans as outstanding if known); "How you paid" groups by account display name; every
+   drill-down of an account includes linked cards.
+8. **Recompute**: changing an account's type / mine / link, or adding/removing a self ID,
+   re-evaluates transfer links, CARD_BILL categories and exclusions for existing data in one
+   transaction, with a short toast ("Updated 12 transactions"). Undo for that change is nice-to-have.
+
+All existing totals tests keep passing; add tests for each rule above, including "card bill
+payment not double counted" (₹10,000 card spend + ₹10,000 bill payment from bank = ₹10,000 spent).
+
 ## Storage
 - Table `accounts(key TEXT PRIMARY KEY, last4 TEXT NOT NULL, bank TEXT, type TEXT, nickname TEXT,
   mine INTEGER NOT NULL DEFAULT 1, linkedTo TEXT, manual INTEGER NOT NULL DEFAULT 0,
