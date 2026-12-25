@@ -13,6 +13,8 @@ final class AppModel: ObservableObject {
     @Published var pendingOpenURL: URL?
     @Published var month = YearMonth.now()
     @Published var status: String?
+    /// The "Undo" button shown with `status` (delete, hide, dismiss). Cleared with the toast.
+    @Published var undo: UndoAction?
     @Published var locked = false
     @Published var dataUnavailable = false
     @Published var tab: Tab = .overview
@@ -103,18 +105,120 @@ final class AppModel: ObservableObject {
 
     // MARK: money assistant
 
-    var cardSummaries: [CardSummary] {
+    /// Every card, hidden ones included (the "Hidden cards" list).
+    var allCardSummaries: [CardSummary] {
         Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs())
+    }
+
+    /// Cards the user hasn't hidden: the Credit cards section, net worth, Upcoming and reminders.
+    var cardSummaries: [CardSummary] {
+        let d = repo.dismissalSet()
+        return allCardSummaries.filter { !d.hidesCard($0.last4) }
     }
 
     func upcoming(cards: [CardSummary]) -> [UpcomingItem] {
         let views = repo.views
-        return Upcoming.items(recurring: Insights().recurring(views), txns: views, cards: cards, now: Clock.nowMs())
+        return Upcoming.items(recurring: Insights().recurring(views), txns: views, cards: cards, now: Clock.nowMs(), dismissed: repo.dismissalSet())
     }
 
+    /// `cards`: the visible cards (their dues come off net worth). Every known card, hidden or not,
+    /// still counts as a card, so its limit "Bal" never shows up as a bank balance.
     func balances(cards: [CardSummary]) -> BalancesSummary {
-        Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p), cardLast4s: Set(cards.map(\.last4)),
-                         cardDuesPaise: Cards.duesPaise(cards), now: Clock.nowMs())
+        Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p),
+                         cardLast4s: Set(repo.cardEvents.values.map(\.cardLast4)),
+                         cardDuesPaise: Cards.duesPaise(cards), hiddenAccounts: repo.dismissalSet().hiddenAccounts, now: Clock.nowMs())
+    }
+
+    // MARK: delete, dismiss, hide
+
+    struct UndoAction: Identifiable {
+        let id = UUID()
+        /// The toast text it belongs to; another status message hides the button.
+        let message: String
+        let perform: @MainActor () -> Void
+    }
+
+    private func toast(_ message: String, undo action: (@MainActor () -> Void)?) {
+        status = message
+        undo = action.map { UndoAction(message: message, perform: $0) }
+    }
+
+    /// Deletes after the user confirmed; the toast offers Undo for 5 s.
+    func deleteTxns(_ ids: [Int64]) {
+        guard let d = repo.deleteTxns(ids) else { return }
+        toast(d.count == 1 ? "Transaction deleted" : "\(d.count) transactions deleted") { [weak self] in
+            guard let self else { return }
+            self.status = self.repo.undoDelete(d) ? (d.count == 1 ? "Transaction restored" : "\(d.count) transactions restored") : "Couldn't undo"
+        }
+    }
+
+    static let DELETE_CONFIRM = "It won't come back if the same SMS or statement is read again."
+
+    private func dismiss(_ key: String, _ kind: DismissalKind, until: Int64? = nil, message: String) {
+        let before = repo.dismiss(key, kind: kind, untilEpochDay: until)
+        toast(message) { [weak self] in self?.repo.setDismissal(key, before) }
+    }
+
+    /// "Skip this time": only this occurrence, kept until a week after its day.
+    func skipOnce(_ u: UpcomingItem) {
+        dismiss(DismissalKeys.skip(u.dismissKey, day: u.dueDay), .SKIP, until: u.dueDay + DismissalKeys.SKIP_DAYS,
+                message: "Skipped \(u.title) for \(Fmt.epochDay(u.dueDay))")
+    }
+
+    /// "Not a regular bill": gone from Upcoming and reminders for good.
+    func notABill(_ u: UpcomingItem) {
+        dismiss(u.dismissKey, .NOT_BILL, message: "\(u.title) won't show in Upcoming")
+    }
+
+    func hideAccount(_ last4: String) {
+        dismiss(DismissalKeys.account(last4), .HIDE_ACCOUNT, message: "Account ••\(last4) hidden")
+    }
+
+    func hideCard(_ last4: String) {
+        dismiss(DismissalKeys.card(last4), .HIDE_CARD, message: "Card ••\(last4) hidden")
+    }
+
+    /// Active dismissals in a group, newest first.
+    func hidden(_ group: HiddenGroup) -> [Dismissal] {
+        let today = EpochDay.from(ms: Clock.nowMs(), zone: repo.zone)
+        return repo.allDismissals.filter { group.kinds.contains($0.kind) && $0.isActive(today: today) }
+    }
+
+    func hiddenCount(_ group: HiddenGroup) -> Int { hidden(group).count }
+
+    /// "HDFC Bank ••1234", "ICICI Bank ••4002", "Netflix", "Airtel · 30 Dec".
+    func dismissalTitle(_ d: Dismissal) -> String {
+        func cardName(_ l4: String) -> String { allCardSummaries.first { $0.last4 == l4 }?.title ?? "Card ••\(l4)" }
+        func itemName(_ key: String) -> String {
+            if key.hasPrefix("card:"), let l4 = DismissalKeys.last4(key) { return "\(cardName(l4)) bill" }
+            return repo.allTxns.first { Similarity.key($0.displayName) == key || $0.counterparty.map(Similarity.key) == key }?.displayName
+                ?? key.capitalized
+        }
+        switch d.kind {
+        case .HIDE_ACCOUNT:
+            let l4 = DismissalKeys.last4(d.key) ?? d.key
+            let rec = repo.records.values.filter { $0.p.accountLast4 == l4 }.max { $0.p.timestamp < $1.p.timestamp }
+            return rec.map { "\(Banks.displayName(sender: $0.p.sender, body: $0.p.raw)) ••\(l4)" } ?? "Account ••\(l4)"
+        case .HIDE_CARD: return cardName(DismissalKeys.last4(d.key) ?? d.key)
+        case .NOT_BILL: return itemName(d.key)
+        case .SKIP:
+            guard let p = DismissalKeys.parseSkip(d.key) else { return d.key }
+            return "\(itemName(p.itemKey)) · \(Fmt.epochDay(p.day))"
+        }
+    }
+
+    func dismissalDetail(_ d: Dismissal) -> String {
+        switch d.kind {
+        case .SKIP: return "Skipped this time"
+        case .NOT_BILL: return "Not a regular bill · no reminders"
+        case .HIDE_ACCOUNT: return "Hidden from balances and net worth"
+        case .HIDE_CARD: return "Hidden from cards, net worth, Upcoming and reminders"
+        }
+    }
+
+    func showAgain(_ d: Dismissal) {
+        repo.restoreDismissal(d.key)
+        toast("Shown again") { [weak self] in self?.repo.setDismissal(d.key, d) }
     }
 
     // MARK: bill reminders
@@ -127,7 +231,7 @@ final class AppModel: ObservableObject {
             return
         }
         let cards = cardSummaries
-        let plan = ReminderPlan.plan(cards: cards, upcoming: upcoming(cards: cards), now: Clock.nowMs())
+        let plan = ReminderPlan.plan(cards: cards, upcoming: upcoming(cards: cards), now: Clock.nowMs(), dismissed: repo.dismissalSet())
         if plan == lastPlan { return }
         switch await BillReminders.authorization() {
         case .authorized, .provisional, .ephemeral:
@@ -318,6 +422,7 @@ final class AppModel: ObservableObject {
 
     func wipeAll() {
         try? repo.wipe()
+        undo = nil
         lastPlan = nil
         Task { await BillReminders.removeAll(delivered: true) }
         if !isDemo { UserDefaults.standard.removeObject(forKey: BillReminders.enabledKey) }

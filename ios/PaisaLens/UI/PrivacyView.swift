@@ -64,6 +64,12 @@ struct PrivacyView: View {
                                 row("questionmark.bubble", "\(repo.openUnparsed.count) skipped messages", "Looked like bank alerts but weren't understood. Not counted. Tap to see.")
                             }
                         }
+                        let hidden = model.hiddenCount(.all)
+                        if hidden > 0 {
+                            NavigationLink { HiddenListView(group: .all) } label: {
+                                row("eye.slash", "\(hidden) hidden or dismissed", "Accounts, cards and bills you hid. Tap to show them again.")
+                            }
+                        }
                     }
 
                     Section("Reminders") {
@@ -157,6 +163,7 @@ struct RestoreBackupSection: View {
                     let data = try Data(contentsOf: url)
                     try Backup.restore(data, passphrase: pass, into: repo)
                     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
+                    model.undo = nil
                     model.status = "Backup restored: \(repo.txns.count) transactions."
                     done()
                 } catch { self.error = (error as? LocalizedError)?.errorDescription ?? "Couldn't read that file." }

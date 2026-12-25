@@ -24,7 +24,26 @@ final class CardEventStoreTests: XCTestCase {
         XCTAssertEqual(sqlite3_exec(db, s, nil, nil, nil), SQLITE_OK, s)
     }
 
-    /// A database written by the previous app version (user_version 0, no card_events) keeps its rows.
+    private func columns(_ db: OpaquePointer?, _ table: String) -> [String] {
+        var st: OpaquePointer?
+        sqlite3_prepare_v2(db, "SELECT name FROM pragma_table_info('\(table)') ORDER BY cid", -1, &st, nil)
+        defer { sqlite3_finalize(st) }
+        var out: [String] = []
+        while sqlite3_step(st) == SQLITE_ROW { out.append(String(cString: sqlite3_column_text(st, 0))) }
+        return out
+    }
+
+    /// dismissals and deleted_hashes exist with the spec's columns.
+    private func assertVersion2Tables() {
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        XCTAssertEqual(columns(db, "dismissals"), ["key", "kind", "untilEpochDay", "createdAt"])
+        XCTAssertEqual(columns(db, "deleted_hashes"), ["rawHash", "deletedAt"])
+        sqlite3_close(db)
+    }
+
+    /// A database written by the first app version (user_version 0: no card_events, dismissals or
+    /// deleted_hashes) migrates straight to 2 and keeps its rows.
     func testMigratesVersion0DatabaseInPlace() throws {
         let repo0 = try Repository(store: try SQLiteStore(url: dbURL))
         repo0.ingest(SmsParser.parse(sender: "AD-HDFCBK", body: "Sent Rs.250.00 From HDFC Bank A/C *1234 To SWIGGY On 24/12/26 Ref 436512345678", timestamp: t0).record!)
@@ -34,11 +53,14 @@ final class CardEventStoreTests: XCTestCase {
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
         sql(db, "DROP TABLE card_events")
+        sql(db, "DROP TABLE dismissals")
+        sql(db, "DROP TABLE deleted_hashes")
         sql(db, "PRAGMA user_version = 0")
         sqlite3_close(db)
 
         let store = try SQLiteStore(url: dbURL)
-        XCTAssertEqual(try store.userVersion(), SQLiteStore.schemaVersion)
+        XCTAssertEqual(try store.userVersion(), 2)
+        XCTAssertEqual(SQLiteStore.schemaVersion, 2)
         let repo = try Repository(store: store)
         XCTAssertEqual(repo.txns.count, 1)
         XCTAssertEqual(repo.records.count, 1)
@@ -63,6 +85,43 @@ final class CardEventStoreTests: XCTestCase {
         XCTAssertEqual(e.minDuePaise, 920_00)
         XCTAssertEqual(e.dueDate, EpochDay.of(year: 2027, month: 1, day: 5))
         XCTAssertEqual(again.txns.count, 1)
+        again.detachStore()
+        assertVersion2Tables()
+    }
+
+    /// A version-1 database (money assistant: card_events, no dismissals / deleted_hashes) gains the
+    /// two tables; transactions, records, budgets and card events stay.
+    func testMigratesVersion1DatabaseInPlace() throws {
+        let repo1 = try Repository(store: try SQLiteStore(url: dbURL))
+        repo1.ingest(SmsParser.parse(sender: "AD-HDFCBK", body: "Sent Rs.250.00 From HDFC Bank A/C *1234 To SWIGGY On 24/12/26 Ref 436512345678", timestamp: t0).record!)
+        repo1.setBudget(.FOOD, 6_000_00)
+        XCTAssertTrue(repo1.addCardEvent(CardAlerts.parse(sender: "AD-HDFCBK", body: statementSms, timestamp: t0)!))
+        repo1.detachStore()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &db), SQLITE_OK)
+        sql(db, "DROP TABLE dismissals")
+        sql(db, "DROP TABLE deleted_hashes")
+        sql(db, "PRAGMA user_version = 1")
+        sqlite3_close(db)
+
+        let store = try SQLiteStore(url: dbURL)
+        XCTAssertEqual(try store.userVersion(), 2)
+        let repo = try Repository(store: store)
+        XCTAssertEqual(repo.txns.count, 1)
+        XCTAssertEqual(repo.records.count, 1)
+        XCTAssertEqual(repo.budgets["FOOD"], 6_000_00)
+        XCTAssertEqual(repo.allCardEvents.count, 1)
+        XCTAssertTrue(repo.dismissals.isEmpty)
+        XCTAssertTrue(repo.deletedHashes.isEmpty)
+        // The new tables work and keep their rows across a reopen.
+        repo.dismiss("acct:1234", kind: .HIDE_ACCOUNT)
+        repo.deleteTxns(repo.txns.keys)
+        repo.detachStore()
+        assertVersion2Tables()
+        let again = try Repository(store: try SQLiteStore(url: dbURL))
+        XCTAssertEqual(again.dismissals["acct:1234"]?.kind, .HIDE_ACCOUNT)
+        XCTAssertEqual(again.deletedHashes.count, 2) // the SMS hash and its pasted-text alias
+        XCTAssertEqual(again.allCardEvents.count, 1)
     }
 
     func testLiveIngestStoresStatementThatSmsParserIgnores() throws {

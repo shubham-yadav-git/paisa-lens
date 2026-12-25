@@ -13,12 +13,13 @@ final class SQLiteStore {
     private var db: OpaquePointer?
     let url: URL
 
-    /// Every table, cleared by `clearAll`. All but `kv` and `card_events` are (id, json) tables.
-    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events"]
-    private static let columnTables: Set<String> = ["kv", "card_events"]
+    /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
+    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes"]
+    private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
-    static let schemaVersion: Int32 = 1
+    /// 2: + dismissals, deleted_hashes (dismiss-delete spec).
+    static let schemaVersion: Int32 = 2
 
     init(url: URL) throws {
         self.url = url
@@ -57,6 +58,16 @@ final class SQLiteStore {
                         rawHash TEXT NOT NULL)
                     """)
                 try exec("CREATE UNIQUE INDEX IF NOT EXISTS index_card_events_rawHash ON card_events (rawHash)")
+            }
+            if v < 2 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS dismissals (
+                        "key" TEXT PRIMARY KEY NOT NULL,
+                        kind TEXT NOT NULL,
+                        untilEpochDay INTEGER,
+                        createdAt INTEGER NOT NULL)
+                    """)
+                try exec("CREATE TABLE IF NOT EXISTS deleted_hashes (rawHash TEXT PRIMARY KEY NOT NULL, deletedAt INTEGER NOT NULL)")
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -164,6 +175,64 @@ final class SQLiteStore {
             out.append(CardEvent(id: sqlite3_column_int64(st, 0), cardLast4: text(1), issuer: text(2), type: type,
                                  amountPaise: sqlite3_column_int64(st, 4), minDuePaise: opt(5), dueDate: opt(6),
                                  timestamp: sqlite3_column_int64(st, 7), rawHash: text(8)))
+        }
+        return out
+    }
+
+    // MARK: dismissals, deleted_hashes
+
+    func putDismissal(_ d: Dismissal) throws {
+        let st = try prepare("INSERT OR REPLACE INTO dismissals (\"key\", kind, untilEpochDay, createdAt) VALUES (?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_text(st, 1, d.key, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(st, 2, d.kind.rawValue, -1, SQLITE_TRANSIENT)
+        if let u = d.untilEpochDay { sqlite3_bind_int64(st, 3, u) } else { sqlite3_bind_null(st, 3) }
+        sqlite3_bind_int64(st, 4, d.createdAt)
+        try step(st)
+    }
+
+    func deleteDismissal(_ key: String) throws {
+        let st = try prepare("DELETE FROM dismissals WHERE \"key\" = ?")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_text(st, 1, key, -1, SQLITE_TRANSIENT)
+        try step(st)
+    }
+
+    func allDismissals() throws -> [Dismissal] {
+        let st = try prepare("SELECT \"key\", kind, untilEpochDay, createdAt FROM dismissals ORDER BY createdAt, \"key\"")
+        defer { sqlite3_finalize(st) }
+        var out: [Dismissal] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            let key = sqlite3_column_text(st, 0).map { String(cString: $0) } ?? ""
+            // A kind from a newer app version is skipped, not fatal.
+            guard let kind = DismissalKind(rawValue: sqlite3_column_text(st, 1).map { String(cString: $0) } ?? "") else { continue }
+            let until: Int64? = sqlite3_column_type(st, 2) == SQLITE_NULL ? nil : sqlite3_column_int64(st, 2)
+            out.append(Dismissal(key: key, kind: kind, untilEpochDay: until, createdAt: sqlite3_column_int64(st, 3)))
+        }
+        return out
+    }
+
+    func putDeletedHash(_ hash: String, deletedAt: Int64) throws {
+        let st = try prepare("INSERT OR REPLACE INTO deleted_hashes (rawHash, deletedAt) VALUES (?, ?)")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_text(st, 1, hash, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(st, 2, deletedAt)
+        try step(st)
+    }
+
+    func deleteDeletedHash(_ hash: String) throws {
+        let st = try prepare("DELETE FROM deleted_hashes WHERE rawHash = ?")
+        defer { sqlite3_finalize(st) }
+        sqlite3_bind_text(st, 1, hash, -1, SQLITE_TRANSIENT)
+        try step(st)
+    }
+
+    func allDeletedHashes() throws -> [String: Int64] {
+        let st = try prepare("SELECT rawHash, deletedAt FROM deleted_hashes")
+        defer { sqlite3_finalize(st) }
+        var out: [String: Int64] = [:]
+        while sqlite3_step(st) == SQLITE_ROW {
+            if let h = sqlite3_column_text(st, 0) { out[String(cString: h)] = sqlite3_column_int64(st, 1) }
         }
         return out
     }

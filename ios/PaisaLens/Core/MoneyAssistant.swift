@@ -33,10 +33,12 @@ enum Balances {
 
     /// `records` with a balance and a last4; `cardLast4s` are known credit cards (their "Bal" is
     /// a limit, not money you have). `cardDuesPaise` is the unpaid credit-card total.
-    static func compute(records: [ParsedRecord], cardLast4s: Set<String> = [], cardDuesPaise: Int64 = 0, now: Int64) -> BalancesSummary {
+    /// `hiddenAccounts`: last4s the user hid ("Hide this account"): left out of the list and net worth.
+    static func compute(records: [ParsedRecord], cardLast4s: Set<String> = [], cardDuesPaise: Int64 = 0,
+                        hiddenAccounts: Set<String> = [], now: Int64) -> BalancesSummary {
         var newest: [String: ParsedRecord] = [:]
         for r in records {
-            guard let l4 = r.accountLast4, r.balancePaise != nil else { continue }
+            guard let l4 = r.accountLast4, r.balancePaise != nil, !hiddenAccounts.contains(l4) else { continue }
             // A card alert on a known credit card: its "Bal" is the limit. A bank account that
             // happens to share the last four digits still shows.
             if r.channel == .CARD && cardLast4s.contains(l4) { continue }
@@ -207,6 +209,11 @@ struct UpcomingItem: Identifiable, Equatable {
     let intervalDays: Int?
     let priceChange: PriceChange?
     var isCardBill: Bool { cardLast4 != nil }
+    /// Dismissal key: "card:<last4>" for a card bill, else the recurring merchant key.
+    var dismissKey: String {
+        if let l4 = cardLast4 { return DismissalKeys.card(l4) }
+        return id.hasPrefix("sub.") ? String(id.dropFirst(4)) : DismissalKeys.merchant(title)
+    }
 }
 
 enum Upcoming {
@@ -230,7 +237,9 @@ enum Upcoming {
         return PriceChange(fromPaise: p, toPaise: l)
     }
 
-    static func items(recurring: [Recurring], txns: [TxnView], cards: [CardSummary], now: Int64, zone: TimeZone = .current) -> [UpcomingItem] {
+    /// `dismissed` leaves out skipped occurrences, "not a regular bill" merchants and hidden cards.
+    static func items(recurring: [Recurring], txns: [TxnView], cards: [CardSummary], now: Int64, zone: TimeZone = .current,
+                      dismissed: DismissalSet = .none) -> [UpcomingItem] {
         let today = EpochDay.from(ms: now, zone: zone)
         var out: [UpcomingItem] = []
         let spendsByKey = Dictionary(grouping: txns.filter { $0.isSpend && $0.merchant != "Unknown" }) { Similarity.key($0.merchant) }
@@ -254,7 +263,7 @@ enum Upcoming {
                                     dueDay: due, days: days, group: group(days: days, dueDay: due, today: today),
                                     cardLast4: c.last4, intervalDays: nil, priceChange: nil))
         }
-        return out.enumerated().sorted { a, b in
+        return out.filter { !dismissed.hides($0) }.enumerated().sorted { a, b in
             if a.element.dueDay != b.element.dueDay { return a.element.dueDay < b.element.dueDay }
             if a.element.amountPaise != b.element.amountPaise { return a.element.amountPaise > b.element.amountPaise }
             return a.offset < b.offset
@@ -316,20 +325,23 @@ enum ReminderPlan {
     /// iOS keeps at most 64 pending local notifications per app.
     static let MAX = 60
 
-    static func plan(cards: [CardSummary], upcoming: [UpcomingItem], now: Int64, zone: TimeZone = .current) -> [PlannedReminder] {
+    /// `dismissed`: hidden cards, "not a regular bill" and skipped occurrences get no reminder.
+    static func plan(cards: [CardSummary], upcoming: [UpcomingItem], now: Int64, zone: TimeZone = .current,
+                     dismissed: DismissalSet = .none) -> [PlannedReminder] {
         var out: [PlannedReminder] = []
         func add(_ id: String, _ title: String, _ body: String, _ day: Int64) {
             if EpochDay.ms(day, hour: HOUR, zone: zone) > now { out.append(PlannedReminder(id: PREFIX + id, title: title, body: body, day: day, hour: HOUR)) }
         }
         for c in cards {
             guard let s = c.statement, let due = s.dueDate, c.status != .paid, c.remainingPaise > 0 else { continue }
+            if dismissed.hidesCard(c.last4) || dismissed.hidesBill(DismissalKeys.card(c.last4), day: due) { continue }
             let minText = s.minDuePaise.flatMap { $0 > 0 ? " (minimum \(Amounts.format($0)))" : nil } ?? ""
             for d in [3, 1] {
                 add("card.\(c.last4).\(due).d\(d)", "\(c.issuer) card bill due \(d == 1 ? "tomorrow" : "in \(d) days")",
                     "\(Amounts.format(c.remainingPaise)) due on \(dayLabel(due))\(minText) for card ••\(c.last4).", due - Int64(d))
             }
         }
-        for u in upcoming where !u.isCardBill && u.amountPaise >= MIN_RECURRING_PAISE {
+        for u in upcoming where !u.isCardBill && u.amountPaise >= MIN_RECURRING_PAISE && !dismissed.hides(u) {
             add("\(u.id).\(u.dueDay)", "\(u.title) payment expected tomorrow",
                 "Usually about \(Amounts.format(u.amountPaise)). From your past payments.", u.dueDay - 1)
         }

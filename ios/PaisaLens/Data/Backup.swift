@@ -68,8 +68,14 @@ enum Backup {
             ["id": e.id, "c": e.cardLast4, "is": e.issuer, "ty": e.type.rawValue, "a": e.amountPaise,
              "m": n(e.minDuePaise), "dd": n(e.dueDate), "t": e.timestamp, "h": e.rawHash]
         }
+        // Dismissals and tombstones (dismiss-delete spec): same keys on Android; absent → empty.
+        let dismissals: [[String: Any]] = s.dismissals.map { d in
+            ["k": d.key, "kind": d.kind.rawValue, "u": n(d.untilEpochDay), "t": d.createdAt]
+        }
+        let deleted: [[String: Any]] = s.deletedHashes.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] }
         let root: [String: Any] = [
             "version": 1, "txns": txns, "records": recs, "cardEvents": cards,
+            "dismissals": dismissals, "deletedHashes": deleted,
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -112,7 +118,14 @@ enum Backup {
             return CardEvent(id: id, cardLast4: c, issuer: str(o, "is") ?? "Card", type: ty, amountPaise: a,
                              minDuePaise: i64(o, "m"), dueDate: i64(o, "dd"), timestamp: t, rawHash: h)
         }
-        return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards)
+        let dismissals = objs("dismissals").compactMap { o -> Dismissal? in
+            guard let k = str(o, "k"), let kind = DismissalKind(rawValue: str(o, "kind") ?? "") else { return nil }
+            return Dismissal(key: k, kind: kind, untilEpochDay: i64(o, "u"), createdAt: i64(o, "t") ?? 0)
+        }
+        var deleted: [String: Int64] = [:]
+        for o in objs("deletedHashes") { if let h = str(o, "h") { deleted[h] = i64(o, "t") ?? 0 } }
+        return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
+                                   dismissals: dismissals, deletedHashes: deleted)
     }
 
     @MainActor

@@ -90,17 +90,31 @@ struct StatusToast: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         if let s = model.status {
-            Text(s)
-                .font(.footnote).foregroundStyle(.white)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(Brand.ink.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal, 16).padding(.bottom, 60)
-                .onTapGesture { model.status = nil }
-                .task(id: s) {
-                    try? await Task.sleep(nanoseconds: 5_000_000_000)
-                    if model.status == s { model.status = nil }
+            let undo = model.undo.flatMap { $0.message == s ? $0 : nil }
+            HStack(spacing: 12) {
+                Text(s).font(.footnote).foregroundStyle(.white)
+                    .frame(maxWidth: undo == nil ? nil : .infinity, alignment: .leading)
+                if let undo {
+                    Button {
+                        model.undo = nil; model.status = nil
+                        undo.perform()
+                    } label: {
+                        Text("Undo").font(.footnote.weight(.bold)).foregroundStyle(Brand.mint)
+                            .padding(.horizontal, 6).padding(.vertical, 4)
+                    }
+                    .accessibilityLabel("Undo")
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(Brand.ink.opacity(0.92), in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 16).padding(.bottom, 60)
+            .onTapGesture { model.status = nil; model.undo = nil }
+            // Keyed on the undo token too, so a second identical "Transaction deleted" gets its own 5 s.
+            .task(id: "\(s)|\(undo?.id.uuidString ?? "")") {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if !Task.isCancelled, model.status == s { model.status = nil; model.undo = nil }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 }

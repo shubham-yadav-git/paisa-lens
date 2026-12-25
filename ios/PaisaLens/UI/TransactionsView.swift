@@ -10,6 +10,10 @@ struct TransactionsView: View {
     @State private var showImporter = false
     @State private var importURL: URL?
     @State private var onlyThisMonth = true
+    /// Transactions waiting for the delete confirmation.
+    @State private var pendingDelete: [Int64]?
+    @State private var editMode: EditMode = .inactive
+    @State private var selection = Set<Int64>()
 
     var body: some View {
         let all = repo.allTxns
@@ -30,7 +34,14 @@ struct TransactionsView: View {
                     Menu {
                         Toggle("This month only", isOn: $onlyThisMonth)
                     } label: { Image(systemName: "line.3.horizontal.decrease.circle").font(.title3) }
-                    addMenu
+                    if !all.isEmpty {
+                        Button(editMode.isEditing ? "Done" : "Select") {
+                            withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                            selection = []
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    if !editMode.isEditing { addMenu }
                 }.padding(.horizontal, 16)
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(Brand.muted)
@@ -39,26 +50,40 @@ struct TransactionsView: View {
                 }
                 .padding(10).background(Brand.surface, in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 16).padding(.vertical, 6)
-                List {
-                    if all.isEmpty {
-                        EmptyState(title: "Nothing here yet", message: "Add bank SMS with Shortcuts or paste, import a statement, or add cash spends by hand.") {
-                            Button("Paste messages") { showPaste = true }.brandButton()
-                            Button("Import statement") { showImporter = true }.buttonStyle(.bordered)
-                        }.listRowBackground(Color.clear)
-                    }
-                    ForEach(days, id: \.0) { _, txns in
-                        Section(Fmt.day(txns[0].timestamp)) {
-                            ForEach(txns) { t in
-                                NavigationLink(value: t.id) { TxnRow(t: t) }
-                            }
-                        }
+                Group {
+                    // Selection only while editing, so a tap on a row always opens it otherwise.
+                    if editMode.isEditing {
+                        List(selection: $selection) { rows(all: all, days: days) }
+                    } else {
+                        List { rows(all: all, days: days) }
                     }
                 }
                 .listStyle(.plain)
+                .environment(\.editMode, $editMode)
+                if editMode.isEditing {
+                    HStack {
+                        Button(selection.count == list.count ? "Deselect all" : "Select all") {
+                            selection = selection.count == list.count ? [] : Set(list.map(\.id))
+                        }
+                        Spacer()
+                        Button(role: .destructive) { pendingDelete = Array(selection) } label: {
+                            Label(selection.isEmpty ? "Delete" : "Delete \(selection.count)", systemImage: "trash").font(.subheadline.weight(.semibold))
+                        }
+                        .disabled(selection.isEmpty)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Brand.surface)
+                }
             }
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Int64.self) { TxnDetailView(txnId: $0) }
+            .deleteTxnsAlert($pendingDelete) { ids in
+                model.deleteTxns(ids)
+                selection.subtract(ids)
+                if editMode.isEditing { editMode = .inactive; selection = [] }
+            }
+            .onAppear { demoSetup(list) }
             .sheet(isPresented: $showPaste) { NavigationStack { PasteMessagesView() } }
             .sheet(isPresented: $showManual) { NavigationStack { ManualEntryView() } }
             .sheet(item: Binding(get: { importURL.map(IdentURL.init) }, set: { if $0 == nil { importURL = nil } })) { u in ImportFileSheet(url: u.url) }
@@ -70,6 +95,43 @@ struct TransactionsView: View {
                 } else { importURL = url }
             }
         }
+    }
+
+    @ViewBuilder
+    private func rows(all: [TxnEntity], days: [(Int, [TxnEntity])]) -> some View {
+        if all.isEmpty {
+            EmptyState(title: "Nothing here yet", message: "Add bank SMS with Shortcuts or paste, import a statement, or add cash spends by hand.") {
+                Button("Paste messages") { showPaste = true }.brandButton()
+                Button("Import statement") { showImporter = true }.buttonStyle(.bordered)
+            }.listRowBackground(Color.clear)
+        }
+        ForEach(days, id: \.0) { _, txns in
+            Section(Fmt.day(txns[0].timestamp)) {
+                ForEach(txns) { t in
+                    NavigationLink(value: t.id) { TxnRow(t: t) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            // Not role: .destructive, which removes the row before the user confirms.
+                            Button { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }
+                        }
+                }
+            }
+        }
+    }
+
+    /// DEBUG -PLScreen select | deleteConfirm | deleted (screenshots of states that need gestures).
+    private func demoSetup(_ list: [TxnEntity]) {
+        #if DEBUG
+        guard let s = model.demoScreen, let first = list.first else { return }
+        switch s {
+        case "select": model.demoScreen = nil; editMode = .active; selection = Set(list.prefix(2).map(\.id))
+        case "deleteConfirm": model.demoScreen = nil; pendingDelete = [first.id]
+        case "deleted": model.demoScreen = nil; model.deleteTxns([first.id])
+        default: break
+        }
+        #endif
     }
 
     private var addMenu: some View {
@@ -123,9 +185,11 @@ extension Kind {
 struct TxnDetailView: View {
     let txnId: Int64
     @EnvironmentObject var repo: Repository
+    @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
     @State private var pickCategory = false
+    @State private var pendingDelete: [Int64]?
 
     var body: some View {
         if let t = repo.txns[txnId] {
@@ -169,13 +233,16 @@ struct TxnDetailView: View {
                 } header: { Text("Seen in") } footer: {
                     Text(repo.records(of: t.id).count > 1 ? "These were matched as one payment. Swipe left on one to separate it." : "One source so far.")
                 }
-                if repo.records(of: t.id).allSatisfy({ $0.p.source == .MANUAL }) {
-                    Section { Button("Delete entry", role: .destructive) { repo.deleteManual(t.id); dismiss() } }
+                Section {
+                    Button(role: .destructive) { pendingDelete = [t.id] } label: {
+                        Label("Delete transaction", systemImage: "trash")
+                    }
                 }
             }
             .navigationTitle("Transaction").navigationBarTitleDisplayMode(.inline)
             .onAppear { note = t.note ?? "" }
             .sheet(isPresented: $pickCategory) { NavigationStack { CategoryPicker(txn: t) } }
+            .deleteTxnsAlert($pendingDelete) { ids in model.deleteTxns(ids); dismiss() }
         } else {
             Text("This transaction was merged or removed.").foregroundStyle(Brand.muted)
         }
@@ -204,5 +271,19 @@ struct CategoryPicker: View {
         }
         .navigationTitle("Category").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+    }
+}
+
+extension View {
+    /// "Delete this transaction?" with Delete / Cancel; `ids` set means the alert is showing.
+    func deleteTxnsAlert(_ ids: Binding<[Int64]?>, onDelete: @escaping ([Int64]) -> Void) -> some View {
+        let n = ids.wrappedValue?.count ?? 1
+        return alert(n == 1 ? "Delete this transaction?" : "Delete \(n) transactions?",
+                     isPresented: Binding(get: { ids.wrappedValue != nil }, set: { if !$0 { ids.wrappedValue = nil } })) {
+            Button("Delete", role: .destructive) { if let list = ids.wrappedValue { onDelete(list) }; ids.wrappedValue = nil }
+            Button("Cancel", role: .cancel) { ids.wrappedValue = nil }
+        } message: {
+            Text(AppModel.DELETE_CONFIRM)
+        }
     }
 }

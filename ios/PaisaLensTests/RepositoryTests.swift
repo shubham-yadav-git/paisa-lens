@@ -147,7 +147,7 @@ final class RepositoryTests: XCTestCase {
         repo.addManual(amountPaise: 6000, direction: .DEBIT, who: "Chai stall", timestamp: 1_766_570_400_000, category: .FOOD, note: "cash")
         let t = repo.allTxns[0]
         XCTAssertEqual(t.category, .FOOD); XCTAssertEqual(t.note, "cash")
-        repo.deleteManual(t.id)
+        repo.deleteTxns([t.id])
         XCTAssertTrue(repo.txns.isEmpty)
     }
 

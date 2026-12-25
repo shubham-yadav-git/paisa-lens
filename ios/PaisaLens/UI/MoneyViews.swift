@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Screens reachable from Overview: balances, credit cards and upcoming bills.
 enum MoneyRoute: Hashable {
-    case balances, cards, card(String), upcoming
+    case balances, cards, card(String), upcoming, hidden(HiddenGroup)
 
     /// DEBUG -PLScreen values (screenshots).
     static func from(_ s: String?) -> [MoneyRoute] {
@@ -11,6 +11,8 @@ enum MoneyRoute: Hashable {
         case "cards": return [.cards]
         case "card": return [.cards, .card("")]
         case "upcoming": return [.upcoming]
+        case "hidden": return [.upcoming, .hidden(.upcoming)]
+        case "hiddenCards": return [.cards, .hidden(.cards)]
         default: return []
         }
     }
@@ -41,8 +43,10 @@ struct MoneySection: View {
         let bal = model.balances(cards: cards)
         let upcoming = model.upcoming(cards: cards)
         let now = Clock.nowMs()
+        let hiddenBills = model.hiddenCount(.upcoming), hiddenAccounts = model.hiddenCount(.accounts), hiddenCards = model.hiddenCount(.cards)
 
-        if let headline = Upcoming.headline(upcoming) {
+        // With everything dismissed the tiles stay, so the hidden lists can still be reached.
+        if let headline = Upcoming.headline(upcoming) ?? (hiddenBills > 0 ? "Nothing due · \(hiddenBills) hidden" : nil) {
             NavigationLink(value: MoneyRoute.upcoming) {
                 HStack(spacing: 12) {
                     Image(systemName: "calendar.badge.clock").font(.title3).foregroundStyle(Brand.primary)
@@ -56,7 +60,7 @@ struct MoneySection: View {
             }.buttonStyle(.plain)
         }
 
-        if !bal.accounts.isEmpty || !bal.mealCards.isEmpty {
+        if !bal.accounts.isEmpty || !bal.mealCards.isEmpty || hiddenAccounts > 0 {
             NavigationLink(value: MoneyRoute.balances) {
                 Card {
                     header("Balances", icon: "building.columns")
@@ -71,15 +75,20 @@ struct MoneySection: View {
                         Text(Balances.NET_WORTH_LABEL).font(.caption).foregroundStyle(Brand.muted)
                     } else if let m = bal.mealCards.first {
                         balanceRow(m, now: now)
+                    } else {
+                        Text("\(hiddenAccounts) hidden account\(hiddenAccounts == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
                     }
                 }
             }.buttonStyle(.plain)
         }
 
-        if !cards.isEmpty {
+        if !cards.isEmpty || hiddenCards > 0 {
             NavigationLink(value: MoneyRoute.cards) {
                 Card {
                     header("Credit cards", icon: "creditcard")
+                    if cards.isEmpty {
+                        Text("\(hiddenCards) hidden card\(hiddenCards == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
+                    }
                     ForEach(cards.prefix(3)) { c in
                         HStack {
                             Text(c.title).font(.subheadline)
@@ -155,17 +164,28 @@ struct BalancesView: View {
                 }
             }
             if !bal.accounts.isEmpty {
-                Section("Bank accounts") { ForEach(bal.accounts) { row($0, now) } }
+                Section("Bank accounts") { ForEach(bal.accounts) { hideable($0, now) } }
             }
             if !bal.mealCards.isEmpty {
-                Section("Meal card") { ForEach(bal.mealCards) { row($0, now) } }
+                Section("Meal card") { ForEach(bal.mealCards) { hideable($0, now) } }
             }
+            HiddenRow(group: .accounts)
             Section {} footer: {
                 Text("The balance in each account's newest bank message. Balances older than \(Balances.STALE_DAYS) days are hidden. Credit-card limits aren't counted as money you have.")
             }
         }
         .navigationTitle("Balances").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func hideable(_ a: AccountBalance, _ now: Int64) -> some View {
+        row(a, now)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button { model.hideAccount(a.last4) } label: { Label("Hide", systemImage: "eye.slash") }.tint(Brand.muted)
+            }
+            .contextMenu {
+                Button { model.hideAccount(a.last4) } label: { Label("Hide this account", systemImage: "eye.slash") }
+            }
     }
 
     private func row(_ a: AccountBalance, _ now: Int64) -> some View {
@@ -201,10 +221,17 @@ struct CardsListView: View {
                             Text("Spent this cycle \(Amounts.format(c.cycleSpendPaise))").font(.caption).foregroundStyle(Brand.muted).monospacedDigit()
                         }.padding(.vertical, 4)
                     }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { model.hideCard(c.last4) } label: { Label("Hide", systemImage: "eye.slash") }.tint(Brand.muted)
+                    }
+                    .contextMenu {
+                        Button { model.hideCard(c.last4) } label: { Label("Hide this card", systemImage: "eye.slash") }
+                    }
                 }
             } footer: {
                 Text("From your card statement and limit SMS. Paid when a bill payment of at least the total due arrives after the statement.")
             }
+            HiddenRow(group: .cards)
         }
         .navigationTitle("Credit cards").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
@@ -215,6 +242,7 @@ struct CardDetailView: View {
     let last4: String
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let _ = repo.version
@@ -260,6 +288,11 @@ struct CardDetailView: View {
                 if !txns.isEmpty {
                     Section("Recent on this card") { ForEach(Array(txns)) { TxnRow(t: $0) } }
                 }
+                Section {
+                    Button { model.hideCard(c.last4); dismiss() } label: { Label("Hide this card", systemImage: "eye.slash") }
+                } footer: {
+                    Text("Hidden cards leave the Credit cards list, net worth, Upcoming and reminders. Nothing is deleted; show it again from Hidden cards.")
+                }
             }
             .navigationTitle(c.title).navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
@@ -288,7 +321,17 @@ struct UpcomingView: View {
                 let list = items.filter { $0.group == g }
                 if !list.isEmpty {
                     Section {
-                        ForEach(list) { row($0) }
+                        ForEach(list) { u in
+                            row(u)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                    Button { model.notABill(u) } label: { Label("Not a bill", systemImage: "eye.slash") }.tint(Brand.muted)
+                                    Button { model.skipOnce(u) } label: { Label("Skip", systemImage: "forward") }.tint(.orange)
+                                }
+                                .contextMenu {
+                                    Button { model.skipOnce(u) } label: { Label("Skip this time", systemImage: "forward") }
+                                    Button { model.notABill(u) } label: { Label("Not a regular bill", systemImage: "eye.slash") }
+                                }
+                        }
                     } header: {
                         HStack {
                             Text(g.rawValue)
@@ -298,8 +341,9 @@ struct UpcomingView: View {
                     }
                 }
             }
+            HiddenRow(group: .upcoming)
             Section {} footer: {
-                Text("Regular payments are predicted from your history; card bills come from statement SMS. Overdue up to \(Upcoming.OVERDUE_DAYS) days are kept here.")
+                Text("Swipe left or touch and hold to skip one or hide a payment that isn't a regular bill. Regular payments are predicted from your history; card bills come from statement SMS. Overdue up to \(Upcoming.OVERDUE_DAYS) days are kept here.")
             }
         }
         .navigationTitle("Upcoming").navigationBarTitleDisplayMode(.inline)
@@ -333,7 +377,81 @@ extension View {
             case .cards: CardsListView()
             case .card(let l4): CardDetailView(last4: l4)
             case .upcoming: UpcomingView()
+            case .hidden(let g): HiddenListView(group: g)
             }
         }
+    }
+}
+
+/// Which dismissals a "Hidden …" list shows.
+enum HiddenGroup: String, Hashable {
+    case upcoming, accounts, cards, all
+
+    var kinds: Set<DismissalKind> {
+        switch self {
+        case .upcoming: [.SKIP, .NOT_BILL]
+        case .accounts: [.HIDE_ACCOUNT]
+        case .cards: [.HIDE_CARD]
+        case .all: Set(DismissalKind.allCases)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .upcoming: "Hidden items"
+        case .accounts: "Hidden accounts"
+        case .cards: "Hidden cards"
+        case .all: "Hidden and dismissed"
+        }
+    }
+}
+
+/// "Hidden items (N)" at the bottom of a list; nothing when there are none.
+struct HiddenRow: View {
+    let group: HiddenGroup
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        let n = model.hiddenCount(group)
+        if n > 0 {
+            Section {
+                NavigationLink(value: MoneyRoute.hidden(group)) {
+                    Label("\(group.title) (\(n))", systemImage: "eye.slash").font(.subheadline).foregroundStyle(Brand.muted)
+                }
+            }
+        }
+    }
+}
+
+struct HiddenListView: View {
+    let group: HiddenGroup
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var repo: Repository
+
+    var body: some View {
+        let _ = repo.version
+        let list = model.hidden(group)
+        List {
+            if list.isEmpty {
+                Text("Nothing hidden.").foregroundStyle(Brand.muted)
+            }
+            Section {
+                ForEach(list) { d in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.dismissalTitle(d)).font(.subheadline.weight(.medium)).lineLimit(1)
+                            Text(model.dismissalDetail(d)).font(.caption).foregroundStyle(Brand.muted)
+                        }
+                        Spacer()
+                        Button("Show again") { model.showAgain(d) }
+                            .font(.caption.weight(.semibold)).buttonStyle(.bordered).tint(Brand.primary)
+                    }
+                }
+            } footer: {
+                if !list.isEmpty { Text("Hiding never deletes anything. Show an item again to bring it back.") }
+            }
+        }
+        .navigationTitle(group.title).navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
     }
 }

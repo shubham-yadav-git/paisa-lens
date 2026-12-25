@@ -18,6 +18,10 @@ final class Repository: ObservableObject {
     private(set) var overrides: [String: Category] = [:]
     private(set) var budgets: [String: Int64] = [:]
     private(set) var cardEvents: [Int64: CardEvent] = [:]
+    /// "Skip this time", "Not a regular bill", hidden accounts and cards, by key.
+    private(set) var dismissals: [String: Dismissal] = [:]
+    /// Tombstones: rawHash of every deleted record → deletedAt. Ingest skips these.
+    private(set) var deletedHashes: [String: Int64] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -40,6 +44,13 @@ final class Repository: ObservableObject {
         overrides = try s.value("overrides", as: [String: Category].self) ?? [:]
         budgets = try s.value("budgets", as: [String: Int64].self) ?? [:]
         cardEvents = Dictionary(uniqueKeysWithValues: try s.allCardEvents().map { ($0.id, $0) })
+        deletedHashes = try s.allDeletedHashes()
+        let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
+        dismissals = [:]
+        for d in try s.allDismissals() {
+            // Expired "Skip this time" rows are pruned.
+            if d.isActive(today: today) { dismissals[d.key] = d } else { try s.deleteDismissal(d.key) }
+        }
         version += 1
     }
 
@@ -52,7 +63,12 @@ final class Repository: ObservableObject {
 
     private var dirtyTxn = Set<Int64>(), dirtyRec = Set<Int64>(), dirtyRev = Set<Int64>(), dirtyUnp = Set<Int64>(), dirtyCard = Set<Int64>()
     private var deletedTxn = Set<Int64>()
+    private var dirtyDismissal = Set<String>(), dirtyDeletedHash = Set<String>()
     private var dirtyKV = false
+    /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
+    private var txnFloor: Int64 = 0, recFloor: Int64 = 0, revFloor: Int64 = 0
+    /// Bumped by restore and wipe; an undo token from before is void.
+    private var generation = 0
 
     private func putTxn(_ t: TxnEntity) { txns[t.id] = t; dirtyTxn.insert(t.id) }
     private func putRec(_ r: RecordEntity) { records[r.id] = r; dirtyRec.insert(r.id) }
@@ -68,9 +84,11 @@ final class Repository: ObservableObject {
                     for id in dirtyTxn { if let t = txns[id] { try s.put("txn", id: id, t) } }
                     for id in deletedTxn where txns[id] == nil { try s.delete("txn", id: id) }
                     for id in dirtyRec { if let r = records[id] { try s.put("record", id: id, r) } else { try s.delete("record", id: id) } }
-                    for id in dirtyRev { if let r = reviews[id] { try s.put("review", id: id, r) } }
+                    for id in dirtyRev { if let r = reviews[id] { try s.put("review", id: id, r) } else { try s.delete("review", id: id) } }
                     for id in dirtyUnp { if let u = unparsed[id] { try s.put("unparsed", id: id, u) } }
                     for id in dirtyCard { if let e = cardEvents[id] { try s.putCardEvent(e) } }
+                    for k in dirtyDismissal { if let d = dismissals[k] { try s.putDismissal(d) } else { try s.deleteDismissal(k) } }
+                    for h in dirtyDeletedHash { if let t = deletedHashes[h] { try s.putDeletedHash(h, deletedAt: t) } else { try s.deleteDeletedHash(h) } }
                     if dirtyKV { try s.setValue("overrides", overrides); try s.setValue("budgets", budgets) }
                 }
             } catch {
@@ -78,11 +96,12 @@ final class Repository: ObservableObject {
             }
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
+        dirtyDismissal = []; dirtyDeletedHash = []
         version += 1
         return result
     }
 
-    private func nextId<V>(_ d: [Int64: V]) -> Int64 { (d.keys.max() ?? 0) + 1 }
+    private func nextId<V>(_ d: [Int64: V], floor: Int64 = 0) -> Int64 { max(d.keys.max() ?? 0, floor) + 1 }
 
     // MARK: queries
 
@@ -131,6 +150,8 @@ final class Repository: ObservableObject {
     }
 
     private func ingestLocked(_ record: ParsedRecord) -> Outcome {
+        // Deleted by the user: the same SMS / statement row / email read again stays deleted.
+        if deletedHashes[record.rawHash] != nil { return .DUPLICATE }
         if hashExists(record.rawHash) || isSameMessageSeen(record) { return .DUPLICATE }
         let window: Int64 = 2 * 86_400_000
         let nr = record.ref.map(Matcher.normRef)
@@ -146,7 +167,7 @@ final class Repository: ObservableObject {
         case .duplicate: return .DUPLICATE
         case .new: _ = newTxn(record); return .ADDED
         case .merge(let txnId, _):
-            putRec(.from(id: nextId(records), txnId: txnId, record))
+            putRec(.from(id: nextId(records, floor: recFloor), txnId: txnId, record))
             refresh(txnId)
             return .MERGED
         case .link(let otherId, let type):
@@ -169,18 +190,18 @@ final class Repository: ObservableObject {
             return .LINKED
         case .ask(let otherId, let score, let asTransfer):
             let id = newTxn(record)
-            putRev(ReviewEntity(id: nextId(reviews), txnId: id, otherTxnId: otherId, asTransfer: asTransfer, score: score))
+            putRev(ReviewEntity(id: nextId(reviews, floor: revFloor), txnId: id, otherTxnId: otherId, asTransfer: asTransfer, score: score))
             return .ASKED
         }
     }
 
     private func newTxn(_ r: ParsedRecord) -> Int64 {
-        let id = nextId(txns)
+        let id = nextId(txns, floor: txnFloor)
         putTxn(TxnEntity(id: id, amountPaise: r.amountPaise, direction: r.direction, kind: r.kind, channel: r.channel,
                          timestamp: r.timestamp, counterparty: r.counterparty,
                          category: Categorizer.categorize(r.counterparty, r.direction, r.kind, overrides: overrides),
                          accountLast4: r.accountLast4, ref: r.ref.map(Matcher.normRef), timeKnown: r.timeKnown))
-        putRec(.from(id: nextId(records), txnId: id, r))
+        putRec(.from(id: nextId(records, floor: recFloor), txnId: id, r))
         return id
     }
 
@@ -237,7 +258,7 @@ final class Repository: ObservableObject {
             let old = r.txnId
             if records(of: old).count < 2 { return }
             let p = r.p
-            let id = nextId(txns)
+            let id = nextId(txns, floor: txnFloor)
             putTxn(TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
                              timestamp: p.timestamp, counterparty: p.counterparty,
                              category: Categorizer.categorize(p.counterparty, p.direction, p.kind, overrides: overrides),
@@ -329,37 +350,150 @@ final class Repository: ObservableObject {
         return outcome
     }
 
-    /// Delete a transaction the user added by hand (bank-sourced ones are excluded instead, so they
-    /// don't come back on the next import).
-    func deleteManual(_ txnId: Int64) {
-        write {
-            let recs = records(of: txnId)
-            guard !recs.isEmpty, recs.allSatisfy({ $0.p.source == .MANUAL }) else { return }
-            for r in recs { records[r.id] = nil; dirtyRec.insert(r.id) }
-            deleteTxn(txnId)
+    // MARK: delete
+
+    /// What a delete removed, enough for Undo to put everything back.
+    struct DeletedTxns: Identifiable {
+        struct LinkPatch { let txnId: Int64; let transferPeerId: Int64?; let offsetOfId: Int64?; let category: Category; let newCategory: Category }
+        let id = UUID()
+        fileprivate let generation: Int
+        let txns: [TxnEntity]
+        let records: [RecordEntity]
+        let reviews: [ReviewEntity]
+        /// Surviving transactions whose transfer / offset link to a deleted one was cleared: old values.
+        let links: [LinkPatch]
+        /// Tombstones this delete added (not ones that were already there).
+        let hashes: [String]
+        var count: Int { txns.count }
+    }
+
+    /// Hashes that mark a record as deleted: its own rawHash and, for an SMS, the hash the same
+    /// text gets when pasted (paste ignores sender and time), so pasting it later doesn't bring it back.
+    static func tombstoneHashes(_ p: ParsedRecord) -> [String] {
+        var out = [p.rawHash]
+        if p.source == .SMS {
+            let pasted = rawHashOf(.SMS, SmsParser.PASTE_SENDER, 0, p.raw.collapseSpaces())
+            if pasted != p.rawHash { out.append(pasted) }
+        }
+        return out
+    }
+
+    /// Deletes transactions with all their records and the reviews that mention them, clears
+    /// transfer / offset links on the other side and tombstones the records' hashes.
+    @discardableResult
+    func deleteTxns<C: Collection>(_ ids: C, now: Int64 = Clock.nowMs()) -> DeletedTxns? where C.Element == Int64 {
+        let idSet = Set(ids).filter { txns[$0] != nil }
+        if idSet.isEmpty { return nil }
+        return write {
+            let gone = idSet.sorted().compactMap { txns[$0] }
+            let recs = records.values.filter { idSet.contains($0.txnId) }.sorted { $0.id < $1.id }
+            let revs = reviews.values.filter { idSet.contains($0.txnId) || idSet.contains($0.otherTxnId) }.sorted { $0.id < $1.id }
+            var links: [DeletedTxns.LinkPatch] = []
+            for t in txns.values.sorted(by: { $0.id < $1.id }) where !idSet.contains(t.id) {
+                let peerGone = t.transferPeerId.map(idSet.contains) ?? false
+                let offsetGone = t.offsetOfId.map(idSet.contains) ?? false
+                guard peerGone || offsetGone else { continue }
+                var u = t
+                if peerGone {
+                    u.transferPeerId = nil
+                    // No longer a transfer: categorise it as a normal payment again.
+                    if !u.categoryLocked && u.category == .TRANSFER {
+                        u.category = Categorizer.categorize(u.counterparty, u.direction, u.kind, isTransfer: false, overrides: overrides)
+                    }
+                }
+                if offsetGone { u.offsetOfId = nil }
+                links.append(.init(txnId: t.id, transferPeerId: t.transferPeerId, offsetOfId: t.offsetOfId, category: t.category, newCategory: u.category))
+                putTxn(u)
+            }
+            var added: [String] = []
+            for r in recs {
+                for h in Self.tombstoneHashes(r.p) where deletedHashes[h] == nil {
+                    deletedHashes[h] = now; dirtyDeletedHash.insert(h); added.append(h)
+                }
+                records[r.id] = nil; dirtyRec.insert(r.id)
+            }
+            for rv in revs { reviews[rv.id] = nil; dirtyRev.insert(rv.id) }
+            for t in gone { deleteTxn(t.id) }
+            txnFloor = max(txnFloor, gone.map(\.id).max() ?? 0)
+            recFloor = max(recFloor, recs.map(\.id).max() ?? 0)
+            revFloor = max(revFloor, revs.map(\.id).max() ?? 0)
+            return DeletedTxns(generation: generation, txns: gone, records: recs, reviews: revs, links: links, hashes: added)
         }
     }
+
+    /// Undo: the same transactions, records (ids, categories, notes) and reviews come back, links
+    /// are restored and the tombstones removed. Void after a restore or wipe.
+    @discardableResult
+    func undoDelete(_ d: DeletedTxns) -> Bool {
+        guard d.generation == generation, d.txns.allSatisfy({ txns[$0.id] == nil }) else { return false }
+        write {
+            for t in d.txns { putTxn(t) }
+            for r in d.records where records[r.id] == nil { putRec(r) }
+            for rv in d.reviews where reviews[rv.id] == nil { putRev(rv) }
+            for l in d.links {
+                guard var t = txns[l.txnId] else { continue }
+                if let p = l.transferPeerId, txns[p] != nil { t.transferPeerId = p }
+                if let o = l.offsetOfId, txns[o] != nil { t.offsetOfId = o }
+                if t.category == l.newCategory { t.category = l.category }
+                putTxn(t)
+            }
+            for h in d.hashes { deletedHashes[h] = nil; dirtyDeletedHash.insert(h) }
+        }
+        return true
+    }
+
+    // MARK: dismissals
+
+    var allDismissals: [Dismissal] { dismissals.values.sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.key < $1.key } }
+
+    func dismissalSet(now: Int64 = Clock.nowMs()) -> DismissalSet {
+        DismissalSet(Array(dismissals.values), today: EpochDay.from(ms: now, zone: zone))
+    }
+
+    /// Stores a dismissal (replacing one with the same key). Returns what was there before, for Undo.
+    @discardableResult
+    func dismiss(_ key: String, kind: DismissalKind, untilEpochDay: Int64? = nil, now: Int64 = Clock.nowMs()) -> Dismissal? {
+        write {
+            let before = dismissals[key]
+            dismissals[key] = Dismissal(key: key, kind: kind, untilEpochDay: untilEpochDay, createdAt: now)
+            dirtyDismissal.insert(key)
+            return before
+        }
+    }
+
+    /// Puts back `d` under `key`, or removes the key when nil ("Show again", Undo).
+    func setDismissal(_ key: String, _ d: Dismissal?) {
+        write { dismissals[key] = d; dirtyDismissal.insert(key) }
+    }
+
+    func restoreDismissal(_ key: String) { setDismissal(key, nil) }
 
     // MARK: whole-store operations
 
     struct Snapshot {
         var txns: [TxnEntity]; var records: [RecordEntity]; var overrides: [String: Category]; var budgets: [String: Int64]
         var cardEvents: [CardEvent] = []
+        var dismissals: [Dismissal] = []
+        var deletedHashes: [String: Int64] = [:]
     }
 
     var snapshot: Snapshot {
         Snapshot(txns: txns.values.sorted { $0.id < $1.id }, records: records.values.sorted { $0.id < $1.id }, overrides: overrides, budgets: budgets,
-                 cardEvents: cardEvents.values.sorted { $0.id < $1.id })
+                 cardEvents: cardEvents.values.sorted { $0.id < $1.id },
+                 dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes)
     }
 
     /// Replaces all data (backup restore).
     func replaceAll(with s: Snapshot) throws {
         try store?.clearAll()
-        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]
+        txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
+        resetSession()
         write {
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
             for e in s.cardEvents { cardEvents[e.id] = e; dirtyCard.insert(e.id) }
+            for d in s.dismissals { dismissals[d.key] = d; dirtyDismissal.insert(d.key) }
+            for (h, t) in s.deletedHashes { deletedHashes[h] = t; dirtyDeletedHash.insert(h) }
             overrides = s.overrides; budgets = s.budgets; dirtyKV = true
         }
     }
@@ -367,6 +501,13 @@ final class Repository: ObservableObject {
     func wipe() throws {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
+        dismissals = [:]; deletedHashes = [:]
+        resetSession()
         version += 1
+    }
+
+    private func resetSession() {
+        generation += 1
+        txnFloor = 0; recFloor = 0; revFloor = 0
     }
 }
