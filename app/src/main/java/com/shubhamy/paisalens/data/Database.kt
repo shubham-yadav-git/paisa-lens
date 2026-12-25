@@ -177,6 +177,20 @@ interface TxnDao {
     @Query("SELECT DISTINCT r.txnId FROM record r JOIN ai_records a ON a.rawHash = r.rawHash") fun observeAiTxnIds(): Flow<List<Long>>
     @Query("SELECT * FROM unparsed WHERE id = :id") suspend fun unparsed(id: Long): UnparsedEntity?
 
+    // smarter duplicates: learned merchant pairs, the scan and the balance chain (only live records have a timed balance)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putMerchantPair(p: MerchantAliasEntity)
+    @Query("SELECT * FROM merchant_aliases ORDER BY a, b") suspend fun merchantPairs(): List<MerchantAliasEntity>
+    @Query("SELECT * FROM record ORDER BY timestamp, id") suspend fun allRecords(): List<RecordEntity>
+    @Query("SELECT * FROM txn WHERE timestamp BETWEEN :from AND :to") suspend fun txnsBetween(from: Long, to: Long): List<TxnEntity>
+    @Query("SELECT DISTINCT accountLast4 FROM record WHERE balancePaise IS NOT NULL AND accountLast4 IS NOT NULL AND accountLast4 != '' AND source != 'STATEMENT'")
+    suspend fun balanceAccounts(): List<String>
+    @Query("SELECT * FROM record WHERE balancePaise IS NOT NULL AND source != 'STATEMENT' AND accountLast4 IN (:accounts) AND txnId != :notTxn AND timestamp < :before " +
+        "ORDER BY timestamp DESC, id DESC LIMIT 1")
+    suspend fun balanceBefore(accounts: List<String>, notTxn: Long, before: Long): RecordEntity?
+    @Query("SELECT * FROM record WHERE balancePaise IS NOT NULL AND source != 'STATEMENT' AND accountLast4 IN (:accounts) AND txnId != :notTxn AND timestamp > :after " +
+        "ORDER BY timestamp, id LIMIT 1")
+    suspend fun balanceAfter(accounts: List<String>, notTxn: Long, after: Long): RecordEntity?
+
     /** Drops SKIP rows whose occurrence is long past. */
     @Query("DELETE FROM dismissals WHERE untilEpochDay IS NOT NULL AND untilEpochDay < :today") suspend fun pruneDismissals(today: Long)
 }
@@ -186,8 +200,8 @@ data class SourceCount(val source: Source, val n: Int)
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
         CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class,
-        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class],
-    version = 6,
+        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class, MerchantAliasEntity::class],
+    version = 7,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -202,7 +216,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
         }
     }
@@ -242,6 +256,12 @@ object Migrations {
     val V5_TO_V6 = listOf(
         "CREATE TABLE IF NOT EXISTS `ai_records` (`rawHash` TEXT NOT NULL, `createdAt` INTEGER, PRIMARY KEY(`rawHash`))",
     )
+
+    /** v7: merchant pairs learned from "Same payment?" answers. Same table on iOS. */
+    val V6_TO_V7 = listOf(
+        "CREATE TABLE IF NOT EXISTS `merchant_aliases` (`a` TEXT NOT NULL, `b` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
+            "`same` INTEGER NOT NULL DEFAULT 1, `amountPaise` INTEGER NOT NULL DEFAULT 0, `day` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`a`, `b`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
@@ -276,5 +296,12 @@ val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
 val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V5_TO_V6.forEach(db::execSQL)
+    }
+}
+
+/** Adds the merchant_aliases table; existing data is untouched. */
+val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V6_TO_V7.forEach(db::execSQL)
     }
 }

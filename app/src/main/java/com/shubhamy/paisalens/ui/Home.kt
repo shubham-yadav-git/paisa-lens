@@ -197,6 +197,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
     val smsOn = remember { ctx.hasSms() }
     val notifOn = remember { PaymentNotificationListener.isEnabled(ctx) }
     val money by vm.money.collectAsState()
+    val noStoredAccounts by vm.noStoredAccounts.collectAsState()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item { MonthSwitcher(vm) }
@@ -233,6 +234,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
                 StatTile("Refunds", Amounts.format(summary.refundsPaise), Modifier.weight(1f)) { open(Overlay.Drill(summary.refundsDrill)) }
             }
         }
+        noStoredAccounts?.let { none -> item(key = "accounts") { MyAccountsCard(none) { open(Overlay.Accounts) } } }
         moneyPanels(money, open)
         if (reviews.isNotEmpty()) item {
             Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -294,6 +296,26 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+/** The way into "My accounts" from Home, between the month's tiles and the money panels (as on iOS). */
+@Composable
+private fun MyAccountsCard(noneStored: Boolean, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.ManageAccounts, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("My accounts", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(if (noneStored) "Tell the app which accounts are yours, so transfers and card bills aren't counted as spending"
+                     else "Nicknames, types, linked cards, not mine, reconcile",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(8.dp))
+            Icon(Icons.Default.ChevronRight, null)
+        }
     }
 }
 

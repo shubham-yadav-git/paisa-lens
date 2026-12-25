@@ -23,6 +23,10 @@ import kotlin.math.abs
  *     linked as a transfer ([AccountRules.canPair]); otherwise it is suggested to the user.
  *
  * With a book, a linked debit card and its bank account count as the same account ([AccountBook.same]).
+ *
+ * Before the scoring in 3 (docs/specs/smarter-duplicates.md): hard vetoes ([mayBeSame]), then the account
+ * balances ([BalanceEvidence], [DuplicateEvidence.chain]) can prove one payment or two, and a pair the
+ * user called different is left alone. Mirrors ios/PaisaLens/Core/Matcher.swift.
  */
 object Matcher {
 
@@ -30,6 +34,10 @@ object Matcher {
     const val ASK = 50
     const val NEAR_DUP_WINDOW_MS = 30 * 60_000L
     const val LIVE_WINDOW_MS = 10 * 60_000L
+    /** Two exact times further apart than this are two payments (bank messages and notifications). */
+    const val FAR_APART_MS = 30 * 60_000L
+    /** Balance-proven: the same payment. */
+    const val PROVEN = 100
 
     /** A stored transaction as the matcher sees it. */
     data class Candidate(
@@ -60,7 +68,8 @@ object Matcher {
 
     fun normRef(r: String) = r.uppercase().trimStart('0')
 
-    fun decide(record: ParsedRecord, candidates: List<Candidate>, zone: ZoneId = ZoneId.systemDefault(), book: AccountBook = AccountBook.EMPTY): Decision {
+    fun decide(record: ParsedRecord, candidates: List<Candidate>, zone: ZoneId = ZoneId.systemDefault(), book: AccountBook = AccountBook.EMPTY,
+               evidence: DuplicateEvidence = DuplicateEvidence()): Decision {
         // 1. duplicates of an already stored raw record
         for (c in candidates) for (r in c.records) {
             if (r.rawHash == record.rawHash) return Decision.Duplicate
@@ -89,17 +98,34 @@ object Matcher {
             }
         }
 
-        // 3. fuzzy match
-        var best: Pair<Candidate, Int>? = null
-        var tie = false
+        // 3. balances, then fuzzy match
+        val proven = mutableListOf<Candidate>()
+        var best = mutableListOf<Candidate>()
+        var bestScore = 0
         for (c in candidates) {
-            val s = score(record, c, ref, zone, book) ?: continue
-            val b = best
-            if (b == null || s > b.second) { best = c to s; tie = false } else if (s == b.second) tie = true
+            if (!mayBeSame(record, c, ref, zone, book)) continue
+            var balance = BalanceEvidence.direct(record, c, book)
+            if (balance == BalanceVerdict.SAME && evidence.reversedBetween(record, c)) balance = BalanceVerdict.UNKNOWN
+            if (balance == BalanceVerdict.UNKNOWN) balance = evidence.chain(record, c)
+            if (balance == BalanceVerdict.TWO) continue // never merged, never asked
+            if (balance == BalanceVerdict.SAME) { proven += c; continue }
+            if (knownDifferent(record, c, zone, evidence)) continue
+            val s = score(record, c, zone, book, evidence) ?: continue
+            if (best.isEmpty() || s > bestScore) { best = mutableListOf(c); bestScore = s } else if (s == bestScore) best += c
         }
-        best?.let { (c, s) ->
-            if (s >= AUTO_MERGE && !tie) return Decision.Merge(c.txnId, s)
-            if (s >= ASK) return Decision.Ask(c.txnId, s)
+        if (proven.isNotEmpty()) {
+            if (proven.size == 1) return Decision.Merge(proven[0].txnId, PROVEN)
+            if (evidence.pairOneToOne && interchangeable(record, proven)) return Decision.Merge(closest(record, proven).txnId, PROVEN)
+            return Decision.Ask(closest(record, proven).txnId, PROVEN)
+        }
+        best.firstOrNull()?.let { c ->
+            if (bestScore >= AUTO_MERGE) {
+                if (best.size == 1) return Decision.Merge(c.txnId, bestScore)
+                // Count check: N rows and K live copies of one payment are paired one-to-one.
+                if (evidence.pairOneToOne && interchangeable(record, best) && best.all { nameSimilarity(record, it, evidence) >= 0.8 })
+                    return Decision.Merge(closest(record, best).txnId, bestScore)
+            }
+            if (bestScore >= ASK) return Decision.Ask(c.txnId, bestScore)
         }
 
         // 4. transfer between two of the user's own accounts
@@ -122,43 +148,81 @@ object Matcher {
 
     private val OFFSET_KINDS = setOf(Kind.REVERSAL, Kind.REFUND)
 
-    /** Null when the record cannot be the same payment as [c]. */
     private fun Candidate.side() = AccountRules.Side(txnId, amountPaise, direction, kind, records.firstNotNullOfOrNull { it.accountLast4 }, timestamp,
         records.isNotEmpty() && records.all { it.source == Source.STATEMENT })
 
-    internal fun score(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook = AccountBook.EMPTY): Int? {
-        fun same(a: String, b: String) = if (book.enabled) book.same(a, b) else sameAccount(a, b)
-        if (r.amountPaise != c.amountPaise || r.direction != c.direction) return null
+    /**
+     * Which of several identical candidates a statement row (or a live copy of statement rows) takes
+     * doesn't matter: a statement on one side, live copies on the other, one account.
+     */
+    private fun interchangeable(r: ParsedRecord, tied: List<Candidate>): Boolean {
+        val accounts = tied[0].accounts
+        if (!tied.all { it.accounts == accounts }) return false
+        if (r.source == Source.STATEMENT) return tied.all { Source.STATEMENT !in it.sources }
+        return tied.all { it.sources == setOf(Source.STATEMENT) }
+    }
+
+    private fun closest(r: ParsedRecord, list: List<Candidate>): Candidate =
+        list.minWith(compareBy<Candidate> { abs(it.timestamp - r.timestamp) }.thenBy { it.txnId })
+
+    private fun isLive(r: ParsedRecord) = r.timeKnown && (r.source == Source.SMS || r.source == Source.NOTIFICATION)
+
+    private fun same(book: AccountBook, a: String, b: String) = if (book.enabled) book.same(a, b) else sameAccount(a, b)
+
+    /** Hard rules: false means [r] cannot be the same payment as [c], whatever else agrees. */
+    fun mayBeSame(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook = AccountBook.EMPTY): Boolean {
+        if (r.amountPaise != c.amountPaise || r.direction != c.direction) return false
         // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
         // Different statement files (a PhonePe statement and a bank statement) are different feeds.
-        if (c.records.any { sameFeed(it, r) }) return null
-        // two different reference numbers mean two different payments
-        if (normRef != null && c.refs.isNotEmpty() && normRef !in c.refs) return null
-        if (r.accountLast4 != null && c.accounts.isNotEmpty() && c.accounts.none { same(it, r.accountLast4) }) return null
+        if (c.records.any { sameFeed(it, r) }) return false
+        // two different reference numbers of one kind mean two different payments
+        val refs = c.refs
+        if (normRef != null && refs.isNotEmpty() && normRef !in refs && refs.any { RefFamily.conflicts(normRef, it) }) return false
+        val a = r.accountLast4
+        if (a != null && c.accounts.isNotEmpty() && c.accounts.none { same(book, it, a) }) return false
+        // Exact times more than 30 minutes apart are two payments.
+        if (isLive(r) && c.records.any { isLive(it) && abs(it.timestamp - r.timestamp) > FAR_APART_MS }) return false
+        val dt = abs(r.timestamp - c.timestamp)
+        if (r.source == Source.STATEMENT || Source.STATEMENT in c.sources) return abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone)) <= 1
+        if (r.source == Source.ORDER || Source.ORDER in c.sources) return dt <= 36 * 3_600_000L
+        return dt <= FAR_APART_MS
+    }
 
+    /** The user said these two merchants were different payments of this amount on this day. */
+    fun knownDifferent(r: ParsedRecord, c: Candidate, zone: ZoneId, evidence: DuplicateEvidence): Boolean {
+        if (evidence.different.isEmpty()) return false
+        val n = r.counterparty ?: return false
+        val days = listOf(dayOf(r.timestamp, zone), dayOf(c.timestamp, zone))
+        val k = evidence.aliases.key(n)
+        return c.records.mapNotNull { it.counterparty }.any { other ->
+            val p = evidence.different[MerchantPair.Key.of(k, evidence.aliases.key(other))]
+            p != null && p.amountPaise == r.amountPaise && p.day in days
+        }
+    }
+
+    fun nameSimilarity(r: ParsedRecord, c: Candidate, evidence: DuplicateEvidence): Double {
+        val n = r.counterparty ?: return 0.0
+        return c.records.mapNotNull { it.counterparty }.maxOfOrNull { evidence.aliases.similarity(n, it, evidence.learned) } ?: 0.0
+    }
+
+    /** Null when the pair is too weak to merge or ask about. Call after [mayBeSame]. */
+    internal fun score(r: ParsedRecord, c: Candidate, zone: ZoneId, book: AccountBook = AccountBook.EMPTY, evidence: DuplicateEvidence): Int? {
         val statementInvolved = r.source == Source.STATEMENT || Source.STATEMENT in c.sources
         val orderInvolved = r.source == Source.ORDER || Source.ORDER in c.sources
         val dt = abs(r.timestamp - c.timestamp)
         var score = 0
         when {
-            statementInvolved -> {
-                val days = abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone))
-                if (days > 1) return null
-                score += if (days == 0L) 50 else 40
-            }
-            orderInvolved -> {
-                if (dt > 36 * 3_600_000L) return null
-                score += 50
-            }
+            statementInvolved -> score += if (dayOf(r.timestamp, zone) == dayOf(c.timestamp, zone)) 50 else 40
+            orderInvolved -> score += 50
             else -> {
                 if (dt > LIVE_WINDOW_MS) return null
                 score += 50
                 if (dt <= 2 * 60_000L) score += 15
             }
         }
-        if (r.accountLast4 != null && c.accounts.any { same(it, r.accountLast4) }) score += 15
-        val names = c.records.mapNotNull { it.counterparty }
-        val nameSim = r.counterparty?.let { n -> names.maxOfOrNull { Similarity.merchant(n, it) } } ?: 0.0
+        val a = r.accountLast4
+        if (a != null && c.accounts.any { same(book, it, a) }) score += 15
+        val nameSim = nameSimilarity(r, c, evidence)
         score += when {
             nameSim >= 0.8 -> 25
             nameSim >= 0.5 -> 15
@@ -171,6 +235,44 @@ object Matcher {
         return score
     }
 
+    /** Two stored transactions compared by the "Check for duplicates" scan. */
+    sealed interface PairVerdict {
+        data object Distinct : PairVerdict
+        /** Balance-proven: may be merged without asking. */
+        data object Proven : PairVerdict
+        data class Suspect(val score: Int) : PairVerdict
+    }
+
+    /** [b] compared with [a]: every record of [b] has to be compatible with [a]. */
+    fun compare(a: Candidate, b: Candidate, zone: ZoneId, book: AccountBook, evidence: DuplicateEvidence): PairVerdict {
+        if (a.kind == Kind.FAILED || b.kind == Kind.FAILED || a.records.isEmpty() || b.records.isEmpty()) return PairVerdict.Distinct
+        var same = false; var chained = false; var different = false; var best = 0
+        val sharedRef = a.refs.any { it in b.refs }
+        for (r in b.records) {
+            val nr = r.ref?.let(::normRef)?.takeIf { it.length >= 6 }
+            if (!mayBeSame(r, a, nr, zone, book)) return PairVerdict.Distinct
+            var direct = BalanceEvidence.direct(r, a, book)
+            if (direct == BalanceVerdict.TWO) return PairVerdict.Distinct
+            if (direct == BalanceVerdict.SAME && evidence.reversedBetween(r, a)) direct = BalanceVerdict.UNKNOWN
+            if (direct == BalanceVerdict.SAME) { same = true; continue }
+            when (evidence.chain(r, a)) {
+                BalanceVerdict.TWO -> return PairVerdict.Distinct
+                BalanceVerdict.SAME -> chained = true
+                BalanceVerdict.UNKNOWN -> {}
+            }
+            if (knownDifferent(r, a, zone, evidence)) different = true
+            best = maxOf(best, score(r, a, zone, book, evidence) ?: 0)
+        }
+        return when {
+            same -> PairVerdict.Proven
+            sharedRef -> PairVerdict.Suspect(PROVEN)
+            different -> PairVerdict.Distinct
+            chained -> PairVerdict.Suspect(maxOf(best, AUTO_MERGE))
+            best >= ASK -> PairVerdict.Suspect(best)
+            else -> PairVerdict.Distinct
+        }
+    }
+
     private fun sameFeed(a: ParsedRecord, b: ParsedRecord): Boolean =
         a.source == b.source && (a.source != Source.STATEMENT || a.sender.equals(b.sender, ignoreCase = true))
 
@@ -180,7 +282,7 @@ object Matcher {
         return n >= 3 && a.takeLast(n) == b.takeLast(n)
     }
 
-    private fun dayOf(ts: Long, zone: ZoneId) = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay()
+    fun dayOf(ts: Long, zone: ZoneId): Long = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay()
 }
 
 object Similarity {

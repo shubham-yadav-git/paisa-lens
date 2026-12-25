@@ -12,12 +12,16 @@ import com.shubhamy.paisalens.ingest.PdfText
 import com.shubhamy.paisalens.ingest.Reminders
 import com.shubhamy.paisalens.ingest.SmsScanner
 import com.shubhamy.paisalens.security.DbKey
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.YearMonth
 
+@OptIn(FlowPreview::class)
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.app
     private val repo get() = app.repo
@@ -49,6 +53,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
 
     init {
+        // Imports and new messages: the on-device AI looks at new questions in the background.
+        viewModelScope.launch { reviews.debounce(2000).collect { judgePairs() } }
         // Skipped occurrences a week past their day are no longer needed.
         viewModelScope.launch(Dispatchers.IO) { runCatching { dao.pruneDismissals(java.time.LocalDate.now().toEpochDay()) } }
         // Once after the upgrade that brought account rules: card bills, meal cards etc. in existing data.
@@ -60,6 +66,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---- My accounts ----
 
     /** Every account, card and wallet the app has seen or the user added. */
+    /** Null until read; true while the user has saved no account (Home's "My accounts" card says why to). */
+    val noStoredAccounts: StateFlow<Boolean?> = dao.observeAccounts().map { it.isEmpty() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val accounts: StateFlow<List<Account>> = book.map { it.accounts }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Names / UPI IDs seen on transfers between the user's own accounts, not saved yet. */
@@ -382,12 +390,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val aiHashes: StateFlow<Set<String>> = dao.observeAiHashes().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     fun refreshAiStatus() = viewModelScope.launch(Dispatchers.IO) { _aiStatus.value = app.aiReader.status() }
-    fun setAiEnabled(on: Boolean) { app.prefs.aiEnabled = on; _aiEnabled.value = on }
+    fun setAiEnabled(on: Boolean) {
+        app.prefs.aiEnabled = on; _aiEnabled.value = on
+        if (on) judgePairs() else aiPairs.reset()
+    }
     fun downloadAiModel() = viewModelScope.launch(Dispatchers.IO) {
         _aiStatus.value = AiStatus.DOWNLOADING
         app.aiReader.requestDownload()
         _aiStatus.value = app.aiReader.status()
     }
+
+    // ---- duplicates (docs/specs/smarter-duplicates.md) ----
+
+    /** The second opinion on open "Same payment?" questions: orders them and adds a hint, never answers. */
+    private val aiPairs = AiPairQueue(CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO))
+    val aiPairsRunning: StateFlow<Boolean> = aiPairs.isRunning
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val reviewHints: StateFlow<Map<Long, AiPairHint>> by lazy {
+        combine(reviews, aiPairs.hints) { r, h -> r to h }.mapLatest { (r, h) -> repo.hintsFor(r, h) }
+            .flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    }
+
+    fun judgePairs() { if (_aiEnabled.value) aiPairs.run(app.aiReader) { repo.pairQuestions() } }
+    fun cancelPairs() = aiPairs.cancel()
+
+    /** The last "Check for duplicates" result, shown where it was asked for. */
+    private val _scanResult = MutableStateFlow<String?>(null)
+    val scanResult: StateFlow<String?> = _scanResult
+
+    /** Asks about new suspects and merges only balance-proven ones. */
+    fun checkForDuplicates() = viewModelScope.launch(Dispatchers.IO) {
+        val r = repo.findDuplicates()
+        var text = if (r.found == 0) "No new possible duplicates found" else "${r.found} possible duplicate${if (r.found == 1) "" else "s"} found"
+        if (r.merged > 0) text += " · ${r.merged} merged (same balance)"
+        _scanResult.value = text
+        val undo = r.undo
+        if (undo == null) _status.value = text
+        else _undo.value = UndoAction(text) {
+            if (repo.undoMerges(undo)) { _scanResult.value = "Merge undone: kept as separate payments"; _status.value = "Merge undone" }
+            else _status.value = "Couldn't undo"
+        }
+        judgePairs()
+    }
+
+    /** Wipe / restore: hints and results about the old data are dropped. */
+    private fun resetDuplicates() { aiPairs.reset(); _scanResult.value = null }
 
     /** One skipped message's AI result, shown as a preview until the user adds or dismisses it. */
     sealed interface AiResult {
@@ -545,6 +592,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreBackup(uri: Uri, pass: CharArray) = viewModelScope.launch(Dispatchers.IO) {
         _status.value = try {
             app.contentResolver.openInputStream(uri)?.use { Backup.restore(app.db, pass, it) }
+            repo.onDataReplaced()
+            resetDuplicates()
             // An older backup has no card events: let the next SMS scan look back for them again.
             app.prefs.cardsBackfilled = false
             // Restored accounts / self IDs apply to the restored transactions.
@@ -563,6 +612,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Deletes the database, its key and settings. The app restarts at onboarding. */
     fun wipeAll(onDone: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        resetDuplicates()
         app.closeDb()
         app.deleteDatabase(AppDatabase.NAME)
         DbKey.destroy(app)

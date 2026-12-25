@@ -76,6 +76,39 @@ android {
     }
 }
 
+// testdata/merchant-aliases.json (shared with iOS) is the only copy: each variant gets it as a generated asset.
+abstract class CopyMerchantAliases : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        source.get().asFile.copyTo(outputDir.get().file("merchant-aliases.json").asFile, overwrite = true)
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar { it.uppercase() }
+        val copy = tasks.register<CopyMerchantAliases>("copy${name}MerchantAliases") {
+            source.set(rootProject.file("testdata/merchant-aliases.json"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(copy, CopyMerchantAliases::outputDir)
+    }
+}
+
+// MerchantAliasesAssetTest checks the merged debug assets against testdata.
+tasks.withType<Test>().matching { it.name == "testDebugUnitTest" }.configureEach {
+    dependsOn("mergeDebugAssets")
+    val merged = layout.buildDirectory.dir("intermediates/assets/debug/mergeDebugAssets")
+    inputs.dir(merged)
+    systemProperty("mergedAssets", merged.get().asFile.path)
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }

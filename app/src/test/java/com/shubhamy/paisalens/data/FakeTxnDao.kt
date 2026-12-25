@@ -134,6 +134,17 @@ class FakeTxnDao : TxnDao {
     override fun observeAiHashes(): Flow<List<String>> = flowOf(aiRows.keys.toList())
     override fun observeAiTxnIds(): Flow<List<Long>> = flowOf(recs.values.filter { it.rawHash in aiRows }.map { it.txnId }.distinct())
     override suspend fun unparsed(id: Long) = unparsedRows.getOrNull(id.toInt() - 1)
+    val pairRows = mutableMapOf<Pair<String, String>, MerchantAliasEntity>()
+    override suspend fun putMerchantPair(p: MerchantAliasEntity) { pairRows[p.a to p.b] = p }
+    override suspend fun merchantPairs() = pairRows.values.sortedWith(compareBy({ it.a }, { it.b }))
+    override suspend fun allRecords() = recs.values.sortedWith(compareBy({ it.timestamp }, { it.id }))
+    override suspend fun txnsBetween(from: Long, to: Long) = txns.values.filter { it.timestamp in from..to }
+    private fun timed() = recs.values.filter { it.balancePaise != null && it.source != com.shubhamy.paisalens.core.Source.STATEMENT }
+    override suspend fun balanceAccounts() = timed().mapNotNull { it.accountLast4?.takeIf(String::isNotEmpty) }.distinct()
+    override suspend fun balanceBefore(accounts: List<String>, notTxn: Long, before: Long) =
+        timed().filter { it.accountLast4 in accounts && it.txnId != notTxn && it.timestamp < before }.maxWithOrNull(compareBy({ it.timestamp }, { it.id }))
+    override suspend fun balanceAfter(accounts: List<String>, notTxn: Long, after: Long) =
+        timed().filter { it.accountLast4 in accounts && it.txnId != notTxn && it.timestamp > after }.minWithOrNull(compareBy({ it.timestamp }, { it.id }))
     override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
 }
 

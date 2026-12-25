@@ -36,6 +36,8 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
     val unparsed by vm.unparsed.collectAsState()
     val money by vm.money.collectAsState()
     val month by vm.month.collectAsState()
+    val reviews by vm.reviews.collectAsState()
+    val scanResult by vm.scanResult.collectAsState()
     var lock by remember { mutableStateOf(ctx.app.prefs.lockEnabled) }
     var passFor by remember { mutableStateOf<String?>(null) } // "export" | "restore"
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
@@ -79,6 +81,17 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
             leadingContent = { Icon(Icons.Default.Storage, null) })
         ListItem(headlineContent = { Text("Encrypted database") }, supportingContent = { Text("AES-256 (SQLCipher), key held in Android Keystore. Excluded from Google backup.") },
             leadingContent = { Icon(Icons.Default.EnhancedEncryption, null) })
+        ListItem(headlineContent = { Text("Check for duplicates") },
+            supportingContent = { Text("Looks again for payments counted twice. Only ones the bank balance proves are merged; the rest you decide.") },
+            leadingContent = { Icon(Icons.Default.ContentCopy, null) }, modifier = Modifier.clickable { vm.checkForDuplicates() })
+        scanResult?.let { found ->
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Text(found, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                if (reviews.isNotEmpty()) TextButton(onClick = { open(Overlay.Review) }) { Text("Review") }
+            }
+        }
         if (unparsed.isNotEmpty()) ListItem(headlineContent = { Text("${unparsed.size} skipped bank messages") }, supportingContent = { Text("Not understood, not counted. Tap to see.") },
             leadingContent = { Icon(Icons.Default.HelpOutline, null) }, modifier = Modifier.padding(0.dp).let { it }, trailingContent = {
                 TextButton(onClick = { open(Overlay.Unparsed) }) { Text("View") } })
@@ -187,13 +200,14 @@ private fun AiSection(vm: AppViewModel) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text("Read skipped messages with AI")
+            Text("Read skipped messages")
             Text(AiUi.statusText(status), style = MaterialTheme.typography.bodySmall,
                 color = if (status == AiStatus.AVAILABLE) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (status != AiStatus.UNAVAILABLE) Switch(enabled, vm::setAiEnabled)
     }
-    Text("Runs on this phone with Gemini Nano. Nothing is sent anywhere.", style = MaterialTheme.typography.bodySmall,
+    Text("Offers to read messages the app couldn't understand, and hints on possible duplicates. You decide; it never adds or merges by itself. " +
+        "Runs on this phone with Gemini Nano. Nothing is sent anywhere.", style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 40.dp, top = 4.dp))
     if (status == AiStatus.DOWNLOADABLE && enabled) TextButton(onClick = vm::downloadAiModel, modifier = Modifier.padding(start = 28.dp)) { Text("Get the model (downloaded by Android)") }
 }

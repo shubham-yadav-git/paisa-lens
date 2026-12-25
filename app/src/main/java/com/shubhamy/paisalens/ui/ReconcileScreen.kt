@@ -52,13 +52,19 @@ fun ReconcileScreen(vm: AppViewModel, o: Overlay.Reconcile, open: (Overlay) -> U
     val txns by vm.txns.collectAsState()
     val marks by vm.reconciliations.collectAsState()
     val accounts by vm.accounts.collectAsState()
+    val reviews by vm.reviews.collectAsState()
+    val hints by vm.reviewHints.collectAsState()
+    val scanResult by vm.scanResult.collectAsState()
     val byId = remember(txns) { txns.associateBy { it.id } }
+    LaunchedEffect(Unit) { vm.judgePairs() }
     var addRow by remember { mutableStateOf<Reconcile.SkippedRow?>(null) }
     var moving by remember { mutableStateOf<TxnEntity?>(null) }
     var deleting by remember { mutableStateOf<Long?>(null) }
     var showAllNew by remember { mutableStateOf(false) }
     val r = report ?: run { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }; return }
     val marked = marks.any { it.accountKey == r.scope.key && it.throughDay >= r.throughDay }
+    val dupIds = r.duplicates.mapTo(HashSet()) { it.id }
+    val dups = AiPairHint.order(reviews.filter { it.id in dupIds }) { hints[it.id] }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item(key = "head") {
@@ -139,13 +145,19 @@ fun ReconcileScreen(vm: AppViewModel, o: Overlay.Reconcile, open: (Overlay) -> U
         }
 
         // 5. Possible duplicates
-        if (r.duplicates.isNotEmpty()) item(key = "dups") {
-            SectionTitle("Possible duplicates (${r.duplicates.size})")
-            Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth()) {
-                ListItem(headlineContent = { Text("${r.duplicates.size} question${if (r.duplicates.size == 1) "" else "s"} to answer") },
-                    supportingContent = { Text("\"Are these the same payment?\" for this account") },
-                    trailingContent = { Icon(Icons.Default.ChevronRight, null) }, colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+        item(key = "dups") {
+            SectionTitle(if (r.duplicates.isEmpty()) "Possible duplicates" else "Possible duplicates (${r.duplicates.size})")
+        }
+        items(dups, key = { "d${it.id}" }) { rv ->
+            val a = byId[rv.otherTxnId] ?: return@items
+            val b = byId[rv.txnId] ?: return@items
+            ReviewCard(rv, a, b, hints[rv.id]?.text) { vm.resolve(rv, it) }
+        }
+        item(key = "dupcheck") {
+            TextButton(onClick = { vm.checkForDuplicates() }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Icon(Icons.Default.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Check for duplicates")
             }
+            scanResult?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
 
         // 6. Result

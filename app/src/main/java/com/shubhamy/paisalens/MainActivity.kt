@@ -68,7 +68,7 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>|reconcile:<last4>|unparsed|privacy`
+     * Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>|reconcile:<last4>|unparsed|privacy|review`
      * (drill keys in demoDrill) on the demo launch.
      */
     private fun demoOverlays(): List<Overlay> {
@@ -86,6 +86,7 @@ class MainActivity : FragmentActivity() {
             open.startsWith("account:") -> listOf(Overlay.Accounts, Overlay.AccountEdit("acct:" + open.removePrefix("account:")))
             open.startsWith("reconcile:") -> listOf(Overlay.Accounts, Overlay.DemoReconcile(open.removePrefix("reconcile:")))
             open == "unparsed" -> listOf(Overlay.Unparsed)
+            open == "review" -> listOf(Overlay.Review)
             else -> emptyList()
         }
     }
