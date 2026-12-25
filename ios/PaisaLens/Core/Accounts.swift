@@ -465,6 +465,55 @@ enum AccountRules {
         }
     }
 
+    // MARK: third-party evidence (spec section 5a)
+
+    /// What one side of a possible own-account transfer says about where the money went.
+    enum TransferEvidence: Equatable { case ownAccount, thirdParty, none }
+
+    /// Words that name nobody. IN / OUT / CR / DR are what statement narrations leave behind
+    /// ("IMPS OUT 4365…"); BANK / LTD / LIMITED are what's left around a bank's name.
+    static let GENERIC_WORDS: Set<String> = ["UPI", "IMPS", "NEFT", "RTGS", "TRANSFER", "TRF", "FT", "TO", "FROM", "BY", "SELF", "OWN",
+                                             "ACCOUNT", "IN", "OUT", "CR", "DR", "BANK", "LTD", "LIMITED"]
+    private static let AC_WORD = Rx(#"\ba/c\b"#, ignoreCase: true)
+    private static let SELF_TRANSFER = Rx(#"^\s*self[\s-]*transfer"#, ignoreCase: true)
+
+    /// A real name or merchant: something is left once generic words, bank names, numbers and masks go.
+    static func isRealName(_ counterparty: String) -> Bool {
+        if counterparty.contains("@") { return true }
+        let rest = Banks.removingNames(AC_WORD.replace(counterparty, with: " "))
+        return rest.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains { w in
+            !GENERIC_WORDS.contains(String(w)) && !w.contains(where: \.isNumber) && !w.allSatisfy { $0 == "X" }
+        }
+    }
+
+    /// `side`'s evidence in a pair whose other account is `other`. Own evidence wins over a name.
+    static func transferEvidence(_ side: Side, other: String?, book: AccountBook) -> TransferEvidence {
+        let names = side.counterparties
+        if names.contains(where: { SELF_TRANSFER.contains($0) || book.isSelf($0) }) { return .ownAccount }
+        if let o = other.flatMap({ book.root($0)?.key }),
+           namedAccount(names + side.texts, own: side.accountLast4, book: book)?.key == o { return .ownAccount }
+        let thirdParty = names.contains { n in
+            isRealName(n) && !MASKED.findAll(n).contains { book.account($0.g(1)) != nil && book.isMine($0.g(1)) }
+        }
+        return thirdParty ? .thirdParty : .none
+    }
+
+    /// Whether two sides may be linked (or suggested) as a transfer between your accounts: a side
+    /// naming someone else blocks it unless either side shows the money stayed yours. Paying a
+    /// credit card or loan (and topping up a wallet) names the lender or wallet, so those pass.
+    static func allowsTransfer(debit d: Side, credit c: Side, book: AccountBook) -> Bool {
+        switch book.rootType(c.accountLast4) {
+        case .CREDIT_CARD?, .LOAN?: return true
+        case .WALLET?, .MEAL_CARD?:
+            if d.kind == .WALLET_TOPUP || (d.counterparties + d.texts).contains(where: { TOP_UP_WORDS.contains($0) }) { return true }
+        default: break
+        }
+        let a = transferEvidence(d, other: c.accountLast4, book: book), b = transferEvidence(c, other: d.accountLast4, book: book)
+        return a == .ownAccount || b == .ownAccount || (a != .thirdParty && b != .thirdParty)
+    }
+
+    private static let TOP_UP_WORDS = Rx(#"add(?:ed)?\s*money|wallet|top[\s-]?up"#, ignoreCase: true)
+
     // MARK: transfer pairs
 
     /// One side of a possible transfer, as the pairing rule needs it.
@@ -478,11 +527,17 @@ enum AccountRules {
         let timestamp: Int64
         let timeKnown: Bool
         let statement: Bool
+        /// Every name the records (and the transaction) give, and the raw messages / rows.
+        let counterparties: [String]
+        let texts: [String]
         var linked = false
         var locked = false
         var excludedOffset = false
 
-        init(_ t: TxnEntity, statement: Bool) {
+        init(_ t: TxnEntity, records: [ParsedRecord]) {
+            let statement = records.contains { $0.source == .STATEMENT }
+            counterparties = records.compactMap(\.counterparty) + [t.counterparty].compactMap { $0 }
+            texts = records.map(\.raw)
             id = t.id; amountPaise = t.amountPaise; direction = t.direction; kind = t.kind; channel = t.channel
             accountLast4 = t.accountLast4; timestamp = t.timestamp; timeKnown = t.timeKnown; self.statement = statement
             linked = t.transferPeerId != nil; locked = t.categoryLocked; excludedOffset = t.offsetOfId != nil
@@ -494,9 +549,11 @@ enum AccountRules {
             accountLast4 = c.records.compactMap(\.accountLast4).first
             timestamp = c.timestamp; timeKnown = c.records.contains(where: \.timeKnown); statement = c.sources.contains(.STATEMENT)
             linked = c.linked
+            counterparties = c.records.compactMap(\.counterparty); texts = c.records.map(\.raw)
         }
 
         init(_ r: ParsedRecord) {
+            counterparties = [r.counterparty].compactMap { $0 }; texts = [r.raw]
             id = 0; amountPaise = r.amountPaise; direction = r.direction; kind = r.kind; channel = r.channel
             accountLast4 = r.accountLast4; timestamp = r.timestamp; timeKnown = r.timeKnown; statement = r.source == .STATEMENT
         }
@@ -516,10 +573,11 @@ enum AccountRules {
         guard d.channel != .CARD, let dt = book.rootType(da), dt != .CREDIT_CARD, dt != .LOAN else { return false }
         guard let ct = book.rootType(ca), ct != .MEAL_CARD, ct != .DEBIT_CARD, !(ct == .OTHER && !(book.root(ca)?.typeSetByUser ?? false)) else { return false }
         if ct == .CREDIT_CARD { return abs(d.timestamp - c.timestamp) <= CARD_PAYMENT_WINDOW_MS }
-        if d.statement || c.statement || !d.timeKnown || !c.timeKnown {
-            return abs(Matcher.dayOf(d.timestamp, zone) - Matcher.dayOf(c.timestamp, zone)) <= 1
-        }
-        return abs(d.timestamp - c.timestamp) <= Matcher.LIVE_WINDOW_MS
+        let inTime = d.statement || c.statement || !d.timeKnown || !c.timeKnown
+            ? abs(Matcher.dayOf(d.timestamp, zone) - Matcher.dayOf(c.timestamp, zone)) <= 1
+            : abs(d.timestamp - c.timestamp) <= Matcher.LIVE_WINDOW_MS
+        // Last: it reads the text.
+        return inTime && allowsTransfer(debit: d, credit: c, book: book)
     }
 
     /// Pairs to link among `scope` (and their same-amount neighbours). A side with two possible
@@ -567,6 +625,11 @@ enum AccountRules {
                     guard let da = d.accountLast4, let ca = c.accountLast4, !book.same(da, ca), book.isMine(da), book.isMine(ca) else { continue }
                     let dn = records(d.id).compactMap(\.counterparty) + [d.counterparty].compactMap { $0 }
                     let cn = records(c.id).compactMap(\.counterparty) + [c.counterparty].compactMap { $0 }
+                    // A pair naming two different parties is two payments, not a transfer. Both naming
+                    // the same one is how your own not-yet-saved name shows up.
+                    guard allowsTransfer(debit: Side(d, records: records(d.id)), credit: Side(c, records: records(c.id)), book: book) ||
+                            dn.contains(where: { a in cn.contains { Similarity.merchant(Categorizer.displayName(a), Categorizer.displayName($0)) >= 0.8 } })
+                    else { continue }
                     for n in dn + cn where n.contains("@") {
                         if let s = SelfId.make(n, kind: .VPA), !have.contains(s.value) { out[s.value] = s }
                     }

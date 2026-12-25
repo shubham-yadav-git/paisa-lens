@@ -90,7 +90,7 @@ final class Repository: ObservableObject {
     static let RULES_KEY = "accountRulesVersion"
     static let RECON_KEPT_KEY = "reconKept"
     static let RECON_CLEARED_KEY = "reconCleared"
-    static let RULES_VERSION = 1
+    static let RULES_VERSION = 2
 
     /// Called when protected data goes away (phone locked): drop the file handle, keep memory.
     func detachStore() { store?.close(); store = nil }
@@ -132,6 +132,7 @@ final class Repository: ObservableObject {
         records[id] = nil; dirtyRec.insert(id)
     }
     private func putRev(_ r: ReviewEntity) { reviews[r.id] = r; maxRevId = max(maxRevId, r.id); dirtyRev.insert(r.id) }
+    private func removeRev(_ id: Int64) { reviews[id] = nil; dirtyRev.insert(id) }
     private func deleteTxn(_ id: Int64) {
         if let old = txns[id] {
             unindexTxn(old)
@@ -521,16 +522,19 @@ final class Repository: ObservableObject {
     @discardableResult
     private func applyRulesLocked(scope: [Int64]?) -> Set<Int64> {
         let b = book
-        let ids = scope ?? Array(txns.keys)
+        var ids = scope ?? Array(txns.keys)
         if ids.isEmpty { return [] }
         let before = Dictionary(uniqueKeysWithValues: ids.compactMap { id in txns[id].map { (id, $0) } })
-        var changed = Set<Int64>()
+        // Links and questions the records no longer support go first, so a freed side can pair again.
+        let dropped = dropThirdPartyTransfers(scope: ids, book: b)
+        ids += dropped.subtracting(ids)
+        var changed = dropped
         if !b.accounts.isEmpty {
             var sideCache: [Int64: AccountRules.Side] = [:]
             func side(_ id: Int64) -> AccountRules.Side? {
                 if let s = sideCache[id] { return s }
                 guard let t = txns[id] else { return nil }
-                let s = AccountRules.Side(t, statement: (recIdsByTxn[id] ?? []).contains { records[$0]?.p.source == .STATEMENT })
+                let s = AccountRules.Side(t, records: records(of: id).map(\.p))
                 sideCache[id] = s
                 return s
             }
@@ -541,9 +545,9 @@ final class Repository: ObservableObject {
             for (d, c) in pairs {
                 link(d, c)
                 changed.insert(d); changed.insert(c)
-                // A suggestion for this pair is answered.
-                for var rv in reviews.values where !rv.resolved && AccountRules.PairKey(rv.txnId, rv.otherTxnId) == AccountRules.PairKey(d, c) {
-                    rv.resolved = true; putRev(rv)
+                // A suggestion for this pair is moot. Deleted, not resolved: resolved means you answered.
+                for rv in reviews.values where !rv.resolved && AccountRules.PairKey(rv.txnId, rv.otherTxnId) == AccountRules.PairKey(d, c) {
+                    removeRev(rv.id)
                 }
             }
         }
@@ -556,6 +560,34 @@ final class Repository: ObservableObject {
             if c != t.category { t.category = c; putTxn(t); changed.insert(id) }
         }
         return Set(changed.filter { before[$0] != txns[$0] || before[$0] == nil })
+    }
+
+    /// Removes automatic transfer links, and open "transfer between your accounts?" questions, that
+    /// third-party evidence rules out (spec my-accounts §5a). Links you confirmed or that share a
+    /// reference stay. Returns the transactions unlinked.
+    private func dropThirdPartyTransfers(scope: [Int64], book b: AccountBook) -> Set<Int64> {
+        func allowed(_ x: TxnEntity, _ y: TxnEntity) -> Bool {
+            let (d, c) = x.direction == .DEBIT ? (x, y) : (y, x)
+            return AccountRules.allowsTransfer(debit: .init(d, records: records(of: d.id).map(\.p)),
+                                               credit: .init(c, records: records(of: c.id).map(\.p)), book: b)
+        }
+        func refs(_ id: Int64) -> Set<String> { Set(records(of: id).compactMap { Matcher.usableRef($0.p) }) }
+        var confirmed: Set<AccountRules.PairKey>?
+        var out = Set<Int64>()
+        for id in scope {
+            guard var t = txns[id], let p = t.transferPeerId, var peer = txns[p], t.direction != peer.direction else { continue }
+            if allowed(t, peer) || !refs(id).isDisjoint(with: refs(p)) { continue }
+            if confirmed == nil { confirmed = Set(reviews.values.filter { $0.resolved && $0.asTransfer }.map { .init($0.txnId, $0.otherTxnId) }) }
+            if confirmed!.contains(.init(id, p)) { continue }
+            t.transferPeerId = nil; peer.transferPeerId = nil
+            putTxn(t); putTxn(peer)
+            out.formUnion([id, p])
+        }
+        let inScope = Set(scope)
+        for rv in reviews.values where !rv.resolved && rv.asTransfer && (inScope.contains(rv.txnId) || inScope.contains(rv.otherTxnId)) {
+            if let x = txns[rv.txnId], let y = txns[rv.otherTxnId], x.direction != y.direction, !allowed(x, y) { removeRev(rv.id) }
+        }
+        return out
     }
 
     /// Re-evaluates every transaction (accounts or self IDs changed). Returns how many changed.
@@ -712,6 +744,8 @@ final class Repository: ObservableObject {
             }
             review.resolved = true
             putRev(review)
+            // Combining may bring a payee's name to one side of a transfer link.
+            if accept && !review.asTransfer { _ = applyRulesLocked(scope: [review.otherTxnId]) }
         }
     }
 
@@ -819,6 +853,10 @@ final class Repository: ObservableObject {
         if g.categoryLocked && !k.categoryLocked { k.category = g.category; k.categoryLocked = true }
         k.excluded = k.excluded || g.excluded
         if k.transferPeerId == nil, let p = g.transferPeerId, p != keep, var peer = txns[p] {
+            // A transfer you confirmed stays confirmed under the id that survives.
+            for var rv in reviews.values where rv.resolved && rv.asTransfer && AccountRules.PairKey(rv.txnId, rv.otherTxnId) == AccountRules.PairKey(gone, p) {
+                rv.txnId = keep; rv.otherTxnId = p; putRev(rv)
+            }
             k.transferPeerId = p; peer.transferPeerId = keep; putTxn(peer)
         } else if let p = g.transferPeerId, var peer = txns[p], peer.transferPeerId == gone {
             peer.transferPeerId = nil

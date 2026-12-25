@@ -40,6 +40,20 @@ enum Banks {
 
     static func isMealCard(_ name: String) -> Bool { MEAL_CARDS.contains(name) }
 
+    /// Full bank / issuer names as payment apps print them, longest first. Words that are also
+    /// ordinary names ("Yes", "Union", "AU", "Federal") only count with "Bank" after them.
+    private static let NAMES = Rx(#"\b(?:"# + [
+        "central bank of india", "union bank of india", "state bank of india", "bank of baroda", "bank of india",
+        "kotak mahindra bank", "kotak mahindra", "punjab national bank", "au small finance bank", "paytm payments bank",
+        "american express", "idfc first bank", "indusind bank", "federal bank", "canara bank", "union bank", "state bank",
+        "hdfc bank", "icici bank", "axis bank", "kotak bank", "idfc first", "idbi bank", "yes bank", "rbl bank", "au bank",
+        "sbi card", "indusind", "onecard", "canara", "sodexo", "pluxee", "kotak", "icici", "hdfc", "axis", "idfc", "idbi",
+        "hsbc", "amex", "zeta", "sbi", "pnb", "rbl",
+    ].joined(separator: "|") + #")\b"#, ignoreCase: true)
+
+    /// `text` with bank names taken out: what is left may name a person or a shop.
+    static func removingNames(_ text: String) -> String { NAMES.replace(text, with: " ") }
+
     // MARK: iOS: messages without a sender
 
     /// Names found in the message text, checked in order (longer / more specific first).
