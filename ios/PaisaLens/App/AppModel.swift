@@ -108,26 +108,35 @@ final class AppModel: ObservableObject {
 
     /// Every card, hidden ones included (the "Hidden cards" list).
     var allCardSummaries: [CardSummary] {
-        Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs())
+        repo.cached("allCardSummaries") { Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: Clock.nowMs()) }
     }
 
     /// Cards the user hasn't hidden: the Credit cards section, net worth, Upcoming and reminders.
     var cardSummaries: [CardSummary] {
-        let d = repo.dismissalSet()
-        return allCardSummaries.filter { !d.hidesCard($0.last4) }
+        repo.cached("cardSummaries") {
+            let d = repo.dismissalSet()
+            return allCardSummaries.filter { !d.hidesCard($0.last4) }
+        }
     }
 
+    /// Recurring payments over the whole history (Upcoming, Insights).
+    var recurring: [Recurring] { repo.cached("recurring") { Insights().recurring(repo.views) } }
+
     func upcoming(cards: [CardSummary]) -> [UpcomingItem] {
-        let views = repo.views
-        return Upcoming.items(recurring: Insights().recurring(views), txns: views, cards: cards, now: Clock.nowMs(), dismissed: repo.dismissalSet())
+        repo.cached("upcoming", cards.map(\.last4)) {
+            let views = repo.views
+            return Upcoming.items(recurring: recurring, txns: views, cards: cards, now: Clock.nowMs(), dismissed: repo.dismissalSet())
+        }
     }
 
     /// `cards`: the visible cards (their dues come off net worth). Every known card, hidden or not,
     /// still counts as a card, so its limit "Bal" never shows up as a bank balance.
     func balances(cards: [CardSummary]) -> BalancesSummary {
-        Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p),
-                         cardLast4s: Set(repo.cardEvents.values.map(\.cardLast4)),
-                         cardDuesPaise: Cards.duesPaise(cards), hiddenAccounts: repo.dismissalSet().hiddenAccounts, now: Clock.nowMs())
+        repo.cached("balances", cards.map(\.last4)) {
+            Balances.compute(records: repo.records.values.sorted { $0.id < $1.id }.map(\.p),
+                             cardLast4s: Set(repo.cardEvents.values.map(\.cardLast4)),
+                             cardDuesPaise: Cards.duesPaise(cards), hiddenAccounts: repo.dismissalSet().hiddenAccounts, now: Clock.nowMs())
+        }
     }
 
     // MARK: delete, dismiss, hide

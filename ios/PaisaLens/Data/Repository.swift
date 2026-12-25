@@ -77,7 +77,9 @@ final class Repository: ObservableObject {
 
     /// Runs `body` and persists everything it touched in one SQLite transaction.
     private func write<T>(_ body: () -> T) -> T {
+        writing += 1
         let result = body()
+        writing -= 1
         if let s = store {
             do {
                 try s.transaction {
@@ -105,8 +107,24 @@ final class Repository: ObservableObject {
 
     // MARK: queries
 
-    var allTxns: [TxnEntity] { txns.values.sorted { $0.timestamp != $1.timestamp ? $0.timestamp > $1.timestamp : $0.id > $1.id } }
-    var views: [TxnView] { allTxns.map { $0.toView() } }
+    // MARK: derived-data cache
+    // Screens recompute whole-history analysis in their bodies, and SwiftUI redraws often (toasts,
+    // month switches, launch). Results are kept until the data changes (`version`) or the day
+    // rolls over. Never cached mid-write, when the data is half-changed.
+    private var writing = 0
+    private var memo: [String: (key: [AnyHashable], value: Any)] = [:]
+
+    func cached<T>(_ name: String, _ extra: AnyHashable = 0, _ make: () -> T) -> T {
+        if writing > 0 { return make() }
+        let key: [AnyHashable] = [version, Clock.nowMs() / 86_400_000, extra]
+        if let hit = memo[name], hit.key == key, let v = hit.value as? T { return v }
+        let v = make()
+        memo[name] = (key, v)
+        return v
+    }
+
+    var allTxns: [TxnEntity] { cached("allTxns") { txns.values.sorted { $0.timestamp != $1.timestamp ? $0.timestamp > $1.timestamp : $0.id > $1.id } } }
+    var views: [TxnView] { cached("views") { allTxns.map { $0.toView() } } }
     func records(of txnId: Int64) -> [RecordEntity] {
         records.values.filter { $0.txnId == txnId }.sorted { $0.p.timestamp != $1.p.timestamp ? $0.p.timestamp < $1.p.timestamp : $0.id < $1.id }
     }

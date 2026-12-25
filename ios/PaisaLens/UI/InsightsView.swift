@@ -11,11 +11,11 @@ struct InsightsView: View {
     var body: some View {
         let views = repo.views
         let ins = Insights()
-        let inMonth = views.filter { ins.monthOf($0.timestamp) == model.month }
-        let weekday = ins.byWeekday(inMonth)
-        let hours = ins.byHour(inMonth)
-        let recurring = ins.recurring(views)
-        let summary = ins.summary(views, model.month)
+        let inMonth = repo.cached("inMonth", model.month) { views.filter { ins.monthOf($0.timestamp) == model.month } }
+        let weekday = repo.cached("weekday", model.month) { ins.byWeekday(inMonth) }
+        let hours = repo.cached("hours", model.month) { ins.byHour(inMonth) }
+        let recurring = model.recurring
+        let summary = repo.cached("summary", model.month) { ins.summary(views, model.month) }
         let budgets = BudgetStatus.compute(budgets: repo.budgets, summary: summary)
 
         NavigationStack {
@@ -29,7 +29,7 @@ struct InsightsView: View {
                         }
                         .pickerStyle(.segmented).padding(.top, 8)
                         if showOverview {
-                            PatternsOverview(o: Patterns().overview(views, end: YearMonth.now(), months: period == 0 ? nil : period), period: $period)
+                            PatternsOverview(o: repo.cached("patterns", period) { Patterns().overview(views, end: YearMonth.now(), months: period == 0 ? nil : period) }, period: $period)
                         } else {
                             MonthSwitcher()
                             Button { showBudgets = true } label: {

@@ -10,9 +10,9 @@ struct OverviewView: View {
     var body: some View {
         let views = repo.views
         let ins = Insights()
-        let summary = ins.summary(views, model.month)
-        let trend = ins.trend(views, end: model.month, months: 6)
-        let notes = ins.insights(views, now: model.month)
+        let summary = repo.cached("summary", model.month) { ins.summary(views, model.month) }
+        let trend = repo.cached("trend", model.month) { ins.trend(views, end: model.month, months: 6) }
+        let notes = repo.cached("insights", model.month) { ins.insights(views, now: model.month) }
         let overall = repo.budgets["ALL"]
         let reviews = repo.openReviews
 
