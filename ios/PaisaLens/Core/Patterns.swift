@@ -76,8 +76,8 @@ struct Patterns {
         let withData = monthly.prefix(full).filter { $0.1 > 0 }
 
         let gross = max(spends.reduce(0) { $0 + $1.amountPaise }, 1)
-        var byCat: [Category: Int64] = [:]
-        for t in spends { byCat[t.category, default: 0] += t.amountPaise }
+        // Ordered groups and stable sorts throughout, so ties resolve like Kotlin's groupBy/sortedBy.
+        let byCat = spends.orderedGroups(by: \.category).map { ($0.0, $0.1.reduce(Int64(0)) { $0 + $1.amountPaise }) }
         func catAvg(_ c: Category, from: YearMonth, count: Int) -> Double {
             let total = (0..<count).map { from.plus($0) }.reduce(Int64(0)) { acc, m in
                 acc + (ins.summary(txns, m).byCategory.first { $0.0 == c }?.1 ?? 0)
@@ -86,34 +86,35 @@ struct Patterns {
         }
         let canTrend = full >= 4
         let recentN = full >= 6 ? 3 : 2
-        let categories: [CategoryShare] = byCat.sorted { $0.value > $1.value }.map { c, v in
+        let categories: [CategoryShare] = Self.stableDesc(byCat) { $0.1 }.map { c, v in
             var change: Int?
             if canTrend {
                 let recent = catAvg(c, from: lastFull.minus(recentN - 1), count: recentN)
                 let before = catAvg(c, from: lastFull.minus(2 * recentN - 1), count: recentN)
-                if before > 0 { change = Int(((recent - before) * 100 / before).rounded()) }
+                if before > 0 { change = Self.roundToInt((recent - before) * 100 / before) }
             }
             return CategoryShare(category: c, totalPaise: v, pct: Int(v * 100 / gross), changePct: change)
         }
-        let merchants: [MerchantStat] = Dictionary(grouping: spends.filter { $0.merchant != "Unknown" }) { Similarity.key($0.merchant) }
-            .values.map { list in
+        let merchantGroups: [MerchantStat] = spends.filter { $0.merchant != "Unknown" }.orderedGroups { Similarity.key($0.merchant) }
+            .map { _, list in
                 let total = list.reduce(0) { $0 + $1.amountPaise }
-                let name = Dictionary(grouping: list, by: \.merchant).max { $0.value.count < $1.value.count }!.key
+                let name = Self.firstMax(list.orderedGroups(by: \.merchant).map { ($0.0, $0.1.count) })!
                 return MerchantStat(merchant: name, totalPaise: total, count: list.count, avgPaise: total / Int64(list.count))
-            }.sorted { $0.totalPaise > $1.totalPaise }.prefix(8).map { $0 }
+            }
+        let merchants = Array(Self.stableDesc(merchantGroups) { $0.totalPaise }.prefix(8))
 
         let small = spends.filter { $0.amountPaise < Self.SMALL_LIMIT_PAISE }
         let smallFull = fullSpends.filter { $0.amountPaise < Self.SMALL_LIMIT_PAISE }.reduce(0) { $0 + $1.amountPaise }
-        let byDay = ins.byWeekday(spends)
-        let weekendTotal = (byDay[.SAT] ?? 0) + (byDay[.SUN] ?? 0)
-        let weekdayTotal = byDay.values.reduce(0, +) - weekendTotal
+        let byDay = spends.orderedGroups { ins.weekday($0.timestamp) }.map { ($0.0, $0.1.reduce(Int64(0)) { $0 + $1.amountPaise }) }
+        let dayTotal = { (d: Weekday) in byDay.first { $0.0 == d }?.1 ?? 0 }
+        let weekendTotal = dayTotal(.SAT) + dayTotal(.SUN)
+        let weekdayTotal = byDay.reduce(Int64(0)) { $0 + $1.1 } - weekendTotal
         let ratio: Double? = (weekdayTotal > 0 && weekendTotal > 0) ? (Double(weekendTotal) / 2) / (Double(weekdayTotal) / 5) : nil
         let timed = spends.filter(\.timeKnown)
         let hours = ins.byHour(spends)
         let timedTotal = hours.values.reduce(0, +)
         let late = hours.filter { $0.key >= 22 || $0.key < 4 }.values.reduce(0, +)
-        var counts: [Int: Int] = [:]
-        for t in timed { counts[ins.hour(t.timestamp), default: 0] += 1 }
+        let hourCounts = timed.orderedGroups { ins.hour($0.timestamp) }.map { ($0.0, $0.1.count) }
         let recurring = ins.recurring(txns)
         let recurringMonthly = recurring.reduce(Int64(0)) { $0 + $1.typicalPaise * 30 / Int64(max($1.intervalDays, 1)) }
 
@@ -132,11 +133,12 @@ struct Patterns {
             smallCount: small.count, smallTotalPaise: small.reduce(0) { $0 + $1.amountPaise },
             smallPerMonthPaise: smallFull / Int64(full) / 100 * 100,
             weekendDayVsWeekday: ratio,
-            topWeekday: byDay.max { $0.value < $1.value }?.key,
-            peakHour: timed.count < Self.MIN_TIMED ? nil : counts.max { $0.value < $1.value || ($0.value == $1.value && $0.key > $1.key) }?.key,
+            topWeekday: Self.firstMax(byDay),
+            // Busiest hour by number of payments: one big rent transfer shouldn't define your day.
+            peakHour: timed.count < Self.MIN_TIMED ? nil : Self.firstMax(hourCounts),
             lateNightPct: (timed.count < Self.MIN_TIMED || timedTotal == 0) ? 0 : Int(late * 100 / timedTotal),
             recurringMonthlyPaise: recurringMonthly, recurringCount: recurring.count,
-            biggest: Array(spends.sorted { $0.amountPaise > $1.amountPaise }.prefix(5)))
+            biggest: Array(Self.stableDesc(spends) { $0.amountPaise }.prefix(5)))
         o.highlights = highlights(o)
         return o
     }
@@ -164,7 +166,7 @@ struct Patterns {
         }
         if let r = o.weekendDayVsWeekday {
             if r >= 1.3 { out.append(Insight(emoji: "🎉", title: "A weekend day costs \(String(format: "%.1f", r))× a weekday", detail: "Weekends are where the money goes.")) }
-            else if r <= 0.7 { out.append(Insight(emoji: "💼", title: "Weekdays cost more than weekends", detail: "A weekend day is \(Int((r * 100).rounded()))% of a weekday.")) }
+            else if r <= 0.7 { out.append(Insight(emoji: "💼", title: "Weekdays cost more than weekends", detail: "A weekend day is \(Self.roundToInt(r * 100))% of a weekday.")) }
         }
         if let h = o.peakHour {
             out.append(Insight(emoji: "🕗", title: "Your busiest time to pay: around \(Self.hourLabel(h))",
@@ -179,6 +181,21 @@ struct Patterns {
         }
         return out
     }
+
+    /// Kotlin's maxBy: the first key with the largest value.
+    private static func firstMax<K, V: Comparable>(_ pairs: [(K, V)]) -> K? {
+        var best: (K, V)?
+        for p in pairs where best == nil || p.1 > best!.1 { best = p }
+        return best?.0
+    }
+
+    /// Kotlin's sortedByDescending: stable, ties keep their original order.
+    private static func stableDesc<T, V: Comparable>(_ list: [T], _ key: (T) -> V) -> [T] {
+        list.enumerated().sorted { a, b in key(a.element) != key(b.element) ? key(a.element) > key(b.element) : a.offset < b.offset }.map(\.element)
+    }
+
+    /// Kotlin's roundToInt (Math.round): halves round up, also for negatives.
+    private static func roundToInt(_ x: Double) -> Int { Int((x + 0.5).rounded(.down)) }
 
     static func hourLabel(_ h: Int) -> String {
         h == 0 ? "midnight" : h < 12 ? "\(h) am" : h == 12 ? "noon" : "\(h - 12) pm"

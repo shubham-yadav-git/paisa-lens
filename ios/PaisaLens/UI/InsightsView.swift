@@ -5,6 +5,8 @@ struct InsightsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
     @State private var showBudgets = false
+    @State private var showOverview = true
+    @AppStorage("patternsPeriod") private var period = 6   // 0 = all time
 
     var body: some View {
         let views = repo.views
@@ -21,61 +23,70 @@ struct InsightsView: View {
                 BrandHeader()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
-                        MonthSwitcher()
-                        Button { showBudgets = true } label: {
-                            HStack {
-                                Image(systemName: "indianrupeesign.gauge.chart.lefthalf.righthalf").foregroundStyle(Brand.primary)
-                                VStack(alignment: .leading) {
-                                    Text("Budgets").font(.headline)
-                                    Text(budgets.isEmpty ? "Set monthly limits, checked on this iPhone" : "\(budgets.count) budget\(budgets.count > 1 ? "s" : "") set")
-                                        .font(.footnote).foregroundStyle(Brand.muted)
-                                }
-                                Spacer(); Image(systemName: "chevron.right").foregroundStyle(Brand.muted)
-                            }.padding(16).background(Brand.surface, in: RoundedRectangle(cornerRadius: 18))
-                        }.buttonStyle(.plain)
-
-                        ForEach(budgets) { b in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text(b.category.map { "\($0.emoji) \($0.label)" } ?? "Overall")
-                                    Spacer()
-                                    Text("\(Amounts.format(b.spentPaise)) / \(Amounts.format(b.limitPaise))").font(.caption).monospacedDigit()
-                                }.font(.subheadline)
-                                ProgressView(value: min(b.fraction, 1)).tint(b.level == 100 ? Brand.tertiary : (b.level == 80 ? Color.orange : Brand.teal))
-                            }.padding(.vertical, 4)
+                        Picker("View", selection: $showOverview) {
+                            Text("Overview").tag(true)
+                            Text("By month").tag(false)
                         }
-
-                        SectionTitle("By day of week")
-                        Chart(Weekday.allCases, id: \.rawValue) { d in
-                            BarMark(x: .value("Day", d.short), y: .value("Spent", Double(weekday[d] ?? 0) / 100))
-                                .foregroundStyle(d == .SAT || d == .SUN ? Brand.coral : Brand.teal).cornerRadius(5)
-                        }
-                        .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let x = v.as(Double.self) { Text(Amounts.short(Int64(x * 100))) } } } }
-                        .frame(height: 150)
-
-                        SectionTitle("By time of day")
-                        let buckets: [(String, [Int])] = [("Morning", Array(5...11)), ("Afternoon", Array(12...16)), ("Evening", Array(17...21)), ("Night", Array(22...23) + Array(0...4))]
-                        let values = buckets.map { ($0.0, $0.1.reduce(Int64(0)) { $0 + (hours[$1] ?? 0) }) }
-                        let max = values.map(\.1).max() ?? 0
-                        if max == 0 {
-                            Text("Not enough timed payments yet. Statement rows and pasted messages without a time are left out.").font(.footnote).foregroundStyle(Brand.muted)
+                        .pickerStyle(.segmented).padding(.top, 8)
+                        if showOverview {
+                            PatternsOverview(o: Patterns().overview(views, end: YearMonth.now(), months: period == 0 ? nil : period), period: $period)
                         } else {
-                            ForEach(values, id: \.0) { v in BarRow(label: v.0, value: v.1, max: max, color: Brand.series[2]) }
-                        }
+                            MonthSwitcher()
+                            Button { showBudgets = true } label: {
+                                HStack {
+                                    Image(systemName: "indianrupeesign.gauge.chart.lefthalf.righthalf").foregroundStyle(Brand.primary)
+                                    VStack(alignment: .leading) {
+                                        Text("Budgets").font(.headline)
+                                        Text(budgets.isEmpty ? "Set monthly limits, checked on this iPhone" : "\(budgets.count) budget\(budgets.count > 1 ? "s" : "") set")
+                                            .font(.footnote).foregroundStyle(Brand.muted)
+                                    }
+                                    Spacer(); Image(systemName: "chevron.right").foregroundStyle(Brand.muted)
+                                }.padding(16).background(Brand.surface, in: RoundedRectangle(cornerRadius: 18))
+                            }.buttonStyle(.plain)
 
-                        SectionTitle("Regular payments & subscriptions")
-                        if recurring.isEmpty {
-                            Text("None found yet. They show up after a payment repeats at a steady interval.").font(.footnote).foregroundStyle(Brand.muted)
-                        }
-                        ForEach(recurring) { r in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(r.merchant).font(.subheadline.weight(.medium))
-                                    Text("\(every(r.intervalDays)) · seen \(r.occurrences)× · next around \(Fmt.short(r.nextExpected))").font(.caption).foregroundStyle(Brand.muted)
-                                }
-                                Spacer()
-                                Text(Amounts.format(r.typicalPaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                            }.padding(.vertical, 4)
+                            ForEach(budgets) { b in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(b.category.map { "\($0.emoji) \($0.label)" } ?? "Overall")
+                                        Spacer()
+                                        Text("\(Amounts.format(b.spentPaise)) / \(Amounts.format(b.limitPaise))").font(.caption).monospacedDigit()
+                                    }.font(.subheadline)
+                                    ProgressView(value: min(b.fraction, 1)).tint(b.level == 100 ? Brand.tertiary : (b.level == 80 ? Color.orange : Brand.teal))
+                                }.padding(.vertical, 4)
+                            }
+
+                            SectionTitle("By day of week")
+                            Chart(Weekday.allCases, id: \.rawValue) { d in
+                                BarMark(x: .value("Day", d.short), y: .value("Spent", Double(weekday[d] ?? 0) / 100))
+                                    .foregroundStyle(d == .SAT || d == .SUN ? Brand.coral : Brand.teal).cornerRadius(5)
+                            }
+                            .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let x = v.as(Double.self) { Text(Amounts.short(Int64(x * 100))) } } } }
+                            .frame(height: 150)
+
+                            SectionTitle("By time of day")
+                            let buckets: [(String, [Int])] = [("Morning", Array(5...11)), ("Afternoon", Array(12...16)), ("Evening", Array(17...21)), ("Night", Array(22...23) + Array(0...4))]
+                            let values = buckets.map { ($0.0, $0.1.reduce(Int64(0)) { $0 + (hours[$1] ?? 0) }) }
+                            let max = values.map(\.1).max() ?? 0
+                            if max == 0 {
+                                Text("Not enough timed payments yet. Statement rows and pasted messages without a time are left out.").font(.footnote).foregroundStyle(Brand.muted)
+                            } else {
+                                ForEach(values, id: \.0) { v in BarRow(label: v.0, value: v.1, max: max, color: Brand.series[2]) }
+                            }
+
+                            SectionTitle("Regular payments & subscriptions")
+                            if recurring.isEmpty {
+                                Text("None found yet. They show up after a payment repeats at a steady interval.").font(.footnote).foregroundStyle(Brand.muted)
+                            }
+                            ForEach(recurring) { r in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(r.merchant).font(.subheadline.weight(.medium))
+                                        Text("\(every(r.intervalDays)) · seen \(r.occurrences)× · next around \(Fmt.short(r.nextExpected))").font(.caption).foregroundStyle(Brand.muted)
+                                    }
+                                    Spacer()
+                                    Text(Amounts.format(r.typicalPaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                                }.padding(.vertical, 4)
+                            }
                         }
                     }
                     .padding(.horizontal, 16).padding(.bottom, 24)
@@ -129,5 +140,165 @@ private struct BudgetField: View {
                 }
         }
         .onAppear { text = repo.budgets[key].map { String($0 / 100) } ?? "" }
+    }
+}
+
+/// The "Overview" half of Insights: the overall picture across many months (PatternsSection.kt).
+private struct PatternsOverview: View {
+    let o: PatternOverview
+    @Binding var period: Int
+    private static let periods: [(Int, String)] = [(3, "3 months"), (6, "6 months"), (12, "12 months"), (0, "All time")]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(Self.periods, id: \.0) { p, label in
+                    let on = period == p
+                    Button { period = p } label: {
+                        Text(label).font(.footnote.weight(.medium)).lineLimit(1)
+                            .padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity)
+                            .foregroundStyle(on ? Brand.onSecondaryContainer : Brand.muted)
+                            .background(on ? Brand.secondaryContainer : Color.clear, in: Capsule())
+                            .overlay(Capsule().stroke(on ? Color.clear : Brand.muted.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            .padding(.top, 4)
+
+            if o.isEmpty {
+                EmptyState(title: "No patterns yet", message: "Add some transactions (SMS, statements or emails) and your patterns appear here.") { EmptyView() }
+            } else {
+                content
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        Text(o.monthsCovered == 1 ? "This month" : "\(Self.monthLabel(o.from)) – \(Self.monthLabel(o.to))")
+            .font(.caption.weight(.medium)).foregroundStyle(Brand.muted).padding(.top, 4)
+        HStack(spacing: 8) {
+            StatTile(label: "Spend / month", value: Amounts.format(o.avgMonthlySpendPaise), accent: Brand.primary)
+            StatTile(label: "Income / month", value: Amounts.format(o.avgMonthlyIncomePaise), accent: Brand.secondary)
+            StatTile(label: "Saved", value: o.savingsRatePct.map { "\($0)%" } ?? "–", accent: (o.savingsRatePct ?? 0) < 0 ? Brand.tertiary : .primary)
+                .frame(maxWidth: 96)
+        }
+
+        SectionTitle("What stands out")
+        ForEach(o.highlights) { h in
+            HStack(alignment: .top, spacing: 12) {
+                Text(h.emoji).font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(h.title).font(.subheadline.weight(.semibold))
+                    Text(h.detail).font(.footnote).foregroundStyle(Brand.muted)
+                }
+            }.padding(.vertical, 4)
+        }
+
+        if o.monthsCovered > 1 {
+            SectionTitle("Spending by month")
+            let bars = Array(o.monthly.suffix(12))
+            let running = YearMonth.now()
+            Chart(Array(bars.enumerated()), id: \.offset) { _, e in
+                BarMark(x: .value("Month", Self.monthLabel(e.0)), y: .value("Spent", Double(e.1) / 100))
+                    .foregroundStyle(e.0 == o.highestMonth?.0 ? Brand.teal : Brand.mint).cornerRadius(5)
+                    .opacity(e.0 == running ? 0.45 : 1)   // still running: not in averages or highest/lowest
+            }
+            .chartXAxis { AxisMarks { v in AxisValueLabel { if let s = v.as(String.self) { Text(bars.count > 6 ? String(s.prefix(1)) : String(s.prefix(3))) } } } }
+            .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Amounts.short(Int64(d * 100))) } } } }
+            .frame(height: 160)
+            if let (m, v) = o.highestMonth {
+                Text("Highest \(Self.monthLabel(m)) (\(Amounts.format(v)))" + (o.lowestMonth.map { " · lowest \(Self.monthLabel($0.0)) (\(Amounts.format($0.1)))" } ?? ""))
+                    .font(.caption).foregroundStyle(Brand.muted).padding(.top, 2)
+            }
+        }
+
+        SectionTitle("Where it goes")
+        let maxCat = o.categories.first?.totalPaise ?? 1
+        ForEach(Array(o.categories.prefix(8).enumerated()), id: \.element.id) { i, c in
+            CategoryShareRow(share: c, max: maxCat, color: Brand.series[i % Brand.series.count])
+        }
+        if o.categories.contains(where: { $0.changePct != nil }) {
+            Text("↑↓ recent months against the months before.").font(.caption2).foregroundStyle(Brand.muted)
+        }
+
+        if !o.merchants.isEmpty {
+            SectionTitle("Top merchants")
+            ForEach(o.merchants) { m in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(m.merchant).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text("\(m.count) payment\(m.count > 1 ? "s" : "") · about \(Amounts.format(m.avgPaise)) each").font(.caption).foregroundStyle(Brand.muted)
+                    }
+                    Spacer()
+                    Text(Amounts.format(m.totalPaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                }.padding(.vertical, 4)
+            }
+        }
+
+        SectionTitle("Habits")
+        Card {
+            habit("Payments", "\(o.paymentsPerMonth) a month, \(Amounts.format(o.avgPaymentPaise)) on average")
+            habit("Small payments (under ₹200)", "\(o.smallCount) · \(Amounts.format(o.smallPerMonthPaise)) a month")
+            if let r = o.weekendDayVsWeekday { habit("Weekend day vs weekday", String(format: "%.1f×", r)) }
+            if let d = o.topWeekday { habit("Biggest day", Self.weekdayName(d)) }
+            if let h = o.peakHour { habit("Busiest time", "around \(Patterns.hourLabel(h))") }
+            if o.lateNightPct > 0 { habit("Late night (10 pm – 4 am)", "\(o.lateNightPct)% of timed spending") }
+            if o.recurringCount > 0 { habit("Fixed commitments", "\(Amounts.format(o.recurringMonthlyPaise)) a month (\(o.recurringCount))") }
+        }
+
+        if !o.biggest.isEmpty {
+            SectionTitle("Biggest payments")
+            ForEach(o.biggest, id: \.id) { t in
+                HStack(spacing: 12) {
+                    Text(t.category.emoji).font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t.merchant).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Text(Fmt.day(t.timestamp)).font(.caption).foregroundStyle(Brand.muted)
+                    }
+                    Spacer()
+                    Text(Amounts.format(t.amountPaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                }.padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func habit(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).font(.subheadline).fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 12)
+            Text(value).font(.subheadline.weight(.medium)).multilineTextAlignment(.trailing)
+        }.padding(.vertical, 2)
+    }
+
+    private static func monthLabel(_ m: YearMonth) -> String { "\(m.monthName.prefix(3)) \(String(format: "%02d", m.year % 100))" }
+    private static func weekdayName(_ d: Weekday) -> String {
+        ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][d.rawValue - 1]
+    }
+}
+
+/// A category bar with its share and direction: "34% · ↑12%".
+private struct CategoryShareRow: View {
+    let share: CategoryShare
+    let max: Int64
+    let color: Color
+    var body: some View {
+        let change = share.changePct.map { $0 > 0 ? "↑\($0)%" : ($0 < 0 ? "↓\(-$0)%" : "steady") }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(share.category.emoji) \(share.category.label)").font(.subheadline)
+                Text(([("\(share.pct)%")] + [change].compactMap { $0 }).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(share.changePct.map { $0 >= 25 ? Brand.tertiary : ($0 <= -25 ? Brand.secondary : Brand.muted) } ?? Brand.muted)
+                Spacer()
+                Text(Amounts.format(share.totalPaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Brand.surfaceHigh)
+                    Capsule().fill(color).frame(width: max > 0 ? geo.size.width * CGFloat(Double(share.totalPaise) / Double(max)) : 0)
+                }
+            }.frame(height: 8)
+        }.padding(.vertical, 4)
     }
 }
