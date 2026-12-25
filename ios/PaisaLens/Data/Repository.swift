@@ -26,6 +26,16 @@ final class Repository: ObservableObject {
     private(set) var accountRows: [String: AccountRow] = [:]
     /// The user's own names and UPI IDs, by value.
     private(set) var selfIds: [String: SelfId] = [:]
+    /// "Reconciled ✓ through <day>" marks, by `Self.reconId(accountKey, throughDay)`.
+    private(set) var reconciliations: [String: Reconciliation] = [:]
+    /// What each imported statement said (reconciliation report), by id.
+    private(set) var statementImports: [Int64: StatementImport] = [:]
+    /// Record hashes of transactions the user kept in a reconciliation report.
+    private(set) var reconKept: Set<String> = []
+    /// Account key → the day of a mark a later change cleared (the "small note").
+    private(set) var reconCleared: [String: Int64] = [:]
+    /// rawHash → createdAt of records added from an on-device AI reading (the "AI" badge).
+    private(set) var aiRecords: [String: Int64] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -52,6 +62,11 @@ final class Repository: ObservableObject {
         deletedHashes = try s.allDeletedHashes()
         accountRows = Dictionary(uniqueKeysWithValues: try s.allAccounts().map { ($0.key, $0) })
         selfIds = Dictionary(uniqueKeysWithValues: try s.allSelfIds().map { ($0.value, $0) })
+        reconciliations = Dictionary(try s.allReconciliations().map { (Self.reconId($0.accountKey, $0.throughDay), $0) }, uniquingKeysWith: { a, _ in a })
+        statementImports = Dictionary(uniqueKeysWithValues: try s.allStatementImports().map { ($0.id, $0) })
+        reconKept = Set(try s.value(Self.RECON_KEPT_KEY, as: [String].self) ?? [])
+        reconCleared = try s.value(Self.RECON_CLEARED_KEY, as: [String: Int64].self) ?? [:]
+        aiRecords = try s.allAIRecords()
         bookCache = nil
         let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
         dismissals = [:]
@@ -67,6 +82,8 @@ final class Repository: ObservableObject {
     }
 
     static let RULES_KEY = "accountRulesVersion"
+    static let RECON_KEPT_KEY = "reconKept"
+    static let RECON_CLEARED_KEY = "reconCleared"
     static let RULES_VERSION = 1
 
     /// Called when protected data goes away (phone locked): drop the file handle, keep memory.
@@ -82,14 +99,21 @@ final class Repository: ObservableObject {
     private var dirtyKV = false
     private var dirtyAccount = Set<String>(), dirtySelfId = Set<String>()
     private var dirtyRulesVersion = false
+    /// Marks touched (value before or after, so a removed one can be deleted), statement imports.
+    private var dirtyRecon: [String: Reconciliation] = [:], dirtyStmt = Set<Int64>(), dirtyReconKV = false
+    private var dirtyAI = Set<String>()
+    /// (last4, day) of transactions whose money changed while marks exist: cleared at the end of the write.
+    private var reconTouched: [(String, Int64)] = []
     /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
     private var txnFloor: Int64 = 0, recFloor: Int64 = 0, revFloor: Int64 = 0
     /// Bumped by restore and wipe; an undo token from before is void.
     private var generation = 0
 
     private func putTxn(_ t: TxnEntity) {
-        if let old = txns[t.id] { unindexTxn(old) }
+        let old = txns[t.id]
+        if let old { unindexTxn(old) }
         txns[t.id] = t; indexTxn(t); dirtyTxn.insert(t.id)
+        if !reconciliations.isEmpty { noteReconChange(old, t) }
     }
     private func putRec(_ r: RecordEntity) {
         if let old = records[r.id] { unindexRec(old) }
@@ -101,8 +125,40 @@ final class Repository: ObservableObject {
     }
     private func putRev(_ r: ReviewEntity) { reviews[r.id] = r; maxRevId = max(maxRevId, r.id); dirtyRev.insert(r.id) }
     private func deleteTxn(_ id: Int64) {
-        if let old = txns[id] { unindexTxn(old) }
+        if let old = txns[id] {
+            unindexTxn(old)
+            if !reconciliations.isEmpty { noteReconChange(old, nil) }
+        }
         txns[id] = nil; deletedTxn.insert(id)
+    }
+
+    // MARK: reconciliation marks (docs/specs/reconciliation.md §6)
+
+    static func reconId(_ accountKey: String, _ day: Int64) -> String { "\(accountKey)|\(day)" }
+
+    /// Only what moves money counts: account, amount, direction, day, failed or not, existence.
+    /// A category, note or same-day time change leaves the mark alone.
+    private func noteReconChange(_ old: TxnEntity?, _ new: TxnEntity?) {
+        func day(_ t: TxnEntity) -> Int64 { EpochDay.from(ms: t.timestamp, zone: zone) }
+        if let o = old, let n = new {
+            if o.accountLast4 == n.accountLast4 && o.amountPaise == n.amountPaise && o.direction == n.direction
+                && day(o) == day(n) && (o.kind == .FAILED) == (n.kind == .FAILED) { return }
+        }
+        for t in [old, new].compactMap({ $0 }) { if let l = t.accountLast4, !l.isEmpty { reconTouched.append((l, day(t))) } }
+    }
+
+    private func clearTouchedMarks() {
+        if reconTouched.isEmpty { return }
+        let touched = reconTouched
+        reconTouched = []
+        guard !reconciliations.isEmpty else { return }
+        let b = book
+        for (id, r) in reconciliations {
+            let scope = ReconScope(key: r.accountKey, book: b)
+            guard touched.contains(where: { r.throughDay >= $0.1 && scope.contains($0.0) }) else { continue }
+            reconciliations[id] = nil; dirtyRecon[id] = r
+            reconCleared[r.accountKey] = max(reconCleared[r.accountKey] ?? 0, r.throughDay); dirtyReconKV = true
+        }
     }
 
     // MARK: lookup indexes
@@ -183,6 +239,7 @@ final class Repository: ObservableObject {
     private func write<T>(_ body: () -> T) -> T {
         writing += 1
         let result = body()
+        clearTouchedMarks()
         writing -= 1
         if let s = store {
             do {
@@ -199,6 +256,12 @@ final class Repository: ObservableObject {
                     for k in dirtyAccount { if let a = accountRows[k] { try s.putAccount(a) } else { try s.deleteAccount(k) } }
                     for v in dirtySelfId { if let x = selfIds[v] { try s.putSelfId(x) } else { try s.deleteSelfId(v) } }
                     if dirtyRulesVersion { try s.setValue(Self.RULES_KEY, Self.RULES_VERSION) }
+                    for (id, r) in dirtyRecon {
+                        if let cur = reconciliations[id] { try s.putReconciliation(cur) } else { try s.deleteReconciliation(accountKey: r.accountKey, throughDay: r.throughDay) }
+                    }
+                    for id in dirtyStmt { if let x = statementImports[id] { try s.putStatementImport(x) } else { try s.deleteStatementImport(id) } }
+                    for h in dirtyAI { if let t = aiRecords[h] { try s.putAIRecord(h, createdAt: t) } else { try s.deleteAIRecord(h) } }
+                    if dirtyReconKV { try s.setValue(Self.RECON_KEPT_KEY, reconKept.sorted()); try s.setValue(Self.RECON_CLEARED_KEY, reconCleared) }
                 }
             } catch {
                 NSLog("PaisaLens: write failed: \(error.localizedDescription)")
@@ -206,6 +269,7 @@ final class Repository: ObservableObject {
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
         dirtyDismissal = []; dirtyDeletedHash = []; dirtyAccount = []; dirtySelfId = []; dirtyRulesVersion = false
+        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []
         // Names (most frequent bank) may have changed; the book is rebuilt on next use.
         bookCache = nil
         version += 1
@@ -799,6 +863,154 @@ final class Repository: ObservableObject {
 
     func restoreDismissal(_ key: String) { setDismissal(key, nil) }
 
+    // MARK: on-device AI (docs/specs/on-device-ai.md)
+
+    /// "Add" on an AI reading the user checked: the record goes through the normal ingest (duplicates,
+    /// transfers, tombstones), the skipped message leaves the list, and the record is marked as
+    /// read by AI when it was actually stored.
+    @discardableResult
+    func addAIRead(_ r: ParsedRecord, unparsedId: Int64?, markAI: Bool = true, now: Int64 = Clock.nowMs()) -> Outcome {
+        write {
+            let o = ingestLocked(r)
+            applyRulesAfterIngest()
+            if markAI && o != .DUPLICATE && recHashCount[r.rawHash] != nil { aiRecords[r.rawHash] = now; dirtyAI.insert(r.rawHash) }
+            if let id = unparsedId, var u = unparsed[id] { u.dismissed = true; unparsed[id] = u; dirtyUnp.insert(id) }
+            return o
+        }
+    }
+
+    /// A transaction with a record added from an AI reading.
+    func isAIRead(_ txnId: Int64) -> Bool {
+        !aiRecords.isEmpty && (recIdsByTxn[txnId] ?? []).contains { records[$0].map { aiRecords[$0.p.rawHash] != nil } ?? false }
+    }
+
+    // MARK: reconciliation
+
+    /// The newest "Reconciled ✓" mark of an account.
+    func reconciled(_ accountKey: String) -> Reconciliation? {
+        reconciliations.values.filter { $0.accountKey == accountKey }.max { $0.throughDay < $1.throughDay }
+    }
+
+    func markReconciled(accountKey: String, throughDay: Int64, closingPaise: Int64?, now: Int64 = Clock.nowMs()) {
+        write {
+            let r = Reconciliation(accountKey: accountKey, throughDay: throughDay, closingPaise: closingPaise, createdAt: now)
+            let id = Self.reconId(accountKey, throughDay)
+            reconciliations[id] = r; dirtyRecon[id] = r
+            if reconCleared[accountKey] != nil { reconCleared[accountKey] = nil; dirtyReconKV = true }
+        }
+    }
+
+    func unmarkReconciled(_ r: Reconciliation) {
+        write { let id = Self.reconId(r.accountKey, r.throughDay); reconciliations[id] = nil; dirtyRecon[id] = r }
+    }
+
+    /// Hides the "mark cleared" note.
+    func dismissReconNote(_ accountKey: String) { write { reconCleared[accountKey] = nil; dirtyReconKV = true } }
+
+    /// Saves what a statement said. The same file, account and period imported again replaces its row.
+    @discardableResult
+    func addStatementImport(_ x: StatementImport) -> Int64 {
+        write {
+            var s = x
+            if let same = statementImports.values.first(where: { $0.accountKey == x.accountKey && $0.fileName == x.fileName && $0.fromDay == x.fromDay && $0.toDay == x.toDay }) {
+                s.id = same.id
+            } else if s.id <= 0 || statementImports[s.id] != nil { s.id = nextId(statementImports) }
+            statementImports[s.id] = s; dirtyStmt.insert(s.id)
+            return s.id
+        }
+    }
+
+    /// An account's imported statements, newest period first.
+    func statementImports(for accountKey: String) -> [StatementImport] {
+        statementImports.values.filter { $0.accountKey == accountKey }
+            .sorted { ($0.toDay ?? 0, $0.id) > ($1.toDay ?? 0, $1.id) }
+    }
+
+    func isKept(_ txnId: Int64) -> Bool { !reconKept.isEmpty && records(of: txnId).contains { reconKept.contains($0.p.rawHash) } }
+
+    /// "Keep": the transaction is right even though the statement doesn't show it.
+    func setKept(_ txnId: Int64, _ kept: Bool) {
+        write {
+            for r in records(of: txnId) { if kept { reconKept.insert(r.p.rawHash) } else { reconKept.remove(r.p.rawHash) } }
+            dirtyReconKV = true
+        }
+    }
+
+    /// A transaction and its records as they were, for Undo of Move / Mark failed.
+    struct TxnState {
+        fileprivate let generation: Int
+        let txn: TxnEntity
+        let records: [RecordEntity]
+    }
+
+    /// "Move to account…": the transaction and its records belong to `last4` from now on.
+    @discardableResult
+    func moveTxn(_ id: Int64, toLast4 last4: String) -> TxnState? {
+        guard let t = txns[id] else { return nil }
+        let before = TxnState(generation: generation, txn: t, records: records(of: id))
+        write {
+            for var r in before.records { r.p.accountLast4 = last4; putRec(r) }
+            refresh(id)
+            applyRulesAfterIngest()
+        }
+        return before
+    }
+
+    /// "Mark as failed/reversed": the money never moved. Kind FAILED on the records too, so a later
+    /// merge doesn't bring the old kind back; excluded from totals.
+    @discardableResult
+    func markFailed(_ id: Int64) -> TxnState? {
+        guard let t = txns[id] else { return nil }
+        let before = TxnState(generation: generation, txn: t, records: records(of: id))
+        write {
+            for var r in before.records { r.p.kind = .FAILED; putRec(r) }
+            refresh(id)
+            if var u = txns[id] { u.excluded = true; putTxn(u) }
+        }
+        return before
+    }
+
+    /// Undo of Move / Mark failed.
+    @discardableResult
+    func restore(_ s: TxnState) -> Bool {
+        guard s.generation == generation, txns[s.txn.id] != nil else { return false }
+        write {
+            for r in s.records where records[r.id]?.txnId == s.txn.id { putRec(r) }
+            putTxn(s.txn)
+            applyRulesAfterIngest()
+        }
+        return true
+    }
+
+    /// "Add manually" for a statement row the import skipped: a statement row of its own (it goes
+    /// through the matcher like any row), so the statement's balance check closes.
+    @discardableResult
+    func addStatementRow(_ line: String, statement s: StatementImport, amountPaise: Int64, direction: Direction, day: Int64) -> Outcome {
+        let l4 = s.accountKey.map(AccountKeys.last4).map { String($0.suffix(4)) }
+        let ts = EpochDay.ms(day, hour: StatementImporter.STATEMENT_HOUR, zone: zone)
+        return ingest(StatementImporter.record(fileName: s.fileName, desc: line, amount: amountPaise, direction: direction, ts: ts,
+                                               ref: nil, accountLast4: l4, balance: nil, rowText: line))
+    }
+
+    /// "Accept difference": a manual adjustment on the account so the balance chain closes.
+    /// Category OTHER (locked), excluded from spending, never matched with other records.
+    @discardableResult
+    func addAdjustment(accountLast4: String, amountPaise: Int64, direction: Direction, timestamp: Int64) -> Int64 {
+        write {
+            let raw = "\(Reconcile.ADJUSTMENT_NOTE) · \(UUID().uuidString)"
+            let r = ParsedRecord(source: .MANUAL, sender: "you", timestamp: timestamp, amountPaise: amountPaise, direction: direction,
+                                 accountLast4: accountLast4, counterparty: Reconcile.ADJUSTMENT_NOTE, rawHash: raw.sha256(),
+                                 raw: Reconcile.ADJUSTMENT_NOTE, timeKnown: false)
+            let id = newTxn(r)
+            if var t = txns[id] {
+                t.category = .OTHER; t.categoryLocked = true; t.excluded = true; t.note = Reconcile.ADJUSTMENT_NOTE
+                putTxn(t)
+            }
+            applyRulesAfterIngest()
+            return id
+        }
+    }
+
     // MARK: whole-store operations
 
     struct Snapshot {
@@ -808,13 +1020,18 @@ final class Repository: ObservableObject {
         var deletedHashes: [String: Int64] = [:]
         var accounts: [AccountRow] = []
         var selfIds: [SelfId] = []
+        var reconciliations: [Reconciliation] = []
+        var statementImports: [StatementImport] = []
+        var aiRecords: [String: Int64] = [:]
     }
 
     var snapshot: Snapshot {
         Snapshot(txns: txns.values.sorted { $0.id < $1.id }, records: records.values.sorted { $0.id < $1.id }, overrides: overrides, budgets: budgets,
                  cardEvents: cardEvents.values.sorted { $0.id < $1.id },
                  dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes,
-                 accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value })
+                 accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value },
+                 reconciliations: reconciliations.values.sorted { ($0.accountKey, $0.throughDay) < ($1.accountKey, $1.throughDay) },
+                 statementImports: statementImports.values.sorted { $0.id < $1.id }, aiRecords: aiRecords)
     }
 
     /// Replaces all data (backup restore).
@@ -822,9 +1039,11 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
         accountRows = [:]; selfIds = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
         rebuildIndexes()
         resetSession()
         write {
+            for (h, t) in s.aiRecords { aiRecords[h] = t; dirtyAI.insert(h) }
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
             for e in s.cardEvents { cardEvents[e.id] = e; dirtyCard.insert(e.id) }
@@ -837,6 +1056,10 @@ final class Repository: ObservableObject {
             // A backup from an app without the account rules (or from Android) gets them applied.
             _ = applyRulesLocked(scope: nil)
             dirtyRulesVersion = true
+            // Last, so restoring the transactions doesn't clear the marks.
+            for x in s.statementImports { statementImports[x.id] = x; dirtyStmt.insert(x.id) }
+            for r in s.reconciliations { let id = Self.reconId(r.accountKey, r.throughDay); reconciliations[id] = r; dirtyRecon[id] = r }
+            dirtyReconKV = true
         }
     }
 
@@ -844,6 +1067,7 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         dismissals = [:]; deletedHashes = [:]; accountRows = [:]; selfIds = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
         rebuildIndexes()
         resetSession()
         version += 1

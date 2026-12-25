@@ -5,7 +5,14 @@ import Foundation
 /// exports work without configuration.
 enum StatementImporter {
 
-    struct Report { var records: [ParsedRecord]; var skippedRows: Int; var headerFound: Bool }
+    struct Report {
+        var records: [ParsedRecord]; var skippedRows: Int; var headerFound: Bool
+        /// Raw text of the skipped rows (reconciliation shows them with "Add manually").
+        var skippedLines: [String] = []
+        /// Opening / closing balance: printed on the statement, else from the first / last running balance.
+        var openingPaise: Int64? = nil
+        var closingPaise: Int64? = nil
+    }
 
     /// Statement rows have no reliable time of day; we place them at noon local time.
     static let STATEMENT_HOUR = 12
@@ -38,8 +45,11 @@ enum StatementImporter {
 
         var out: [ParsedRecord] = []
         var skipped = 0
+        var skippedLines: [String] = []
         for row in rows.dropFirst(headerIdx + 1) {
             func cell(_ i: Int) -> String { i >= 0 && i < row.count ? row[i].trimmed : "" }
+            // A row with a date that couldn't be read is worth showing; blank / footer lines aren't.
+            func skip() { skipped += 1; if parseDate(cell(cDate)) != nil { skippedLines.append(row.joined(separator: ",")) } }
             guard let day = parseDate(cell(cDate)) else { skipped += 1; continue }
             let desc = cell(cDesc)
             let debit = money(cell(cDebit)), credit = money(cell(cCredit))
@@ -49,11 +59,11 @@ enum StatementImporter {
             else if cAmount >= 0 {
                 let raw = cell(cAmount)
                 let t = cell(cType).lowercased()
-                guard let a = money(raw), a != 0 else { skipped += 1; continue }
+                guard let a = money(raw), a != 0 else { skip(); continue }
                 if t.hasPrefix("d") || raw.trimmed.hasPrefix("-") || raw.lowercased().hasSuffix("dr") { amount = abs(a); direction = .DEBIT }
                 else if t.hasPrefix("c") || raw.lowercased().hasSuffix("cr") { amount = abs(a); direction = .CREDIT }
-                else { skipped += 1; continue }
-            } else { skipped += 1; continue }
+                else { skip(); continue }
+            } else { skip(); continue }
 
             let ts = day.timestamp(hour: STATEMENT_HOUR, zone: zone)
             let refCell: String? = {
@@ -64,7 +74,9 @@ enum StatementImporter {
             out.append(record(fileName: fileName, desc: desc, amount: amount, direction: direction, ts: ts,
                               ref: refCell, accountLast4: accountLast4, balance: money(cell(cBal)).map { abs($0) }, rowText: rowText))
         }
-        return Report(records: out, skippedRows: skipped, headerFound: true)
+        let ends = Reconcile.balanceEnds(out)
+        return Report(records: out, skippedRows: skipped, headerFound: true, skippedLines: StatementImport.capped(skippedLines),
+                      openingPaise: ends?.opening, closingPaise: ends?.closing)
     }
 
     private static let REV = Rx(#"\brev(?:ersal|ersed)?\b"#)

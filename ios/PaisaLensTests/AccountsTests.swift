@@ -641,7 +641,8 @@ final class AccountsTests: XCTestCase {
             .write(to: url, atomically: true, encoding: .utf8)
         _ = model.importFile(url, accountLast4: nil)
         XCTAssertEqual(model.repo.txns.count, 2)
-        guard case .message(let m) = model.importFile(url, accountLast4: "1234") else { return XCTFail() }
+        // With an account, the result carries the statement's reconciliation id (kept even when every row was there).
+        guard case .statement(let m, _) = model.importFile(url, accountLast4: "1234") else { return XCTFail() }
         XCTAssertEqual(model.repo.txns.count, 2, m)
         XCTAssertTrue(m.contains("2 already there"), m)
         XCTAssertEqual(model.statementAccountGuess(url), nil)
@@ -722,7 +723,7 @@ final class AccountsTests: XCTestCase {
         sqlite3_close(db)
 
         let store = try SQLiteStore(url: url)
-        XCTAssertEqual(try store.userVersion(), 3)
+        XCTAssertEqual(try store.userVersion(), SQLiteStore.schemaVersion)
         let repo = try Repository(store: store, zone: zone)
         XCTAssertEqual(repo.txns.count, 3)
         XCTAssertEqual(repo.allCardEvents.count, 1)

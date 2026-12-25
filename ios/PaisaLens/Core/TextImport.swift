@@ -14,6 +14,7 @@ enum PdfStatementParser {
     private static let SECOND_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+"#)
     private static let CREDIT_HINT = Rx(#"\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]"#, ignoreCase: true)
     private static let OPENING = Rx(#"opening balance|balance b/?f|brought forward"#, ignoreCase: true)
+    private static let CLOSING = Rx(#"closing balance|closing bal\b|balance c/?f|carried forward"#, ignoreCase: true)
 
     static func parse(fileName: String, text: String, accountLast4: String? = nil, zone: TimeZone = .current) -> StatementImporter.Report {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -27,7 +28,15 @@ enum PdfStatementParser {
         var rows: [(StatementImporter.Day, String)] = []
         var opening: Int64? = nil
         var summaryOpening: Int64? = nil
+        var closing: Int64? = nil
+        var summaryClosing: Int64? = nil
         for (li, line) in lines.enumerated() {
+            // "Closing Balance 12,345.00" (not a summary heading that also says Opening).
+            if CLOSING.contains(line) && !OPENING.contains(line), LEAD_DATE.find(line) == nil,
+               let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) {
+                closing = abs(v)
+                continue
+            }
             if OPENING.contains(line) {
                 if let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) {
                     if rows.isEmpty { if opening == nil { opening = abs(v) } } else if summaryOpening == nil { summaryOpening = abs(v) }
@@ -36,7 +45,11 @@ enum PdfStatementParser {
                 // A summary heading ("Opening Balance  Dr Count  Cr Count …", HDFC) with its figures on
                 // the next line: the first figure is the opening balance.
                 if li + 1 < lines.count, LEAD_DATE.find(lines[li + 1]) == nil, let f = MONEY.findAll(lines[li + 1]).first,
-                   let v = StatementImporter.money(f.g(1)), summaryOpening == nil { summaryOpening = abs(v) }
+                   let v = StatementImporter.money(f.g(1)), summaryOpening == nil {
+                    summaryOpening = abs(v)
+                    // "… Debits Credits Closing Bal": the last figure is the closing balance.
+                    if CLOSING.contains(line), let l = MONEY.findAll(lines[li + 1]).last, let c = StatementImporter.money(l.g(1)) { summaryClosing = abs(c) }
+                }
             }
             if let m = LEAD_DATE.find(line), let day = StatementImporter.parseDate(m.g(1)) {
                 rows.append((day, String((line as NSString).substring(from: m.range.location + m.range.length)).trimmed))
@@ -50,23 +63,25 @@ enum PdfStatementParser {
                       let direction: Direction?; let creditHint: Bool }
         var cands: [Cand] = []
         var skipped = 0
+        var skippedLines: [String] = []
+        func dayText(_ d: StatementImporter.Day) -> String { String(format: "%02d/%02d/%04d", d.day, d.month, d.year) }
         for (day, rest0) in rows {
             // Drop a value-date column right after the transaction date.
             var rest = rest0
             if let m = SECOND_DATE.find(rest) { rest = (rest as NSString).substring(from: m.range.length) }
             let amounts = MONEY.findAll(rest)
-            guard let first = amounts.first else { skipped += 1; continue }
+            guard let first = amounts.first else { skipped += 1; skippedLines.append("\(dayText(day)) \(rest0)"); continue }
             let desc = (rest as NSString).substring(to: first.range.location).trimmed
             var values = amounts.compactMap { m -> (Int64, String)? in StatementImporter.money(m.g(1)).map { ($0, m.g(2).lowercased()) } }
             // "0.00" in the empty withdrawal/deposit column (ICICI): not the amount.
             if values.count >= 3 { values = values.dropLast().filter { $0.0 != 0 } + [values[values.count - 1]] }
-            guard !values.isEmpty else { skipped += 1; continue }
+            guard !values.isEmpty else { skipped += 1; skippedLines.append("\(dayText(day)) \(rest0)"); continue }
             let amt = values.count >= 2 ? values[values.count - 2] : values[0]
             let balance: Int64? = values.count >= 2 ? abs(values[values.count - 1].0) : nil
             var direction: Direction? = nil
             if amt.1 == "dr" || amt.0 < 0 { direction = .DEBIT } else if amt.1 == "cr" { direction = .CREDIT }
             let amount = abs(amt.0)
-            guard amount > 0 else { skipped += 1; continue }
+            guard amount > 0 else { skipped += 1; skippedLines.append("\(dayText(day)) \(rest0)"); continue }
             cands.append(Cand(day: day, rest: rest, desc: desc, amount: amount, balance: balance, direction: direction, creditHint: CREDIT_HINT.contains(desc)))
         }
 
@@ -87,13 +102,19 @@ enum PdfStatementParser {
 
         var records: [ParsedRecord] = []
         for (i, c) in cands.enumerated() {
-            guard let dir = c.direction ?? chosen[i] ?? ((!anyBalance && c.creditHint) ? .CREDIT : nil) else { skipped += 1; continue }
+            guard let dir = c.direction ?? chosen[i] ?? ((!anyBalance && c.creditHint) ? .CREDIT : nil) else {
+                skipped += 1; skippedLines.append("\(dayText(c.day)) \(c.rest)"); continue
+            }
             let ts = c.day.timestamp(hour: StatementImporter.STATEMENT_HOUR, zone: zone)
             let rowText = "\(c.day.year)-\(c.day.month)-\(c.day.day) \(c.rest)"
             records.append(StatementImporter.record(fileName: fileName, desc: c.desc, amount: c.amount, direction: dir, ts: ts,
                                                     ref: nil, accountLast4: accountLast4, balance: c.balance, rowText: rowText))
         }
-        return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !rows.isEmpty)
+        let ends = Reconcile.balanceEnds(records)
+        return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !rows.isEmpty,
+                                        skippedLines: StatementImport.capped(skippedLines),
+                                        openingPaise: opening ?? summaryOpening ?? ends?.opening,
+                                        closingPaise: closing ?? summaryClosing ?? ends?.closing)
     }
 }
 

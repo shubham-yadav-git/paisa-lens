@@ -78,6 +78,17 @@ struct PrivacyView: View {
                         }
                     }
 
+                    Section {
+                        let status = model.aiAvailability
+                        row("sparkles", "On-device AI · \(status.label)",
+                            "Runs on this iPhone with Apple Intelligence. Nothing is sent anywhere.")
+                        if status.isAvailable {
+                            Toggle(isOn: $model.aiEnabled) {
+                                row("text.magnifyingglass", "Read skipped messages", "Offers to read messages the app couldn't understand. You check each one before it's added.")
+                            }.tint(Brand.teal)
+                        }
+                    } header: { Text("On-device AI").id("ai") }
+
                     Section("Reminders") {
                         Toggle(isOn: Binding(get: { model.billReminders }, set: { model.setBillReminders($0) })) {
                             row("bell.badge", "Bill reminders", "3 days and 1 day before a card bill is due, and the day before a regular payment of ₹100 or more. Local notifications, scheduled on this iPhone.")
@@ -104,6 +115,8 @@ struct PrivacyView: View {
                 .foregroundStyle(.primary)
                 .onAppear {
                     if model.demoScreen == "reminders" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("reminders", anchor: .center) } }
+                    if model.demoScreen == "ai" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("ai", anchor: .top) } }
+                    if model.demoScreen == "skipped" { model.demoScreen = nil; showUnparsed = true }
                 }
                 }
             }
@@ -130,7 +143,7 @@ struct PrivacyView: View {
             .sheet(item: Binding(get: { restoreURL.map(IdentURL.init) }, set: { if $0 == nil { restoreURL = nil } })) { u in
                 NavigationStack { Form { RestoreBackupSection(url: u.url) { restoreURL = nil } }.navigationTitle("Restore backup") }
             }
-            .sheet(isPresented: $showUnparsed) { NavigationStack { UnparsedView() } }
+            .sheet(isPresented: $showUnparsed) { NavigationStack { UnparsedView(queue: model.aiQueue) } }
             .alert("Wipe all data?", isPresented: $confirmWipe) {
                 Button("Wipe", role: .destructive) { model.wipeAll() }
                 Button("Cancel", role: .cancel) {}
@@ -170,6 +183,7 @@ struct RestoreBackupSection: View {
                 do {
                     let data = try Data(contentsOf: url)
                     try Backup.restore(data, passphrase: pass, into: repo)
+                    model.aiQueue.reset()
                     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
                     model.undo = nil
                     model.status = "Backup restored: \(repo.txns.count) transactions."
@@ -238,19 +252,146 @@ struct ReviewView: View {
 
 struct UnparsedView: View {
     @EnvironmentObject var repo: Repository
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var queue: AIReadQueue
     @Environment(\.dismiss) private var dismiss
+    @State private var editing: AIEditTarget?
+
+    struct AIEditTarget: Identifiable { let id: Int64; let unparsed: UnparsedEntity; let start: ParsedRecord? }
+
     var body: some View {
+        let ai = model.showsAIActions
+        let list = repo.openUnparsed
         List {
+            if ai && !list.isEmpty {
+                Section {
+                    if let p = queue.progress {
+                        HStack {
+                            ProgressView(value: Double(p.done), total: Double(max(p.total, 1))).tint(Brand.teal)
+                            Text("\(p.done) of \(p.total)").font(.caption.monospacedDigit()).foregroundStyle(Brand.muted)
+                            Button("Cancel") { queue.cancel() }.font(.caption).buttonStyle(.borderless)
+                        }
+                    } else {
+                        Button { queue.readAll(list, reader: model.aiReader, zone: repo.zone) } label: {
+                            Label("Read all with AI", systemImage: "sparkles")
+                        }.disabled(queue.isRunning)
+                    }
+                } footer: { Text("On-device AI reads them on this iPhone, one at a time. Nothing is added until you tap Add.") }
+            }
             Section {
-                ForEach(repo.openUnparsed) { u in
-                    VStack(alignment: .leading, spacing: 4) {
+                ForEach(list) { u in
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(u.body).font(.footnote).textSelection(.enabled)
                         Text("\(u.sender) · \(Fmt.dayTime(u.timestamp, timeKnown: true))").font(.caption2).foregroundStyle(Brand.muted)
-                    }.swipeActions { Button("Dismiss") { repo.dismissUnparsed(u.id) } }
+                        if ai { aiRow(u) }
+                    }
+                    .padding(.vertical, 2)
+                    .swipeActions { Button("Dismiss") { model.notATransaction(u.id) } }
                 }
             } footer: { Text("These looked like bank alerts but no format matched, so nothing was counted. You can add them by hand.") }
         }
         .navigationTitle("Skipped messages").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .sheet(item: $editing) { t in NavigationStack { AIEditView(unparsed: t.unparsed, start: t.start) } }
+        .onAppear {
+            #if DEBUG
+            if model.isDemo && ProcessInfo.processInfo.arguments.contains("-PLAIReadAll") && ai && queue.results.isEmpty {
+                queue.readAll(list, reader: model.aiReader, zone: repo.zone)
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder private func aiRow(_ u: UnparsedEntity) -> some View {
+        switch queue.results[u.id] {
+        case nil:
+            Button { queue.read(u, reader: model.aiReader, zone: repo.zone) } label: {
+                Label("Read with on-device AI", systemImage: "sparkles").font(.caption.weight(.semibold))
+            }.buttonStyle(.bordered).tint(Brand.primary).disabled(queue.isRunning)
+        case .reading?:
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Reading…").font(.caption).foregroundStyle(Brand.muted) }
+        case .ready(let r)?:
+            VStack(alignment: .leading, spacing: 6) {
+                Label(AIValidation.preview(r, book: repo.book), systemImage: "sparkles").font(.subheadline.weight(.medium))
+                HStack {
+                    Button("Add") { model.addAIRead(r, unparsedId: u.id) }.brandButton()
+                    Button("Not a transaction") { model.notATransaction(u.id) }.buttonStyle(.bordered)
+                    Button("Edit") { editing = AIEditTarget(id: u.id, unparsed: u, start: r) }.buttonStyle(.bordered)
+                }.font(.caption)
+            }
+            .padding(10).background(Brand.primaryContainer.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        case .rejected(let why)?:
+            VStack(alignment: .leading, spacing: 6) {
+                Label("AI couldn't read it safely: \(why.message.lowercased())", systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(Brand.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Not a transaction") { model.notATransaction(u.id) }.buttonStyle(.bordered)
+                    Button("Edit") { editing = AIEditTarget(id: u.id, unparsed: u, start: nil) }.buttonStyle(.bordered)
+                }.font(.caption)
+            }
+        case .failed?:
+            HStack {
+                Text("The model gave no answer.").font(.caption).foregroundStyle(Brand.muted)
+                Button("Edit") { editing = AIEditTarget(id: u.id, unparsed: u, start: nil) }.font(.caption).buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+/// "Edit" on an AI reading (or a fresh one): the user's values, kept as the same message (hash).
+struct AIEditView: View {
+    let unparsed: UnparsedEntity
+    let start: ParsedRecord?
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var amount = ""
+    @State private var direction: Direction = .DEBIT
+    @State private var merchant = ""
+    @State private var last4 = ""
+    @State private var date = Date()
+    @State private var loaded = false
+
+    var body: some View {
+        Form {
+            Section { Text(unparsed.body).font(.footnote) } header: { Text("Message") }
+            Section {
+                TextField("Amount", text: $amount).keyboardType(.decimalPad)
+                Picker("Direction", selection: $direction) {
+                    Text("Money out").tag(Direction.DEBIT)
+                    Text("Money in").tag(Direction.CREDIT)
+                }.pickerStyle(.segmented)
+                TextField("Paid to / received from", text: $merchant)
+                TextField("Account last digits (optional)", text: Binding(get: { last4 }, set: { last4 = String($0.filter(\.isNumber).prefix(6)) }))
+                    .keyboardType(.numberPad)
+                DatePicker("Date", selection: $date)
+            }
+        }
+        .navigationTitle("Edit").navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            if let r = start {
+                amount = String(format: "%d.%02d", r.amountPaise / 100, r.amountPaise % 100)
+                direction = r.direction; merchant = r.counterparty ?? ""; last4 = r.accountLast4 ?? ""; date = Clock.date(r.timestamp)
+            } else { date = Clock.date(unparsed.timestamp) }
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") {
+                    guard let p = StatementImporter.money(amount).map(abs), p > 0 else { return }
+                    // The text's own ref / balance, so it still merges with an alert already captured.
+                    var r = start ?? ParsedRecord(source: .SMS, sender: unparsed.sender, timestamp: unparsed.timestamp, amountPaise: p,
+                                                  direction: direction, ref: SmsParser.ref(unparsed.body),
+                                                  balancePaise: SmsParser.balance(unparsed.body), rawHash: unparsed.rawHash, raw: unparsed.body)
+                    r.amountPaise = p; r.direction = direction
+                    r.counterparty = merchant.trimmed.isEmpty ? nil : merchant.trimmed
+                    r.accountLast4 = AccountKeys.validLast4(last4) ? String(last4.suffix(4)) : nil
+                    r.timestamp = Clock.ms(date)
+                    model.addAIRead(r, unparsedId: unparsed.id, markAI: start != nil)
+                    dismiss()
+                }.disabled((StatementImporter.money(amount) ?? 0) == 0)
+            }
+        }
     }
 }

@@ -93,7 +93,10 @@ struct TransactionsView: View {
                 guard case .success(let url) = r else { return }
                 if url.pathExtension.lowercased() == "mbox" {
                     // Email exports need no account digits: import straight away.
-                    if case .message(let m) = model.importFile(url, accountLast4: nil) { model.status = m }
+                    switch model.importFile(url, accountLast4: nil) {
+                    case .message(let m), .statement(let m, _): model.status = m
+                    case .needsPassword, .backup: break
+                    }
                 } else { importURL = url }
             }
         }
@@ -179,6 +182,11 @@ struct TxnRow: View {
                     if t.kind != .PAYMENT && t.kind.label != t.category.label { Text("· \(t.kind.label)") }
                     if t.excluded { Text("· excluded") }
                     if notMine { Text("· not mine") }
+                    if repo.isAIRead(t.id) {
+                        Text("AI").font(.caption2.weight(.bold)).padding(.horizontal, 4).padding(.vertical, 1)
+                            .foregroundStyle(Brand.primary).background(Brand.primaryContainer, in: Capsule())
+                            .accessibilityLabel("Read by on-device AI")
+                    }
                 }.font(.caption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer()
@@ -232,6 +240,7 @@ struct TxnDetailView: View {
                         }
                     }
                     if let r = t.ref { LabeledContent("Reference", value: r) }
+                    if repo.isAIRead(t.id) { Label("Read by on-device AI", systemImage: "sparkles").font(.footnote) }
                     if t.category == .TRANSFER { Text("🔁 Transfer between your own accounts: not counted as spending or income.").font(.footnote) }
                     if t.category == .CARD_BILL && !t.categoryLocked { Text("💳 Credit card bill payment: the purchases on the card already counted.").font(.footnote) }
                     if repo.book.isNotMine(t.accountLast4) { Text("👪 On an account marked not mine: listed, never counted.").font(.footnote) }

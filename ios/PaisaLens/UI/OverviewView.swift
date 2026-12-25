@@ -153,6 +153,9 @@ struct OverviewView: View {
             .drillDestinations()
             .onAppear {
                 if let s = model.demoScreen, !MoneyRoute.from(s).isEmpty { path = NavigationPath(MoneyRoute.from(s)); model.demoScreen = nil }
+                #if DEBUG
+                if let r = DemoData.reconRoutes(model.demoScreen, model: model) { path = NavigationPath(r); model.demoScreen = nil }
+                #endif
             }
         }
     }

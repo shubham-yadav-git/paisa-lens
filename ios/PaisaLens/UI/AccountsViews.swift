@@ -25,7 +25,8 @@ struct MyAccountsView: View {
                         Section {
                             ForEach(list) { a in
                                 NavigationLink(value: MoneyRoute.account(a.key)) {
-                                    AccountRowView(account: a, now: now, parent: a.linkedTo.flatMap { k in all.first { $0.key == k }?.displayName })
+                                    AccountRowView(account: a, now: now, parent: a.linkedTo.flatMap { k in all.first { $0.key == k }?.displayName },
+                                                   reconciled: repo.reconciled(a.key)?.throughDay)
                                 }
                             }
                         } header: { Text(g.rawValue) } footer: {
@@ -59,6 +60,8 @@ struct AccountRowView: View {
     let now: Int64
     /// Display name of the account a debit card is linked to.
     var parent: String? = nil
+    /// Day of the account's "Reconciled ✓" mark.
+    var reconciled: Int64? = nil
 
     var body: some View {
         let a = account
@@ -67,6 +70,7 @@ struct AccountRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(a.displayName).font(.subheadline.weight(.medium)).lineLimit(1)
                 Text(subtitle(a)).font(.caption).foregroundStyle(Brand.muted).lineLimit(2)
+                if let d = reconciled { Text("✓ reconciled to \(Fmt.epochDay(d))").font(.caption).foregroundStyle(Brand.secondary) }
             }
             Spacer(minLength: 4)
             if a.txnCount > 0 {
@@ -167,6 +171,16 @@ struct AccountEditorView: View {
                             .font(.caption).foregroundStyle(Brand.muted)
                     }
                     NavigationLink(value: filter(a)) { Text("Transactions on this account").font(.subheadline) }
+                    NavigationLink(value: MoneyRoute.reconcile(a.key)) {
+                        HStack {
+                            Text("Reconcile…").font(.subheadline)
+                            Spacer()
+                            if let rl = model.reconciledLabel(a.key) { Text(rl).font(.caption).foregroundStyle(Brand.secondary) }
+                        }
+                    }
+                    if let d = repo.reconCleared[a.key] {
+                        Text("Reconciliation through \(Fmt.epochDay(d)) cleared: a transaction on or before it changed.").font(.caption).foregroundStyle(Brand.muted)
+                    }
                 }
                 Section {
                     LabeledContent("Nickname") {

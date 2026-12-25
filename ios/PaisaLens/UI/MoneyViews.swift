@@ -3,6 +3,8 @@ import SwiftUI
 /// Screens reachable from Overview: balances, credit cards and upcoming bills.
 enum MoneyRoute: Hashable {
     case balances, cards, card(String), upcoming, hidden(HiddenGroup), accounts, account(String)
+    /// Reconciliation: pick a period for an account (key), and the report.
+    case reconcile(String), reconReport(ReconRequest)
 
     /// DEBUG -PLScreen values (screenshots).
     static func from(_ s: String?) -> [MoneyRoute] {
@@ -202,6 +204,9 @@ struct BalancesView: View {
                 Button { model.hideAccount(a.last4) } label: { Label("Hide", systemImage: "eye.slash") }.tint(Brand.muted)
             }
             .contextMenu {
+                NavigationLink(value: MoneyRoute.reconcile(repo.book.account(a.last4)?.key ?? AccountKeys.key(a.last4))) {
+                    Label("Reconcile", systemImage: "checkmark.seal")
+                }
                 Button { model.hideAccount(a.last4) } label: { Label("Hide this account", systemImage: "eye.slash") }
             }
     }
@@ -211,6 +216,7 @@ struct BalancesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(a.nickname.map { "\($0) (\(a.shortName))" } ?? a.shortName).font(.subheadline.weight(.medium)).lineLimit(2)
                 Text(Balances.ageLabel(asOf: a.asOf, now: now) + (a.members.count > 1 ? " · with linked card" : "")).font(.caption).foregroundStyle(Brand.muted)
+                if let rl = model.reconciledLabel(a.last4) { Text(rl).font(.caption).foregroundStyle(Brand.secondary) }
             }
             Spacer()
             Text(Amounts.format(a.balancePaise)).font(.subheadline.weight(.semibold)).monospacedDigit()
@@ -406,6 +412,8 @@ extension View {
             case .hidden(let g): HiddenListView(group: g)
             case .accounts: MyAccountsView()
             case .account(let k): AccountEditorView(key: k)
+            case .reconcile(let k): ReconcileSetupView(accountKey: k)
+            case .reconReport(let r): ReconcileReportView(request: r)
             }
         }
     }

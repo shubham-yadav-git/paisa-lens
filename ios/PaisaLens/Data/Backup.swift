@@ -79,9 +79,18 @@ enum Backup {
              "ln": n(a.linkedTo), "man": a.manual ? 1 : 0, "t": a.createdAt]
         }
         let selfIds: [[String: Any]] = s.selfIds.map { ["v": $0.value, "kind": $0.kind.rawValue, "t": $0.createdAt] }
+        // Reconciliation spec: same keys on Android; absent → empty. "st" is the skippedText column (JSON array as text).
+        let recons: [[String: Any]] = s.reconciliations.map { ["a": $0.accountKey, "d": $0.throughDay, "c": n($0.closingPaise), "t": $0.createdAt] }
+        let imports: [[String: Any]] = s.statementImports.map { x in
+            ["id": x.id, "a": n(x.accountKey), "f": x.fileName, "fd": n(x.fromDay), "td": n(x.toDay), "o": n(x.openingPaise),
+             "c": n(x.closingPaise), "r": x.rows, "s": x.skipped, "st": x.skippedText, "t": x.importedAt]
+        }
         let root: [String: Any] = [
             "version": 1, "txns": txns, "records": recs, "cardEvents": cards,
             "dismissals": dismissals, "deletedHashes": deleted, "accounts": accounts, "selfIds": selfIds,
+            "reconciliations": recons, "statementImports": imports,
+            // On-device AI spec: hashes of AI-read records (same key on Android; absent → empty).
+            "aiRecords": s.aiRecords.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] },
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -141,8 +150,23 @@ enum Backup {
             guard let v = str(o, "v"), let k = SelfIdKind(rawValue: str(o, "kind") ?? "") else { return nil }
             return SelfId.make(v, kind: k, now: i64(o, "t") ?? 0)
         }
+        var ai: [String: Int64] = [:]
+        for o in objs("aiRecords") { if let h = str(o, "h") { ai[h] = i64(o, "t") ?? 0 } }
+        let recons = objs("reconciliations").compactMap { o -> Reconciliation? in
+            guard let a = str(o, "a"), let d = i64(o, "d") else { return nil }
+            return Reconciliation(accountKey: a, throughDay: d, closingPaise: i64(o, "c"), createdAt: i64(o, "t") ?? 0)
+        }
+        let imports = objs("statementImports").compactMap { o -> StatementImport? in
+            guard let id = i64(o, "id") else { return nil }
+            // "st": the JSON array as text, or the array itself.
+            let lines = (o["st"] as? [Any])?.compactMap { $0 as? String } ?? StatementImport.lines(fromSkippedText: str(o, "st"))
+            return StatementImport(id: id, accountKey: str(o, "a"), fileName: str(o, "f") ?? "", fromDay: i64(o, "fd"), toDay: i64(o, "td"),
+                                   openingPaise: i64(o, "o"), closingPaise: i64(o, "c"), rows: Int(i64(o, "r") ?? 0), skipped: Int(i64(o, "s") ?? 0),
+                                   skippedLines: lines, importedAt: i64(o, "t") ?? 0)
+        }
         return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
-                                   dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds)
+                                   dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds,
+                                   reconciliations: recons, statementImports: imports, aiRecords: ai)
     }
 
     @MainActor
