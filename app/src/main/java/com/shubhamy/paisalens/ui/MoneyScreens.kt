@@ -106,22 +106,28 @@ fun LazyListScope.moneyPanels(money: MoneySnapshot, open: (Overlay) -> Unit) {
                 Icon(Icons.Default.ChevronRight, null)
             }
         }
+    } else if (money.hiddenUpcoming.isNotEmpty()) item {
+        // Everything coming up is dismissed: keep a way back to the hidden list.
+        Panel("Upcoming", Icons.Default.Event, onClick = { open(Overlay.Upcoming) }) { HiddenNote(money.hiddenUpcoming.size, "item") }
     }
     val b = money.balances
-    if (!b.isEmpty) item {
+    // Kept while only hidden accounts are left, so they can be shown again.
+    if (!b.isEmpty || money.hiddenAccounts.isNotEmpty()) item {
         Panel("Balances", Icons.Default.AccountBalance, onClick = { open(Overlay.Balances) },
             trailing = if (b.accounts.isNotEmpty()) rupees(b.bankTotalPaise) else null) {
             (b.accounts.take(3) + b.mealCards.take(1)).forEach { a ->
                 PanelRow("${if (a.isMealCard) "Meal card · " else ""}${a.bank} ••${a.last4}", "as of ${Balances.age(a.asOf, System.currentTimeMillis())}", rupees(a.balancePaise))
             }
+            if (b.isEmpty) HiddenNote(money.hiddenAccounts.size, "account")
             b.netWorthPaise?.let { nw ->
                 HorizontalDivider(Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
                 PanelRow("Net worth", "Bank balances minus card dues (from your SMS)", rupees(nw), valueColor = if (nw < 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
         }
     }
-    if (money.cards.isNotEmpty()) item {
+    if (money.cards.isNotEmpty() || money.hiddenCards.isNotEmpty()) item {
         Panel("Credit cards", Icons.Default.CreditCard, onClick = { open(Overlay.Cards) }) {
+            if (money.cards.isEmpty()) HiddenNote(money.hiddenCards.size, "card")
             money.cards.take(3).forEach { c ->
                 Box(Modifier.clickable { open(Overlay.Card(c.last4)) }) {
                     PanelRow(c.title, c.statusText(), if (c.remainingPaise > 0) rupees(c.remainingPaise) else rupees(c.cycleSpendPaise).let { "$it spent" },
@@ -133,13 +139,23 @@ fun LazyListScope.moneyPanels(money: MoneySnapshot, open: (Overlay) -> Unit) {
 }
 
 @Composable
+private fun HiddenNote(n: Int, what: String) {
+    Text("$n $what${if (n > 1) "s" else ""} hidden", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
 fun BalancesScreen(vm: AppViewModel) {
     val money by vm.money.collectAsState()
     val b = money.balances
     val now = remember { System.currentTimeMillis() }
+    val hidden = money.hiddenAccounts.map { HiddenRow(it.key, it.title) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         if (b.isEmpty) {
-            item { EmptyState("No balances yet", "Balances show up when a bank SMS mentions what's left in the account (\"Avl Bal\").") }
+            item {
+                EmptyState("No balances yet", "Balances show up when a bank SMS mentions what's left in the account (\"Avl Bal\").")
+                HiddenItemsRow("Hidden accounts", hidden, vm::showAgain)
+            }
             return@LazyColumn
         }
         b.netWorthPaise?.let { nw ->
@@ -161,68 +177,83 @@ fun BalancesScreen(vm: AppViewModel) {
         }
         if (b.accounts.isNotEmpty()) {
             item { SectionTitle("Bank accounts") }
-            items(b.accounts) { a -> BalanceRow(a, now) }
+            items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now) { vm.hideAccount(a.last4) } }
         }
         if (b.mealCards.isNotEmpty()) {
             item { SectionTitle("Meal card") }
-            items(b.mealCards) { a -> BalanceRow(a, now) }
+            items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now) { vm.hideAccount(a.last4) } }
         }
-        item {
+        item(key = "footer") {
             Text(buildString {
                 append("The newest balance quoted in each account's SMS. ")
                 if (b.staleCount > 0) append("${b.staleCount} account${if (b.staleCount > 1) "s" else ""} with no balance in the last ${Balances.STALE_DAYS} days ${if (b.staleCount > 1) "are" else "is"} hidden. ")
                 append("Meal cards aren't counted in net worth.")
+                if (hidden.isNotEmpty()) append(" Hidden accounts aren't counted either.")
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+            HiddenItemsRow("Hidden accounts", hidden, vm::showAgain)
         }
     }
 }
 
 @Composable
-private fun BalanceRow(a: AccountBalance, now: Long) {
+private fun BalanceRow(a: AccountBalance, now: Long, onHide: () -> Unit) {
     ListItem(
         leadingContent = { RoundIcon(if (a.isMealCard) Icons.Default.Restaurant else Icons.Default.AccountBalance) },
         headlineContent = { Text("${a.bank} ••${a.last4}", fontWeight = FontWeight.Medium) },
         supportingContent = { Text("as of ${Balances.age(a.asOf, now)}") },
-        trailingContent = { Text(rupees(a.balancePaise), fontWeight = FontWeight.SemiBold) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(rupees(a.balancePaise), fontWeight = FontWeight.SemiBold)
+                OverflowMenu(listOf(MenuAction("Hide this account", Icons.Default.VisibilityOff, onHide)))
+            }
+        },
     )
 }
 
 @Composable
 fun CardsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val money by vm.money.collectAsState()
+    val hidden = money.hiddenCards.map { HiddenRow(it.key, it.title) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         if (money.cards.isEmpty()) {
-            item { EmptyState("No credit cards yet", "Cards show up from their statement and spend SMS (\"Total due\", \"Avl Lmt\").") }
+            item {
+                EmptyState("No credit cards yet", "Cards show up from their statement and spend SMS (\"Total due\", \"Avl Lmt\").")
+                HiddenItemsRow("Hidden cards", hidden, vm::showAgain)
+            }
             return@LazyColumn
         }
-        items(money.cards) { c ->
+        items(money.cards, key = { it.last4 }) { c ->
             ListItem(
                 modifier = Modifier.clickable { open(Overlay.Card(c.last4)) },
                 leadingContent = { RoundIcon(Icons.Default.CreditCard, c.statusColor()) },
                 headlineContent = { Text(c.title, fontWeight = FontWeight.Medium) },
                 supportingContent = {
-                    Text(buildString {
-                        append(c.statusText())
-                        c.statement?.dueDate?.takeIf { c.remainingPaise > 0 }?.let { append(" · ${it.format(DAY_FMT)}") }
-                    }, color = c.statusColor())
+                    Column {
+                        Text(c.statusText(), color = c.statusColor())
+                        c.statement?.dueDate?.takeIf { c.remainingPaise > 0 }?.let { Text(it.format(DAY_FMT), color = c.statusColor()) }
+                    }
                 },
                 trailingContent = {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(rupees(if (c.remainingPaise > 0) c.remainingPaise else c.totalDuePaise), fontWeight = FontWeight.SemiBold)
-                        Text("${rupees(c.cycleSpendPaise)} this cycle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(rupees(if (c.remainingPaise > 0) c.remainingPaise else c.totalDuePaise), fontWeight = FontWeight.SemiBold)
+                            Text("${rupees(c.cycleSpendPaise)} this cycle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        OverflowMenu(listOf(MenuAction("Hide this card", Icons.Default.VisibilityOff) { vm.hideCard(c.last4) }))
                     }
                 },
             )
         }
-        item {
+        item(key = "footer") {
             Text("Read from each card's statement and spend SMS on this phone. A card counts as paid once a bill payment of the full amount shows up after the statement.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+            HiddenItemsRow("Hidden cards", hidden, vm::showAgain)
         }
     }
 }
 
 @Composable
-fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit) {
+fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, close: () -> Unit) {
     val money by vm.money.collectAsState()
     val txns by vm.txns.collectAsState()
     val c = money.cards.firstOrNull { it.last4 == last4 }
@@ -289,6 +320,13 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit) {
                 items(list, key = { it.id }) { t -> TxnRow(t) { open(Overlay.Txn(t.id)) } }
             }
         }
+        item {
+            OutlinedButton(onClick = { vm.hideCard(last4); close() }, modifier = Modifier.fillMaxWidth().padding(top = 20.dp)) {
+                Icon(Icons.Default.VisibilityOff, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Hide this card")
+            }
+            Text("Hidden cards leave Credit cards, net worth, Upcoming and reminders. Their SMS stay; show it again from Credit cards.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+        }
         item { Spacer(Modifier.height(24.dp)) }
     }
 }
@@ -297,9 +335,13 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit) {
 fun UpcomingScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val money by vm.money.collectAsState()
     val today = remember { LocalDate.now() }
+    val hidden = money.hiddenUpcoming.map { HiddenRow(it.dismissal.key, it.title, it.detail) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         if (money.upcoming.isEmpty()) {
-            item { EmptyState("Nothing coming up", "Regular payments and card due dates for the next ${Upcoming.WINDOW_DAYS} days show up here.") }
+            item {
+                EmptyState("Nothing coming up", "Regular payments and card due dates for the next ${Upcoming.WINDOW_DAYS} days show up here.")
+                HiddenItemsRow("Hidden items", hidden, vm::showAgain)
+            }
             return@LazyColumn
         }
         money.upcoming.groupBy { it.group }.toSortedMap().forEach { (g, list) ->
@@ -311,18 +353,28 @@ fun UpcomingScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
                     headlineContent = { Text(u.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         Column {
-                            Text(listOfNotNull(u.date.format(DAY_FMT), if (u.overdue) "expected ${relativeDay(u.date, today)}" else relativeDay(u.date, today),
-                                every(u.intervalDays)).joinToString(" · "), color = if (u.overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(u.date.format(DAY_FMT) + " · " + (if (u.overdue) "expected ${relativeDay(u.date, today)}" else relativeDay(u.date, today)),
+                                color = if (u.overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            every(u.intervalDays)?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             u.priceChange?.let { Text(it.label, color = if (it.up) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Medium) }
                         }
                     },
-                    trailingContent = { Text(Amounts.format(u.amountPaise), fontWeight = FontWeight.SemiBold) },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(Amounts.format(u.amountPaise), fontWeight = FontWeight.SemiBold)
+                            OverflowMenu(listOf(
+                                MenuAction("Skip this time", Icons.Default.EventBusy) { vm.skipOnce(u) },
+                                MenuAction("Not a regular bill", Icons.Default.VisibilityOff) { vm.notABill(u) },
+                            ))
+                        }
+                    },
                 )
             }
         }
-        item {
+        item(key = "footer") {
             Text("From payments that repeat at a steady interval, and card statements. Dates are estimates.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+            HiddenItemsRow("Hidden items", hidden, vm::showAgain)
         }
     }
 }

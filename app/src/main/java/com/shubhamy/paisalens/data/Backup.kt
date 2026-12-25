@@ -33,6 +33,8 @@ object Backup {
         root.put("overrides", JSONArray().apply { dao.overrides().forEach { put(JSONObject().put("k", it.merchantKey).put("c", it.category.name)) } })
         root.put("budgets", JSONArray().apply { dao.budgets().forEach { put(JSONObject().put("k", it.key).put("p", it.monthlyPaise)) } })
         root.put("cardEvents", JSONArray().apply { dao.cardEvents().forEach { put(it.toJson()) } })
+        root.put("dismissals", dismissalsJson(dao.dismissals()))
+        root.put("deletedHashes", deletedHashesJson(dao.deletedHashes()))
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -59,6 +61,9 @@ object Backup {
             root.getJSONArray("budgets").forEachObj { dao.putBudget(BudgetEntity(it.getString("k"), it.getLong("p"))) }
             // Backups made before card tracking have no card events.
             root.optJSONArray("cardEvents")?.forEachObj { dao.insertCardEvent(cardEventFrom(it)) }
+            // Older backups have neither: restored as empty.
+            dismissalsFrom(root.optJSONArray("dismissals")).forEach { dao.putDismissal(it) }
+            deletedHashesFrom(root.optJSONArray("deletedHashes")).takeIf { it.isNotEmpty() }?.let { dao.putDeletedHashes(it) }
         }
     }
 
@@ -90,6 +95,24 @@ object Backup {
 
     internal fun cardEventFrom(o: JSONObject) = CardEventEntity(o.getLong("id"), o.getString("c"), o.getString("is"), CardEventType.valueOf(o.getString("ty")),
         o.getLong("a"), o.optLongOrNull("m"), o.optLongOrNull("dd"), o.getLong("t"), o.getString("h"))
+
+    /** "dismissals": [{"k","kind","u","t"}], u = untilEpochDay or null. Same keys on iOS. */
+    internal fun dismissalsJson(list: List<DismissalEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("k", it.key).put("kind", it.kind).put("u", it.untilEpochDay ?: JSONObject.NULL).put("t", it.createdAt)) }
+    }
+
+    internal fun dismissalsFrom(a: JSONArray?): List<DismissalEntity> = buildList {
+        a?.forEachObj { add(DismissalEntity(it.getString("k"), it.getString("kind"), it.optLongOrNull("u"), it.optLong("t", 0))) }
+    }
+
+    /** "deletedHashes": [{"h","t"}]. */
+    internal fun deletedHashesJson(list: List<DeletedHashEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("h", it.rawHash).put("t", it.deletedAt ?: JSONObject.NULL)) }
+    }
+
+    internal fun deletedHashesFrom(a: JSONArray?): List<DeletedHashEntity> = buildList {
+        a?.forEachObj { add(DeletedHashEntity(it.getString("h"), it.optLongOrNull("t"))) }
+    }
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),
         o.getLong("t"), o.getLong("a"), Direction.valueOf(o.getString("d")), Kind.valueOf(o.getString("k")), Channel.valueOf(o.getString("ch")),

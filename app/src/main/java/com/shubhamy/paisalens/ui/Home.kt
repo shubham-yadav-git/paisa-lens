@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.ingest.PaymentNotificationListener
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -55,6 +56,14 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
     val snackbar = remember { SnackbarHostState() }
     val status by vm.status.collectAsState()
     LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
+    val undo by vm.undo.collectAsState()
+    LaunchedEffect(undo) {
+        val u = undo ?: return@LaunchedEffect
+        // Undo goes first: a status message already showing makes way for it.
+        snackbar.currentSnackbarData?.dismiss()
+        val result = withTimeoutOrNull(5_000) { snackbar.showSnackbar(u.message, actionLabel = "Undo", duration = SnackbarDuration.Indefinite) }
+        if (result == SnackbarResult.ActionPerformed) vm.undoLast() else vm.clearUndo(u)
+    }
 
     PdfPasswordDialog(vm)
 
@@ -96,7 +105,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                 Overlay.Budgets -> BudgetsScreen(vm)
                 Overlay.Balances -> BalancesScreen(vm)
                 Overlay.Cards -> CardsScreen(vm, open)
-                is Overlay.Card -> CardDetailScreen(vm, o.last4, open)
+                is Overlay.Card -> CardDetailScreen(vm, o.last4, open, back)
                 Overlay.Upcoming -> UpcomingScreen(vm, open)
                 null -> when (tab) {
                     Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })

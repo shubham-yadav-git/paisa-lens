@@ -69,9 +69,10 @@ object Reminders {
         if (!Alerts.canNotify(context)) return
         val dao = app.repo.dao
         val snap = MoneySnapshot.of(dao.all().map { it.toView() }, dao.cardEvents().map { it.toEvent() },
-            dao.balanceRows().map { it.toObservation() }, System.currentTimeMillis())
+            dao.balanceRows().map { it.toObservation() }, System.currentTimeMillis(), dismissals = dao.dismissals().mapNotNull { it.toDismissal() })
         val sent = app.prefs.remindersSent
-        val fresh = BillReminders.due(snap.cards, snap.upcoming, today).filter { it.key !in sent }
+        // Skipped, not-a-bill and hidden-card items get no reminder.
+        val fresh = BillReminders.due(snap.cards, snap.upcoming, today, snap.dismissed).filter { it.key !in sent }
         fresh.forEach { Alerts.notify(context, CHANNEL, "remind|${it.key}".hashCode(), it.title, it.text) }
         // Keep keys whose date is recent so the set stays small.
         val keep = (sent + fresh.map { it.key }).filter { k ->

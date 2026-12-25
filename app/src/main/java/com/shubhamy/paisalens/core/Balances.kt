@@ -33,10 +33,12 @@ object Balances {
 
     /**
      * Newest record with a balance wins for each last4. [creditCards] are left out: a "Bal"
-     * on a credit-card alert is the card's limit, not money in the bank.
+     * on a credit-card alert is the card's limit, not money in the bank. [hidden] accounts (the
+     * user's "Hide this account") are left out of the list and the total.
      */
-    fun compute(observations: List<BalanceObservation>, now: Long, creditCards: Set<String> = emptySet(), cardDuesPaise: Long = 0): BalancesView {
-        val byAccount = observations.filter { it.accountLast4 != null && it.accountLast4 !in creditCards }.groupBy { it.accountLast4!! }
+    fun compute(observations: List<BalanceObservation>, now: Long, creditCards: Set<String> = emptySet(), cardDuesPaise: Long = 0,
+                hidden: Set<String> = emptySet()): BalancesView {
+        val byAccount = observations.filter { it.accountLast4 != null && it.accountLast4 !in creditCards && it.accountLast4 !in hidden }.groupBy { it.accountLast4!! }
         val all = byAccount.mapNotNull { (last4, list) ->
             // Stable sort: among same-time rows (statement rows of one day) the last stored wins.
             val newest = list.filter { it.balancePaise != null }.sortedBy { it.timestamp }.lastOrNull() ?: return@mapNotNull null

@@ -115,3 +115,18 @@ data class CardEventEntity(
 data class BalanceRow(val source: Source, val sender: String, val accountLast4: String?, val balancePaise: Long?, val timestamp: Long) {
     fun toObservation() = BalanceObservation(source, sender, accountLast4, balancePaise, timestamp)
 }
+
+/** Tombstone: a record the user deleted. Ingestion skips any record with this rawHash. */
+@Entity(tableName = "deleted_hashes")
+data class DeletedHashEntity(@PrimaryKey val rawHash: String, val deletedAt: Long?)
+
+/** Something the user dismissed or hid ([DismissalKind]); [untilEpochDay] null = forever. */
+@Entity(tableName = "dismissals")
+data class DismissalEntity(@PrimaryKey val key: String, val kind: String, val untilEpochDay: Long?, val createdAt: Long) {
+    /** Null for a kind this version doesn't know (e.g. from a newer backup). */
+    fun toDismissal() = runCatching { DismissalKind.valueOf(kind) }.getOrNull()?.let { Dismissal(key, it, untilEpochDay, createdAt) }
+
+    companion object {
+        fun from(d: Dismissal) = DismissalEntity(d.key, d.kind.name, d.untilEpochDay, d.createdAt)
+    }
+}

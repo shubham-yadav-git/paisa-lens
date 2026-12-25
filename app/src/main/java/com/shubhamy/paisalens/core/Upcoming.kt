@@ -109,10 +109,12 @@ data class BillReminder(val key: String, val title: String, val text: String)
 object BillReminders {
     const val MIN_RECURRING_PAISE = 100_00L
 
-    fun due(cards: List<CardSummary>, upcoming: List<UpcomingItem>, today: LocalDate): List<BillReminder> {
+    /** [dismissed]: skipped / not-a-bill / hidden cards get no reminder ([upcoming] is already filtered). */
+    fun due(cards: List<CardSummary>, upcoming: List<UpcomingItem>, today: LocalDate, dismissed: Dismissals.Active = Dismissals.Active.NONE): List<BillReminder> {
         val out = mutableListOf<BillReminder>()
         for (c in cards) {
             val due = c.statement?.dueDate ?: continue
+            if (dismissed.silencesCard(c.last4, due)) continue
             if (c.state != CardPayState.DUE && c.state != CardPayState.PARTLY_PAID) continue
             val days = ChronoUnit.DAYS.between(today, due)
             // 3 days and 1 day before; a missed day still gets the next stage.
@@ -122,6 +124,7 @@ object BillReminders {
                 "${Amounts.format(c.remainingPaise)} to pay" + (c.statement?.minDuePaise?.takeIf { it > 0 }?.let { " · minimum ${Amounts.format(it)}" } ?: ""))
         }
         for (u in upcoming) {
+            if (dismissed.hides(u)) continue
             if (u.isCard || u.amountPaise < MIN_RECURRING_PAISE) continue
             val days = ChronoUnit.DAYS.between(today, u.date)
             if (days !in 0L..1L) continue
