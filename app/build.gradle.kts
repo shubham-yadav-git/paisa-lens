@@ -103,6 +103,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(libs.org.json) // real org.json for the shared SMS corpus (android.jar only has stubs)
 }
 
 // Unit tests run PdfBox on the JVM, where Android assets don't exist. PdfBox then looks for its

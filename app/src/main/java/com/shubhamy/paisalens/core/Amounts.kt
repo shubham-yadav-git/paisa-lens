@@ -3,7 +3,7 @@ package com.shubhamy.paisalens.core
 object Amounts {
     /** Currency marker followed by an Indian- or western-grouped number. */
     private const val NUM = """(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""
-    val CURRENCY_AMOUNT = Regex("""(?:rs\.?|inr|₹)\s*$NUM""", RegexOption.IGNORE_CASE)
+    val CURRENCY_AMOUNT = Regex("""(?:rs\.?|inr|₹)\s*[:.]?\s*$NUM""", RegexOption.IGNORE_CASE)
     val AMOUNT_THEN_CURRENCY = Regex("""$NUM\s*(?:rs\.?|inr|₹)""", RegexOption.IGNORE_CASE)
 
     /** "1,23,456.5" -> 12345650 paise. Returns null for blanks/garbage. */

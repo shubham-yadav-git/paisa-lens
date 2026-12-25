@@ -3,7 +3,7 @@ import Foundation
 enum Amounts {
     /// Currency marker followed by an Indian- or western-grouped number.
     static let NUM = #"(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"#
-    static let CURRENCY_AMOUNT = Rx(#"(?:rs\.?|inr|₹)\s*"# + NUM, ignoreCase: true)
+    static let CURRENCY_AMOUNT = Rx(#"(?:rs\.?|inr|₹)\s*[:.]?\s*"# + NUM, ignoreCase: true)
     static let AMOUNT_THEN_CURRENCY = Rx(NUM + #"\s*(?:rs\.?|inr|₹)"#, ignoreCase: true)
 
     /// "1,23,456.5" -> 12345650 paise. Nil for blanks/garbage.

@@ -26,11 +26,20 @@ object SmsParser {
         Regex("""\botp\b|one[ -]time password|verification code|\bcode is\b""", I),
         Regex("""has requested (?:money|rs|inr|₹)|collect request|requesting (?:rs|inr|₹)""", I),
         Regex("""will be debited|is due|due on|due date|will be (?:auto[- ]?)?debited|scheduled|mandate|e-?mandate|reminder|overdue""", I),
-        Regex("""pre-?approved|loan (?:of|up ?to)|apply now|win (?:rs|inr|₹|up)|offer|limit (?:increased|enhanced)|bit\.ly|congratulations""", I),
+        Regex("""pre-?approved|loan (?:of|up ?to)|apply now|win (?:rs|inr|₹|up)|offer|limit (?:has been )?(?:increased|enhanced)|bit\.ly|congratulations""", I),
+        // Counters, statements, EMI conversions, SIP registration and mandate set-up: no money moved.
+        Regex("""\bur \d+(?:st|nd|rd|th) upi txn|statement .{0,40}(?:sent|generated)|total (?:amount )?due|minimum (?:amount )?due|converted (?:in)?to emi|sip (?:request )?(?:is |has been )?registered|autopay .{0,40}(?:created|set ?up|registered)|mandate .{0,20}(?:created|registered)""", I),
     )
 
-    private val DEBIT_WORDS = Regex("""\b(debited|debit|spent|sent|paid|withdrawn|purchase|deducted|transferred|dr)\b""", I)
-    private val CREDIT_WORDS = Regex("""\b(credited|credit alert|received|deposited|refund(?:ed)?|reversed|reversal|cr)\b""", I)
+    /** "USD 11.80 spent" – the only INR figure in these is the card limit, so there's no INR amount to record. */
+    private val FOREIGN_AMOUNT = Regex("""\b(?:USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|THB|MYR|HKD|SAR|QAR|NZD|CNY|LKR|NPR)\s?\d""")
+    /** Card limits are not balances and never the transaction amount. */
+    private val LIMIT = Regex("""(?:avl|avbl|available|aval)\.?\s*(?:credit\s*)?(?:lmt|limit)\s*(?:is)?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[:.]?\s*$NUM""", I)
+
+    private val DEBIT_WORDS = Regex("""\b(debited|debit|spent|sent|paid|withdrawn|purchase|deducted|transferred|dr|used (?:for|at)|inb txn|sip txn successful)\b""", I)
+    private val CREDIT_WORDS = Regex("""\b(credited|credit alert|received|deposited|refund(?:ed)?|reversed|reversal|cr|loaded with|has credit for)\b""", I)
+    /** "RAHUL has sent Rs.500 to your A/c": a debit verb that means money came in. */
+    private val SENT_TO_YOU = Regex("""\b(?:sent|transferred|paid)\s+(?:rs\.?|inr|₹)?\s*[:.]?\s*[\d,]+(?:\.\d+)?\s+to your\b""", I)
 
     private const val NUM = """(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""
     private val VERB_AMOUNT = Regex("""(?:debited|credited|spent|withdrawn|sent|paid)\s+(?:by|for|with|of)?\s*$NUM""", I)
@@ -39,6 +48,8 @@ object SmsParser {
     private val REF_PATTERNS = listOf(
         Regex("""upi\s*ref(?:erence)?\.?\s*(?:no\.?|number)?\s*[:\-]?\s*(\d{9,})""", I),
         Regex("""\bUPI[/:]\s*P2[AM]/(\d{9,})""", I),
+        Regex("""\bUPI/(?:DR|CR|REVERSAL)/(\d{9,})""", I),
+        Regex("""\bupi\s+(\d{12})\b""", I),
         Regex("""\bUPI[/:]\s*(\d{12})\b""", I),
         Regex("""\(UPI\s*(?:ref)?\s*[:\-]?\s*(\d{9,})\)""", I),
         Regex("""\b(?:rrn|utr)\s*(?:no\.?)?\s*[:\-]?\s*([A-Z0-9]{9,})""", I),
@@ -49,17 +60,25 @@ object SmsParser {
     private val ACCOUNT_PATTERNS = listOf(
         Regex("""\bcard\s*(?:no\.?)?\s*(?:ending|ending with|ending in)?\s*[:\-]?\s*[x*]*\s*(\d{4})\b""", I),
         Regex("""\b(?:a/c|acct|account|ac)\.?\s*(?:no\.?)?\s*[:\-]?\s*[x*.]*\s*(\d{3,6})\b""", I),
+        Regex("""\b(?:a/c|acct|account|ac)\.?\s*(?:no\.?)?\s*[:\-]?\s*\d{0,4}[x*]+\s*(\d{3,6})\b""", I),
+        Regex("""\bbank\s+[x*]{2,}(\d{3,6})\b""", I),
     )
 
     private val COUNTERPARTY_PATTERNS = listOf(
         Regex("""\bUPI[/:]\s*P2[AM]/\d+/([A-Za-z0-9 &.@_\-]+?)(?:\s+(?:not you|on|ref)|[/.,]|$)""", I),
-        Regex("""\b(?:to|from|by)\s+VPA\s+([\w.\-]+@[A-Za-z]+)""", I),
-        Regex("""\btrf to\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:ref\w*|on|upi)\b|[.,]|$)""", I),
+        Regex("""\bUPI/(?:DR|CR)/\d+/([^/]+?)/""", I),
+        // A UPI handle is almost always the other side (an email domain has a dot after it).
+        Regex("""\b([\w.\-]+@[A-Za-z][A-Za-z0-9]+)\b(?!\.[A-Za-z])""", I),
+        Regex("""\bNEFT\s*Cr-[A-Z0-9]{11}-([^\-]+?)-""", I),
+        Regex("""\b(?:trf|transfer) (?:to|from)\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:ref\w*|on|upi)\b|[.,]|$)""", I),
         Regex(""";\s*([A-Za-z0-9 &.\-]+?)\s+credited""", I),
         Regex("""\bTo\s+([A-Za-z0-9 &.\-]+?)\s+On\b""", I),
-        Regex("""\bat\s+([A-Za-z0-9 &.*_\-]+?)(?:\s+(?:on|via|ref|txn|for)\b|[.,]|$)""", I),
-        Regex("""\b(?:from|by)\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:on|ref|via|upi)\b|[.(,]|$)""", I),
-        Regex("""\b([\w.\-]+@[A-Za-z]+)\b(?!\.)""", I),
+        Regex("""\binfo:?\s*([A-Za-z0-9 *&\-]+?)(?:[.,]|\s+avl\b|$)""", I),
+        Regex("""\bat\s+([A-Za-z0-9 &.*_\-]+?)(?:\s+(?:on|via|ref|txn|for|using|with|in)\b|[.,]|$)""", I),
+        Regex("""\bon\s+([A-Za-z][\w &*.\-]{1,38}?)\.?\s+(?:avl|available)\b""", I),
+        Regex("""\b(?:IST|hrs)\s+([A-Za-z][\w &*.\-]{1,38}?)\s+(?:avl|available)\b""", I),
+        Regex("""\btowards\s+(?:UPI/|NEFT/|IMPS/)?([A-Za-z0-9 &.\-]+?)(?:[.,]|\s+(?:on|total|new|avl)\b|$)""", I),
+        Regex("""\b(?:from|by)\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:on|ref|via|upi|in)\b|[.(,]|$)""", I),
     )
 
     fun isBusinessSender(sender: String): Boolean {
@@ -74,7 +93,10 @@ object SmsParser {
         if (IGNORE_PATTERNS.any { it.containsMatchIn(text) }) return Result.Ignored
 
         val balanceMatch = BALANCE.find(text)
-        val amount = firstAmountOutside(text, balanceMatch?.range) ?: run {
+        val limitMatch = LIMIT.find(text)
+        val firstInr = Amounts.CURRENCY_AMOUNT.find(text)?.range?.first ?: Int.MAX_VALUE
+        FOREIGN_AMOUNT.find(text)?.let { if (it.range.first < firstInr || limitMatch?.range?.contains(firstInr) == true) return Result.Unparsed("foreign currency") }
+        val amount = firstAmountOutside(text, balanceMatch?.range, limitMatch?.range) ?: run {
             return if (DEBIT_WORDS.containsMatchIn(text) || CREDIT_WORDS.containsMatchIn(text))
                 Result.Unparsed("no amount") else Result.Ignored
         }
@@ -90,16 +112,19 @@ object SmsParser {
         }
         // A failed attempt with no verb ("UPI transaction of Rs 300 has failed") was an outgoing payment.
         var direction = if (debitAt <= creditAt) Direction.DEBIT else Direction.CREDIT
+        if (SENT_TO_YOU.containsMatchIn(text)) direction = Direction.CREDIT
+        // "will be reversed / refunded" is a promise: the money hasn't come back yet.
+        val settled = lower.replace(Regex("""will be (?:reversed|refunded|credited)(?: back)?"""), "")
 
         val kind = when {
             Regex("""failed|declined|unsuccessful|could not be processed""").containsMatchIn(lower) &&
-                !lower.contains("revers") && !lower.contains("refund") -> Kind.FAILED
-            lower.contains("revers") -> Kind.REVERSAL
-            lower.contains("refund") -> Kind.REFUND
+                !settled.contains("revers") && !settled.contains("refund") -> Kind.FAILED
+            settled.contains("revers") -> Kind.REVERSAL
+            settled.contains("refund") -> Kind.REFUND
             lower.contains("cashback") && direction == Direction.CREDIT -> Kind.CASHBACK
-            Regex("""payment (?:of .{0,25})?(?:has been )?received.{0,40}credit card|credit card.{0,60}payment.{0,20}received|thank you for (?:the )?payment""").containsMatchIn(lower) -> Kind.BILL_PAYMENT
+            Regex("""payment (?:of .{0,25})?(?:has been )?received.{0,40}credit card|received (?:your )?payment.{0,60}credit card|credit card.{0,60}payment.{0,20}received|thank you for (?:the )?payment""").containsMatchIn(lower) -> Kind.BILL_PAYMENT
             Regex("""\batm\b|cash withdraw|withdrawn""").containsMatchIn(lower) -> Kind.CASH_WITHDRAWAL
-            Regex("""added to (?:your )?(?:\w+ )?wallet|wallet (?:top ?up|load)|add money""").containsMatchIn(lower) -> Kind.WALLET_TOPUP
+            Regex("""added to (?:your )?[\w ]{0,20}(?:wallet|balance)|wallet (?:top ?up|load)|add money""").containsMatchIn(lower) && !lower.contains("meal") -> Kind.WALLET_TOPUP
             else -> Kind.PAYMENT
         }
         if (kind == Kind.REVERSAL || kind == Kind.REFUND || kind == Kind.BILL_PAYMENT && !lower.contains("debited")) {
@@ -138,8 +163,8 @@ object SmsParser {
         )
     }
 
-    private fun firstAmountOutside(text: String, exclude: IntRange?): Long? {
-        fun ok(r: IntRange) = exclude == null || r.first !in exclude
+    private fun firstAmountOutside(text: String, exclude: IntRange?, exclude2: IntRange? = null): Long? {
+        fun ok(r: IntRange) = (exclude == null || r.first !in exclude) && (exclude2 == null || r.first !in exclude2)
         Amounts.CURRENCY_AMOUNT.findAll(text).firstOrNull { ok(it.range) }?.let { return Amounts.toPaise(it.groupValues[1]) }
         VERB_AMOUNT.findAll(text).firstOrNull { ok(it.range) }?.let { return Amounts.toPaise(it.groupValues[1]) }
         Amounts.AMOUNT_THEN_CURRENCY.findAll(text).firstOrNull { ok(it.range) }?.let { return Amounts.toPaise(it.groupValues[1]) }
@@ -154,7 +179,7 @@ object SmsParser {
                 val v = m.groupValues[1].trim().trim('.', ',', '-', ' ')
                 if (v.length < 2 || v.length > 40) continue
                 if (NOT_A_NAME.matches(v)) continue
-                if (Regex("""\b(?:a/c|acct|account|card)\b""", I).containsMatchIn(v)) continue
+                if (Regex("""\b(?:a/c|acct|account|card)\b|[x*]{2,}\d|\bac\s*x\d|^(?:rs|inr)\.?\s*\d|^(?:reversal|refund|your|the)\b""", I).containsMatchIn(v)) continue
                 return v
             }
         }
