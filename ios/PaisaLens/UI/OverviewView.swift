@@ -68,6 +68,21 @@ struct OverviewView: View {
                                 }.buttonStyle(.plain)
                             }
 
+
+                            NavigationLink(value: MoneyRoute.accounts) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "person.crop.rectangle.stack").foregroundStyle(Brand.primary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("My accounts").font(.subheadline.weight(.semibold))
+                                        Text(repo.accountRows.isEmpty
+                                             ? "Tell the app which accounts are yours, so transfers and card bills aren't counted as spending"
+                                             : "Nicknames, types, linked cards, not mine, reconcile")
+                                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }.padding(16).background(Brand.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                            }.buttonStyle(.plain)
+
                             MoneySection().id("money")
 
                             if !reviews.isEmpty {
