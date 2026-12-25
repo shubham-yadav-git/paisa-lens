@@ -62,8 +62,12 @@ struct TransactionsView: View {
             .sheet(isPresented: $showPaste) { NavigationStack { PasteMessagesView() } }
             .sheet(isPresented: $showManual) { NavigationStack { ManualEntryView() } }
             .sheet(item: Binding(get: { importURL.map(IdentURL.init) }, set: { if $0 == nil { importURL = nil } })) { u in ImportFileSheet(url: u.url) }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .tabSeparatedText, .plainText, .pdf, .text]) { r in
-                if case .success(let url) = r { importURL = url }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .tabSeparatedText, .plainText, .pdf, .text, UTType(filenameExtension: "mbox") ?? .data]) { r in
+                guard case .success(let url) = r else { return }
+                if url.pathExtension.lowercased() == "mbox" {
+                    // Email exports need no account digits: import straight away.
+                    if case .message(let m) = model.importFile(url, accountLast4: nil) { model.status = m }
+                } else { importURL = url }
             }
         }
     }
@@ -72,6 +76,7 @@ struct TransactionsView: View {
         Menu {
             Button { showPaste = true } label: { Label("Paste messages", systemImage: "doc.on.clipboard") }
             Button { showImporter = true } label: { Label("Import statement (CSV / PDF)", systemImage: "doc.text") }
+            Button { showImporter = true } label: { Label("Import old emails (Google Takeout .mbox)", systemImage: "envelope") }
             Button { showManual = true } label: { Label("Add cash / manual entry", systemImage: "banknote") }
             Divider()
             Button { model.showShortcutGuide = true } label: { Label("Connect SMS & email", systemImage: "bolt.badge.automatic") }

@@ -139,13 +139,21 @@ fun NotificationAccessCard() {
     LifecycleResumeEffect(Unit) { enabled = PaymentNotificationListener.isEnabled(ctx); onPauseOrDispose {} }
     SourceCard(
         icon = Icons.Default.NotificationsActive, title = "Payment app notifications", badge = "Real-time",
-        reads = "Payment confirmations from PhonePe, Google Pay, Paytm, CRED, BHIM, Amazon Pay. Adds the shop name banks leave out.",
-        never = "Notifications from any other app: chats, email, social. They are dropped immediately.",
+        reads = "Payment confirmations from PhonePe, Google Pay, Paytm, CRED, BHIM, Amazon Pay, plus bank alerts and order emails shown by Gmail, Outlook or Yahoo Mail (switch below).",
+        never = "Chats, social and every other notification, and any email that isn't a bank alert or an order. They are dropped immediately.",
         action = {
             if (enabled) Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.secondary); Spacer(Modifier.width(6.dp)); Text("On")
                 Spacer(Modifier.width(12.dp)); TextButton(onClick = { ctx.openNotificationAccess() }) { Text("Manage") }
             } else Button(onClick = { ctx.openNotificationAccess() }) { Text("Turn on in Settings") }
+            var email by remember { mutableStateOf(ctx.app.prefs.emailNotifications) }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Bank & order emails", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text("From email notifications. Old emails: Transactions → Import → Google Takeout.", style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(email, { email = it; ctx.app.prefs.emailNotifications = it })
+            }
         },
     )
 }

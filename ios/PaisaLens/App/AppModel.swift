@@ -172,6 +172,8 @@ final class AppModel: ObservableObject {
             }
         } else if url.pathExtension.lowercased() == "plb" {
             return .backup(url)
+        } else if url.pathExtension.lowercased() == "mbox" {
+            return .message(importMbox(url))
         } else {
             guard let data = try? Data(contentsOf: url) else { return .message("Couldn't read that file.") }
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
@@ -185,6 +187,20 @@ final class AppModel: ObservableObject {
         }
         let counts = repo.ingestAll(report.records)
         return .message(Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil]))
+    }
+
+    /// Google Takeout mail export: streamed; only bank alerts and order confirmations are kept.
+    func importMbox(_ url: URL) -> String {
+        var found: [ParsedRecord] = []
+        let read: Int
+        do {
+            read = try Mbox.read(fileURL: url) { e in
+                if let r = EmailParser.parse(sender: e.from, subject: e.subject, body: e.body, timestamp: e.dateMs ?? Clock.nowMs()) { found.append(r) }
+            }
+        } catch { return "Couldn't read that file." }
+        if read == 0 { return "No emails found in this file. Pick the .mbox from your Takeout download (tap the .zip in Files to unzip it first)." }
+        let counts = repo.ingestAll(found)
+        return "Read \(read) emails. " + Self.describe(counts, total: found.count)
     }
 
     enum ImportResult { case message(String), needsPassword, backup(URL) }

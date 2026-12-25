@@ -30,6 +30,8 @@ class Prefs(context: Context) {
     var lockEnabled: Boolean get() = p.getBoolean("lock", false); set(v) { p.edit().putBoolean("lock", v).apply() }
     var smsEnabled: Boolean get() = p.getBoolean("sms", false); set(v) { p.edit().putBoolean("sms", v).apply() }
     var lastSmsScan: Long get() = p.getLong("lastSmsScan", 0); set(v) { p.edit().putLong("lastSmsScan", v).apply() }
+    /** Read bank alerts and order emails from email-app notifications (needs notification access). */
+    var emailNotifications: Boolean get() = p.getBoolean("emailNotifs", true); set(v) { p.edit().putBoolean("emailNotifs", v).apply() }
     var budgetAlerted: String get() = p.getString("budgetAlerted", "") ?: ""; set(v) { p.edit().putString("budgetAlerted", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

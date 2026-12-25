@@ -106,8 +106,12 @@ private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         if (uri != null) vm.importStatement(uri, last4.ifBlank { null })
         onDismiss()
     }
+    val mbox = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) vm.importMbox(uri)
+        onDismiss()
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp).verticalScroll(rememberScrollState())) {
             Text("Import a statement", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text("Pick a CSV exported from your bank, PhonePe, Google Pay or Paytm. The file is read on this phone; rows already known are matched, not doubled.",
@@ -118,6 +122,16 @@ private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Button(onClick = { picker.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/csv", "application/vnd.ms-excel", "application/pdf")) },
                 modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Choose file") }
+            Spacer(Modifier.height(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("Import old emails", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text("One time: in Gmail, label your bank and shop emails, then export that label at takeout.google.com (Mail only). Pick the .zip or .mbox here. Only bank alerts and order confirmations are kept; nothing leaves this phone.",
+                style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { mbox.launch(arrayOf("application/mbox", "application/zip", "application/x-zip-compressed", "application/octet-stream", "text/plain")) },
+                modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Email, null); Spacer(Modifier.width(8.dp)); Text("Choose Takeout file") }
             Spacer(Modifier.height(16.dp))
             Text("Orders: share an order confirmation email (Amazon, Flipkart, Swiggy…) to Paisa Lens from your mail app. It's linked to its payment, never counted twice.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

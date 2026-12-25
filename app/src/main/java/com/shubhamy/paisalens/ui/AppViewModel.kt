@@ -76,6 +76,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _importing = MutableStateFlow(false)
+    val importing: StateFlow<Boolean> = _importing
+
+    /**
+     * Google Takeout mail export (.mbox, or the .zip Takeout delivers). Streamed message by
+     * message; only bank alerts and order confirmations are kept, everything else is dropped.
+     */
+    fun importMbox(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
+        if (_importing.value) return@launch
+        _importing.value = true
+        _status.value = "Reading emails…"
+        var read = 0
+        val found = mutableListOf<ParsedRecord>()
+        val totals = mutableMapOf<Repository.Outcome, Int>()
+        suspend fun flushBatch() {
+            if (found.isEmpty()) return
+            repo.ingestAll(found).forEach { (k, v) -> totals[k] = (totals[k] ?: 0) + v }
+            found.clear()
+        }
+        try {
+            val input = app.contentResolver.openInputStream(uri)?.buffered() ?: throw java.io.IOException("unreadable")
+            input.use { stream ->
+                stream.mark(4)
+                val zip = stream.read() == 'P'.code && stream.read() == 'K'.code
+                stream.reset()
+                suspend fun readMbox(s: java.io.InputStream) {
+                    // Parsed as they stream past: only the few matching records are kept in memory.
+                    Mbox.read(s.bufferedReader(Charsets.UTF_8)) { e ->
+                        read++
+                        EmailParser.parse(e.from, e.subject, e.body, e.dateMs ?: System.currentTimeMillis())?.let { found += it }
+                        if (read % 200 == 0) _status.value = "Reading emails… $read"
+                    }
+                    flushBatch()
+                }
+                if (zip) {
+                    val z = java.util.zip.ZipInputStream(stream)
+                    while (true) {
+                        val entry = z.nextEntry ?: break
+                        if (!entry.isDirectory && entry.name.endsWith(".mbox", ignoreCase = true)) readMbox(object : java.io.FilterInputStream(z) { override fun close() {} })
+                    }
+                } else readMbox(stream)
+            }
+            val kept = totals.values.sum()
+            val added = totals[Repository.Outcome.ADDED] ?: 0
+            val matched = (totals[Repository.Outcome.MERGED] ?: 0) + (totals[Repository.Outcome.LINKED] ?: 0)
+            val dup = totals[Repository.Outcome.DUPLICATE] ?: 0
+            _status.value = if (read == 0) "No emails found. Pick the .mbox file (or the Takeout .zip)."
+                else "Read $read emails · $kept bank alerts and orders: $added new, $matched matched existing, $dup already there"
+            Alerts.checkBudgets(app)
+        } catch (e: Exception) {
+            _status.value = "Couldn't read that file."
+        } finally { _importing.value = false }
+    }
+
     fun importOrderText(text: String) = viewModelScope.launch(Dispatchers.IO) {
         val r = OrderParser.parse(text, System.currentTimeMillis())
         _status.value = if (r == null) "Couldn't find a shop name and order total in the shared text." else {

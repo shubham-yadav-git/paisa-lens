@@ -66,12 +66,16 @@ enum EmailParser {
         let raw = clean(body)
         let full = subj.isEmpty ? raw : "\(subj) · \(raw)"
         if full.isEmpty { return nil }
-        let from = SENDER_PREFIX + (domain(sender) ?? "unknown")
+        let dom = domain(sender)
+        // Shortcuts may pass a display name ("HDFC Bank InstaAlerts"), exports an address.
+        let name = sender.map { String($0.trimmed.lowercased().collapseSpaces().prefix(40)) }
+        let from = SENDER_PREFIX + (dom ?? (name?.isEmpty == false ? name! : "unknown"))
 
         // 1. Order confirmation (checked first: order mails also say "paid", "UPI", "card").
         if ORDER_WORDS.contains(full) {
             // The sender's domain (amazon.in, swiggy.in) names the shop when the text doesn't.
-            let withShop = domain(sender).map { "\(full) · \($0)" } ?? full
+            let hint = dom ?? sender?.trimmed
+            let withShop = (hint?.isEmpty == false) ? "\(full) · \(hint!)" : full
             if var o = OrderParser.parse(withShop, timestamp: timestamp) {
                 o.raw = String(full.prefix(2000))
                 return o
