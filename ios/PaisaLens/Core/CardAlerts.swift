@@ -26,7 +26,10 @@ enum CardAlerts {
     private static let NUM = Amounts.NUM
     private static let CUR = #"(?:rs\.?|inr|₹)\s*[:.]?\s*"#
 
-    private static let NEVER = Rx(#"\botp\b|one[ -]time password|verification code|apply now|pre-?approved|eligible for|bit\.ly"#, ignoreCase: true)
+    private static let OTP = Rx(#"\botp\b|one[ -]time password|verification code"#, ignoreCase: true)
+    /// Promotions. A statement with a total and a card number may still carry a pay link, so these
+    /// only block limit messages.
+    private static let PROMO = Rx(#"apply now|pre-?approved|eligible for|bit\.ly"#, ignoreCase: true)
     private static let CARD = Rx(#"\bcard\b|\bcc\b"#, ignoreCase: true)
     private static let DEBIT_CARD = Rx(#"\bdebit\s*card\b|\bmeal\b|\bwallet\b|\bforex\b|\bprepaid\b"#, ignoreCase: true)
     private static let CREDIT_CARD = Rx(#"\bcredit\s*card\b"#, ignoreCase: true)
@@ -59,7 +62,9 @@ enum CardAlerts {
     static func parse(sender: String, body: String, timestamp: Int64) -> CardEvent? {
         if !SmsParser.isBusinessSender(sender) { return nil }
         let text = body.collapseSpaces()
-        if NEVER.contains(text) || !CARD.contains(text) || DEBIT_CARD.contains(text) { return nil }
+        if OTP.contains(text) || !CARD.contains(text) { return nil }
+        // "Pay via UPI / Debit Card" in a credit-card statement is fine; a debit or meal card alone isn't.
+        if DEBIT_CARD.contains(text) && !CREDIT_CARD.contains(text) { return nil }
         guard let last4 = LAST4.lazy.compactMap({ $0.find(text)?.g(1) }).first else { return nil }
         let s = sender.trimmed.uppercased()
         let issuer = issuerName(sender: s, body: text)
@@ -75,6 +80,7 @@ enum CardAlerts {
             let due = dueDate(in: text, from: from) ?? (from > 0 ? dueDate(in: text, from: 0) : nil)
             return event(.STATEMENT, total, min: min, due: due)
         }
+        if PROMO.contains(text) { return nil }
         if let m = INCREASED.find(text), let v = Amounts.toPaise(m.g(1)) {
             return event(.CREDIT_LIMIT, v)
         }
@@ -87,9 +93,11 @@ enum CardAlerts {
     }
 
     /// Issuer from the sender (spec mapping); for messages without a sender, from the text.
+    static let UNKNOWN_ISSUER = "Card"
+
     static func issuerName(sender: String, body: String) -> String {
         let fromText = Banks.guess(fromText: body)
-        if sender == SmsParser.UNKNOWN_SENDER || sender == SmsParser.PASTE_SENDER { return fromText ?? "Card" }
+        if sender == SmsParser.UNKNOWN_SENDER || sender == SmsParser.PASTE_SENDER { return fromText ?? UNKNOWN_ISSUER }
         return Banks.name(sender: sender)
     }
 

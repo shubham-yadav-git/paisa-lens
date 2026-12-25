@@ -42,4 +42,24 @@ final class CardAlertsCorpusTests: XCTestCase {
         }
         XCTAssertTrue(problems.isEmpty, "\(problems.count) card corpus mismatches:\n" + problems.joined(separator: "\n"))
     }
+
+    /// iOS-side extra cases (candidates for the shared corpus).
+    func testExtraCases() {
+        let t: Int64 = 1_766_550_000_000
+        // A statement that mentions paying by debit card / a pay link is still a statement.
+        let s = CardAlerts.parse(sender: "AD-HDFCBK", body: "HDFC Bank Credit Card XX5678 Statement: Total Due Rs.18,240.50, Min Due Rs.920.00, Due Date 05/01/2027. Pay via UPI/Debit Card: bit.ly/hdfcpay", timestamp: t)
+        XCTAssertEqual(s?.type, .STATEMENT)
+        XCTAssertEqual(s?.amountPaise, 18_240_50)
+        // Promotions with a card number: no limit event.
+        XCTAssertNil(CardAlerts.parse(sender: "AD-HDFCBK", body: "Your Credit Card XX5678 is eligible for limit increase. Avl Limit: Rs 50,000. Apply now", timestamp: t))
+        // OTP never.
+        XCTAssertNil(CardAlerts.parse(sender: "AD-HDFCBK", body: "OTP 123456 for txn of Rs 500 on HDFC Credit Card XX5678. Avl Limit Rs 50,000", timestamp: t))
+        // E-mandate "is due" isn't a statement.
+        XCTAssertNil(CardAlerts.parse(sender: "AD-HDFCBK", body: "E-mandate: Rs 499 is due on your HDFC Credit Card XX5678 on 05-01-27 for NETFLIX", timestamp: t))
+        // No sender (Shortcut without Sender): issuer from the text, "Card" when none.
+        XCTAssertEqual(CardAlerts.parse(sender: "IOSMSG", body: "Your Credit Card XX1111 statement: Total amount due Rs 1,000.00 due by 15-Jan-27", timestamp: t)?.issuer, "Card")
+        XCTAssertEqual(CardAlerts.parse(sender: "IOSMSG", body: "Reminder: Rs.4,500.00 is due on your Kotak Credit Card x4455 by 15-Jan-27.", timestamp: t)?.issuer, "Kotak")
+        // Personal sender: never.
+        XCTAssertNil(CardAlerts.parse(sender: "+919876543210", body: "Reminder: Rs.4,500.00 is due on your Kotak Credit Card x4455 by 15-Jan-27.", timestamp: t))
+    }
 }

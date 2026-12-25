@@ -1,4 +1,5 @@
 import XCTest
+import UserNotifications
 @testable import PaisaLens
 
 /// Balances, credit-card status, upcoming bills and reminder planning (docs/specs/money-assistant.md).
@@ -11,8 +12,8 @@ final class MoneyAssistantTests: XCTestCase {
 
     // MARK: helpers
 
-    func rec(_ sender: String, _ last4: String?, _ bal: Int64?, _ ts: Int64, raw: String = "") -> ParsedRecord {
-        ParsedRecord(source: .SMS, sender: sender, timestamp: ts, amountPaise: 100, direction: .DEBIT,
+    func rec(_ sender: String, _ last4: String?, _ bal: Int64?, _ ts: Int64, raw: String = "", channel: Channel = .UPI) -> ParsedRecord {
+        ParsedRecord(source: .SMS, sender: sender, timestamp: ts, amountPaise: 100, direction: .DEBIT, channel: channel,
                      accountLast4: last4, balancePaise: bal, rawHash: UUID().uuidString, raw: raw)
     }
 
@@ -65,7 +66,7 @@ final class MoneyAssistantTests: XCTestCase {
             rec("AD-HDFCBK", "1234", nil, now - 1 * DAY),          // no balance: ignored
             rec("VM-SBIINB", "9876", 9_000_00, now - 61 * DAY),    // stale
             rec("JD-KOTAKB", "3321", 12_000_00, now - 60 * DAY + 1000),
-            rec("AD-HDFCBK", "5678", 1_00_000_00, now - DAY),      // a credit card's "Bal"
+            rec("AD-HDFCBK", "5678", 1_00_000_00, now - DAY, channel: .CARD),  // a credit card's "Bal"
             rec("VM-PLUXEE", "8899", 1_960_00, now - DAY),
             rec("AD-HDFCBK", nil, 7_00, now),
         ]
@@ -131,6 +132,55 @@ final class MoneyAssistantTests: XCTestCase {
         // Unpaid with the nearest due date first.
         XCTAssertEqual(cards.map(\.last4), ["1111", "4002", "5678"])
         XCTAssertEqual(Cards.duesPaise(cards), 5_000_00 + 13_456_00)
+    }
+
+    func testLaterDueReminderDoesNotUndoPaid() {
+        let st = now - 10 * DAY
+        let events = [
+            statement("4455", total: 4_500_00, due: today + 3, at: st, issuer: "Kotak", min: 225_00),
+            statement("4455", total: 4_500_00, due: today + 3, at: st + 5 * DAY, issuer: "Kotak"),   // reminder after payment
+        ]
+        let t = [txn(4_500_00, .CREDIT, .BILL_PAYMENT, st + 2 * DAY, last4: "4455")]
+        let c = Cards.summaries(events: events, txns: t, now: now, zone: zone)[0]
+        XCTAssertEqual(c.status, .paid)
+        XCTAssertEqual(c.statement?.timestamp, st)
+    }
+
+    func testUnknownIssuerDoesNotMatchEveryCardPayment() {
+        let st = now - 3 * DAY
+        let ev = [CardEvent(cardLast4: "1111", issuer: "Card", type: .STATEMENT, amountPaise: 1_000_00, dueDate: today + 3, timestamp: st, rawHash: "x")]
+        let t = [txn(1_000_00, .DEBIT, .BILL_PAYMENT, st + DAY, last4: "1234", cp: "Credit card bill")]
+        XCTAssertEqual(Cards.summaries(events: ev, txns: t, now: now, zone: zone).first?.status, .due)
+    }
+
+    func testBankAccountSharingACardsLast4StillShows() {
+        var bank = rec("AD-HDFCBK", "5678", 20_000_00, now - DAY); bank.channel = .UPI
+        var card = rec("AD-HDFCBK", "5678", 99_000_00, now); card.channel = .CARD
+        let b = Balances.compute(records: [bank, card], cardLast4s: ["5678"], now: now)
+        XCTAssertEqual(b.accounts.map(\.balancePaise), [20_000_00])
+    }
+
+    func testUnrelatedBigOrderIsNotAPriceChange() {
+        var views: [TxnView] = []
+        for k in 1..<5 { views.append(view("AMAZON PRIME", 179_00, now - Int64(6 + 30 * k) * DAY)) }
+        views.append(view("AMAZON PRIME", 5_000_00, now - 6 * DAY))
+        views.append(view("AMAZON PRIME", 179_00, now - 5 * DAY))
+        let rec = Insights(zone: zone).recurring(views)
+        let items = Upcoming.items(recurring: rec, txns: views, cards: [], now: now, zone: zone)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertNil(items[0].priceChange)
+    }
+
+    func testReminderRequestIsOneShotAt10() {
+        let day = EpochDay.of(year: 2030, month: 3, day: 14)
+        let r = PlannedReminder(id: "pl.bill.card.5566.\(day).d1", title: "t", body: "b", day: day, hour: 10)
+        let req = BillReminders.request(for: r, zone: zone)
+        XCTAssertEqual(req.identifier, r.id)
+        let trig = req.trigger as! UNCalendarNotificationTrigger
+        XCTAssertFalse(trig.repeats)
+        XCTAssertEqual(trig.dateComponents.hour, 10)
+        XCTAssertEqual(trig.dateComponents.day, 14)
+        XCTAssertEqual(trig.nextTriggerDate().map { Clock.ms($0) }, EpochDay.ms(day, hour: 10, zone: zone))
     }
 
     func testCredMatchIsAWord() {

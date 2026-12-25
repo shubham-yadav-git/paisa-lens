@@ -83,7 +83,8 @@ enum MessageIngest {
         switch SmsParser.parseUnattributed(sender: item.sender, body: item.text, timestamp: item.timestamp) {
         case .parsed(let r): return .added(r, repo.ingest(r))
         case .unparsed:
-            if let card { return .card(card) }
+            // A statement isn't a transaction; anything else not understood still goes to Skipped.
+            if let card, card.type == .STATEMENT { return .card(card) }
             repo.addUnparsed(sender: item.sender ?? SmsParser.UNKNOWN_SENDER, timestamp: item.timestamp, body: item.text)
             return .unparsed
         case .ignored: return card.map { .card($0) } ?? .ignored
@@ -102,11 +103,12 @@ enum MessageIngest {
                 card.rawHash = rawHashOf(.SMS, SmsParser.PASTE_SENDER, 0, msg.collapseSpaces())
                 // A statement's only date is usually its due date, which isn't when it was sent:
                 // place it 15 days before the due date so payments made before it still count.
-                if card.type == .STATEMENT, let due = card.dueDate, EpochDay.from(ms: card.timestamp, zone: zone) >= due {
+                if card.type == .STATEMENT, let due = card.dueDate, dated == nil || EpochDay.from(ms: card.timestamp, zone: zone) >= due {
                     card.timestamp = min(now, EpochDay.ms(due - 15, hour: StatementImporter.STATEMENT_HOUR, zone: zone))
                 }
                 cards.append(card)
-                if result.record == nil { continue }
+                if case .ignored = result { continue }
+                if card.type == .STATEMENT && result.record == nil { continue }
             }
             switch result {
             case .parsed(var r):

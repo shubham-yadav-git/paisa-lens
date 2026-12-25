@@ -36,7 +36,10 @@ enum Balances {
     static func compute(records: [ParsedRecord], cardLast4s: Set<String> = [], cardDuesPaise: Int64 = 0, now: Int64) -> BalancesSummary {
         var newest: [String: ParsedRecord] = [:]
         for r in records {
-            guard let l4 = r.accountLast4, r.balancePaise != nil, !cardLast4s.contains(l4) else { continue }
+            guard let l4 = r.accountLast4, r.balancePaise != nil else { continue }
+            // A card alert on a known credit card: its "Bal" is the limit. A bank account that
+            // happens to share the last four digits still shows.
+            if r.channel == .CARD && cardLast4s.contains(l4) { continue }
             // Newest wins; on a tie the later record in the list wins.
             if let cur = newest[l4], cur.timestamp > r.timestamp { continue }
             newest[l4] = r
@@ -100,8 +103,11 @@ enum Cards {
         let byCard = events.orderedGroups { $0.cardLast4 }
         let out = byCard.map { (last4, list) -> CardSummary in
             let sorted = list.sorted { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
-            let statement = sorted.last { $0.type == .STATEMENT }
-            let issuer = sorted.last!.issuer
+            // A later "is due" reminder for the same due date is the same bill: keep the first one,
+            // so payments made between the two still count.
+            let latest = sorted.last { $0.type == .STATEMENT }
+            let statement = latest.flatMap { l in l.dueDate == nil ? l : sorted.first { $0.type == .STATEMENT && $0.dueDate == l.dueDate } }
+            let issuer = sorted.last { $0.issuer != CardAlerts.UNKNOWN_ISSUER }?.issuer ?? CardAlerts.UNKNOWN_ISSUER
             let credit = sorted.last { $0.type == .CREDIT_LIMIT }?.amountPaise
             let avail = sorted.last { $0.type == .LIMIT }?.amountPaise
             var status: CardPayStatus? = nil, paid: Int64 = 0, remaining: Int64 = 0
@@ -142,11 +148,11 @@ enum Cards {
         let after = txns.filter { $0.timestamp > s.timestamp && !$0.excluded && $0.kind == .BILL_PAYMENT }
         let credits = after.filter { $0.direction == .CREDIT && $0.accountLast4 == s.cardLast4 }.reduce(Int64(0)) { $0 + $1.amountPaise }
         if credits > 0 { return credits }
-        let issuerWord = Rx("\\b" + NSRegularExpression.escapedPattern(for: issuerKeyword(issuer)) + "\\b", ignoreCase: true)
+        let issuerWord = issuer == CardAlerts.UNKNOWN_ISSUER ? nil : Rx("\\b" + NSRegularExpression.escapedPattern(for: issuerKeyword(issuer)) + "\\b", ignoreCase: true)
         // A debit that another card reported receiving (same amount within 3 days) paid that card.
         let otherCardCredits = txns.filter { $0.kind == .BILL_PAYMENT && $0.direction == .CREDIT && !$0.excluded && $0.accountLast4 != s.cardLast4 }
         return after.filter { t in
-            guard t.direction == .DEBIT, let cp = t.counterparty, CRED.contains(cp) || issuerWord.contains(cp) else { return false }
+            guard t.direction == .DEBIT, let cp = t.counterparty, CRED.contains(cp) || (issuerWord?.contains(cp) ?? false) else { return false }
             return !otherCardCredits.contains { $0.amountPaise == t.amountPaise && abs($0.timestamp - t.timestamp) <= 3 * 86_400_000 }
         }.reduce(Int64(0)) { $0 + $1.amountPaise }
     }
@@ -269,7 +275,11 @@ enum Upcoming {
         while j < list.count {
             let gap = Double(list[j].timestamp - list[i].timestamp) / Double(DAY_MS)
             if gap > period + tolerance { break }
-            if abs(gap - period) <= tolerance { prev = list[i].amountPaise; i = j }
+            let cur = list[i].amountPaise
+            // Near the current amount, or a new price when it's the merchant's only later payment
+            // (an unrelated big order at the same shop isn't a price change).
+            let fits = abs(list[j].amountPaise - cur) <= cur / 10 || (j == i + 1 && j == list.count - 1)
+            if abs(gap - period) <= tolerance && fits { prev = cur; i = j }
             j += 1
         }
         return ((list[i].timestamp, list[i].amountPaise), prev)

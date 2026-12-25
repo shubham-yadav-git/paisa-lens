@@ -159,6 +159,8 @@ struct ShortcutGuideView: View {
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "sent"),
         Item(kind: .due, title: "Card bills (\u{201C}…is due\u{201D})", icon: "calendar.badge.clock",
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "due"),
+        Item(kind: .received, title: "Card payments (\u{201C}received payment\u{201D})", icon: "checkmark.seal",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "received"),
         Item(kind: .email, title: "Bank & order emails", icon: "envelope",
              trigger: "Email", filter: "Account → pick your mail account", action: "Log email", copy: nil),
     ]
@@ -167,14 +169,14 @@ struct ShortcutGuideView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Connect your bank messages").font(.title2.bold())
-                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type. Banks word their messages differently, so set up all five SMS rows; a message caught twice is counted once.")
+                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type. Banks word their messages differently, so set up all six SMS rows; a message caught twice is counted once.")
                     .font(.subheadline).foregroundStyle(Brand.muted)
 
                 ForEach(items, id: \.kind) { connectCard($0) }
 
                 Card(color: Brand.secondaryContainer) {
                     Label("What gets saved", systemImage: "lock.shield").font(.subheadline.weight(.semibold))
-                    Text("Each message or email is checked in memory on this iPhone. OTPs, promotions, newsletters and personal messages are dropped without being saved. Only a bank transaction or an order confirmation is kept. Nothing goes over the internet.")
+                    Text("Each message or email is checked in memory on this iPhone. OTPs, promotions, newsletters and personal messages are dropped without being saved. Only a bank transaction, a credit-card bill or limit, or an order confirmation is kept. Nothing goes over the internet.")
                         .font(.footnote)
                 }
                 Card {

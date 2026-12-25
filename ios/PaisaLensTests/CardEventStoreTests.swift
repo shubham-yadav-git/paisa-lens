@@ -91,6 +91,31 @@ final class CardEventStoreTests: XCTestCase {
         XCTAssertEqual(repo.cardEvents.count, 2)
     }
 
+    func testForeignSpendWithLimitStillGoesToSkipped() throws {
+        let repo = try Repository(store: nil)
+        let usd = "USD 11.80 spent on ICICI Bank Card XX4002 on 20-Oct-26 at OPENAI. Avl Lmt: INR 98,000.00"
+        XCTAssertEqual(MessageIngest.logLive(.init(sender: "AD-ICICIT", text: usd, timestamp: t0), into: repo), .unparsed)
+        XCTAssertEqual(repo.openUnparsed.count, 1)
+        XCTAssertEqual(repo.allCardEvents.first?.type, .LIMIT)
+        let res = MessageIngest.parsePasted(usd)
+        XCTAssertEqual(res.unparsed.count, 1)
+        XCTAssertEqual(res.cards.count, 1)
+    }
+
+    func testZeroStatementsAMonthApartAreBothKept() throws {
+        let repo = try Repository(store: nil)
+        let nil0 = "Dear Customer, statement for ICICI Bank Credit Card XX4002 has been generated. Total amount due is Rs 0.00. No payment is required."
+        XCTAssertTrue(repo.addCardEvent(CardAlerts.parse(sender: "AD-ICICIT", body: nil0, timestamp: t0)!))
+        XCTAssertTrue(repo.addCardEvent(CardAlerts.parse(sender: "AD-ICICIT", body: nil0, timestamp: t0 + 30 * 86_400_000)!))
+    }
+
+    func testPastedStatementWithFutureDueDate() {
+        let zone = TimeZone(identifier: "Asia/Kolkata")!
+        let now = EpochDay.ms(EpochDay.of(year: 2026, month: 12, day: 25), hour: 12, zone: zone)
+        let e = MessageIngest.parsePasted(statementSms, now: now, zone: zone).cards.first
+        XCTAssertEqual(e.map { EpochDay.from(ms: $0.timestamp, zone: zone) }, EpochDay.of(year: 2026, month: 12, day: 21))
+    }
+
     func testNoSenderUsesIssuerFromText() {
         let e = MessageIngest.cardEvent(sender: nil, body: statementSms, timestamp: t0)
         XCTAssertEqual(e?.issuer, "HDFC")

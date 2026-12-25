@@ -19,6 +19,7 @@ struct OverviewView: View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 BrandHeader()
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         MonthSwitcher()
@@ -48,7 +49,7 @@ struct OverviewView: View {
                                 StatTile(label: "Refunds", value: Amounts.format(summary.refundsPaise), accent: Brand.primary)
                             }
 
-                            MoneySection()
+                            MoneySection().id("money")
 
                             if !reviews.isEmpty {
                                 Button { showReview = true } label: {
@@ -112,13 +113,17 @@ struct OverviewView: View {
                     }
                     .padding(.horizontal, 16).padding(.bottom, 24)
                 }
+                .onAppear {
+                    if model.demoScreen == "money" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("money", anchor: .top) } }
+                }
+                }
             }
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showReview) { NavigationStack { ReviewView() } }
             .moneyDestinations()
             .onAppear {
-                if let s = model.demoScreen { path = MoneyRoute.from(s); model.demoScreen = nil }
+                if let s = model.demoScreen, !MoneyRoute.from(s).isEmpty { path = MoneyRoute.from(s); model.demoScreen = nil }
             }
         }
     }

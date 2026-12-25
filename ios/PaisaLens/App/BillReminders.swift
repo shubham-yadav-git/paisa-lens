@@ -29,17 +29,19 @@ enum BillReminders {
         let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(ReminderPlan.PREFIX) }
         let stale = pending.filter { !wanted.contains($0) }
         if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
-        for r in plan {
-            let content = UNMutableNotificationContent()
-            content.title = r.title
-            content.body = r.body
-            content.sound = .default
-            var comps = EpochDay.components(r.day, hour: r.hour)
-            comps.timeZone = zone
-            let req = UNNotificationRequest(identifier: r.id, content: content,
-                                            trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
-            try? await center.add(req)
-        }
+        for r in plan { try? await center.add(request(for: r, zone: zone)) }
+    }
+
+    /// One-shot calendar trigger at `r.hour`:00 local time on `r.day`.
+    nonisolated static func request(for r: PlannedReminder, zone: TimeZone = .current) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = r.title
+        content.body = r.body
+        content.sound = .default
+        var comps = EpochDay.components(r.day, hour: r.hour)
+        comps.timeZone = zone
+        return UNNotificationRequest(identifier: r.id, content: content,
+                                     trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
     }
 
     /// Toggle off / wipe: remove every pending (and, on wipe, delivered) reminder of ours.

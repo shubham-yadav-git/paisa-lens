@@ -283,7 +283,7 @@ final class Repository: ObservableObject {
         let dup = cardEvents.values.contains { o in
             if o.rawHash == e.rawHash { return true }
             guard o.type == e.type, o.cardLast4 == e.cardLast4, o.amountPaise == e.amountPaise else { return false }
-            if e.type == .STATEMENT { return o.dueDate == e.dueDate && o.minDuePaise == e.minDuePaise && abs(o.timestamp - e.timestamp) <= 45 * 86_400_000 }
+            if e.type == .STATEMENT, let due = e.dueDate { return o.dueDate == due && abs(o.timestamp - e.timestamp) <= 45 * 86_400_000 }
             return abs(o.timestamp - e.timestamp) <= 36 * 3_600_000
         }
         if dup { return false }

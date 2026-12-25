@@ -120,7 +120,7 @@ struct LogEmailIntent: AppIntent {
 /// When each Shortcuts automation last ran, so the setup screen can show it's connected.
 /// Only a timestamp per automation is kept, never the message.
 enum Connections {
-    enum Kind: String, CaseIterable { case debited, credited, spent, sent, due, email }
+    enum Kind: String, CaseIterable { case debited, credited, spent, sent, due, received, email }
 
     static func lastRun(_ k: Kind) -> Date? {
         let t = UserDefaults.standard.double(forKey: "conn.\(k.rawValue)")
@@ -134,7 +134,7 @@ enum Connections {
     /// The Message automations are keyed on these words, so the text says which one ran.
     static func noteSms(_ text: String, at ms: Int64) {
         let t = text.lowercased()
-        for k in [Kind.debited, .credited, .spent, .sent, .due] where t.contains(k.rawValue) { note(k, at: ms) }
+        for k in [Kind.debited, .credited, .spent, .sent, .due, .received] where t.contains(k.rawValue) { note(k, at: ms) }
     }
 
     static func reset() { Kind.allCases.forEach { UserDefaults.standard.removeObject(forKey: "conn.\($0.rawValue)") } }

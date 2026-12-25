@@ -30,6 +30,7 @@ struct PrivacyView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 BrandHeader()
+                ScrollViewReader { proxy in
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
@@ -68,7 +69,7 @@ struct PrivacyView: View {
                     Section("Reminders") {
                         Toggle(isOn: Binding(get: { model.billReminders }, set: { model.setBillReminders($0) })) {
                             row("bell.badge", "Bill reminders", "3 days and 1 day before a card bill is due, and the day before a regular payment of ₹100 or more. Local notifications, scheduled on this iPhone.")
-                        }.tint(Brand.teal)
+                        }.tint(Brand.teal).id("reminders")
                     }
 
                     Section("Security") {
@@ -89,6 +90,10 @@ struct PrivacyView: View {
                     }
                 }
                 .foregroundStyle(.primary)
+                .onAppear {
+                    if model.demoScreen == "reminders" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("reminders", anchor: .center) } }
+                }
+                }
             }
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
