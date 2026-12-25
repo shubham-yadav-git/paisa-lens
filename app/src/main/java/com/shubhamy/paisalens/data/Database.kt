@@ -115,6 +115,7 @@ interface TxnDao {
     @Query("SELECT EXISTS(SELECT 1 FROM deleted_hashes WHERE rawHash IN (:hashes))") suspend fun anyDeleted(hashes: List<String>): Boolean
     @Query("DELETE FROM deleted_hashes WHERE rawHash IN (:hashes)") suspend fun removeDeletedHashes(hashes: List<String>)
     @Query("SELECT * FROM deleted_hashes") suspend fun deletedHashes(): List<DeletedHashEntity>
+    @Query("SELECT rawHash FROM deleted_hashes WHERE rawHash >= :lo AND rawHash < :hi") suspend fun deletedKeysBetween(lo: String, hi: String): List<String>
 
     // dismissals
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putDismissal(d: DismissalEntity)

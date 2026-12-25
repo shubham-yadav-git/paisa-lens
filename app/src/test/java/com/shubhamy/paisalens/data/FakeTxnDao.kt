@@ -78,6 +78,7 @@ class FakeTxnDao : TxnDao {
     override suspend fun anyDeleted(hashes: List<String>) = hashes.any { it in tombstones }
     override suspend fun removeDeletedHashes(hashes: List<String>) { hashes.forEach { tombstones.remove(it) } }
     override suspend fun deletedHashes() = tombstones.values.toList()
+    override suspend fun deletedKeysBetween(lo: String, hi: String) = tombstones.keys.filter { it >= lo && it < hi }
     override suspend fun putDismissal(d: DismissalEntity) { dismissalRows[d.key] = d }
     override suspend fun deleteDismissal(key: String) { dismissalRows.remove(key) }
     override suspend fun dismissal(key: String) = dismissalRows[key]

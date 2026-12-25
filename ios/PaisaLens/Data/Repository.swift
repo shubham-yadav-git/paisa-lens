@@ -243,6 +243,11 @@ final class Repository: ObservableObject {
         // Deleted by the user: the same SMS / statement row / email read again stays deleted.
         if deletedHashes[record.rawHash] != nil { return .DUPLICATE }
         if hashExists(record.rawHash) || isSameMessageSeen(record) { return .DUPLICATE }
+        // A copy of a deleted payment from another source (statement row, email receipt).
+        let pre = DeletedPayments.keyPrefix(amountPaise: record.amountPaise)
+        let ghosts = deletedHashes.keys.filter { $0.hasPrefix(pre) }.sorted().enumerated()
+            .compactMap { DeletedPayments.decode($0.element, ghostId: -Int64($0.offset + 1)) }
+        if DeletedPayments.matches(record, ghosts, zone: zone) { return .DUPLICATE }
         let window: Int64 = 2 * 86_400_000
         let nr = record.ref.map(Matcher.normRef)
         let near = (txnIdsByAmount[record.amountPaise] ?? []).compactMap { txns[$0] }.filter { abs($0.timestamp - record.timestamp) <= window }
@@ -501,6 +506,13 @@ final class Repository: ObservableObject {
                     deletedHashes[h] = now; dirtyDeletedHash.insert(h); added.append(h)
                 }
                 removeRec(r.id)
+            }
+            for t in gone {
+                let ps = recs.filter { $0.txnId == t.id }.map(\.p)
+                if let k = DeletedPayments.encode(amountPaise: t.amountPaise, direction: t.direction, kind: t.kind, timestamp: t.timestamp, records: ps),
+                   deletedHashes[k] == nil {
+                    deletedHashes[k] = now; dirtyDeletedHash.insert(k); added.append(k)
+                }
             }
             for rv in revs { reviews[rv.id] = nil; dirtyRev.insert(rv.id) }
             for t in gone { deleteTxn(t.id) }

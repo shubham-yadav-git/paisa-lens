@@ -120,7 +120,7 @@ final class CardEventStoreTests: XCTestCase {
         assertVersion2Tables()
         let again = try Repository(store: try SQLiteStore(url: dbURL))
         XCTAssertEqual(again.dismissals["acct:1234"]?.kind, .HIDE_ACCOUNT)
-        XCTAssertEqual(again.deletedHashes.count, 2) // the SMS hash and its pasted-text alias
+        XCTAssertEqual(again.deletedHashes.count, 3) // the SMS hash, its pasted-text alias and the deleted payment
         XCTAssertEqual(again.allCardEvents.count, 1)
     }
 

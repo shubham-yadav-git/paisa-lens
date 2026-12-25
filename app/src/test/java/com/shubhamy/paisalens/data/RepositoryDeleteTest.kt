@@ -35,8 +35,9 @@ class RepositoryDeleteTest {
         assertEquals(Outcome.DELETED, repo.ingest(sms("AD-HDFCBK", netflix, t0 + 40_000)))
         assertEquals(1, repo.ingestAll(listOf(r))[Outcome.DELETED])
         assertTrue(dao.txns.isEmpty())
-        // The same text well past the redelivery window is a new payment.
-        assertEquals(Outcome.ADDED, repo.ingest(sms("AD-HDFCBK", netflix, t0 + 31 * 60_000)))
+        // The same text well past the redelivery window still carries the same UPI reference, so it
+        // is the same (deleted) payment, not a new one.
+        assertEquals(Outcome.DELETED, repo.ingest(sms("AD-HDFCBK", netflix, t0 + 31 * 60_000)))
         // A different payment from the same sender still comes in.
         assertEquals(Outcome.ADDED, repo.ingest(sms("AD-HDFCBK", netflix.replace("649.00", "199.00").replace("436512340007", "436512340099"), t0 + 60_000)))
     }
@@ -129,5 +130,66 @@ class RepositoryDeleteTest {
         assertTrue("card:5678" in dao.dismissalRows)
         repo.undismiss("card:5678")
         assertFalse("card:5678" in dao.dismissalRows)
+    }
+
+    // ---- deleted payments: copies from other sources stay deleted ----
+
+    @Test fun statementRowOfADeletedSmsPaymentIsSkipped() = runBlocking {
+        repo.ingest(sms("AD-HDFCBK", netflix))
+        repo.delete(dao.txns.keys.toList())
+        // Next month's statement has the same payment (same day, amount, account, reference).
+        val csv = "Date,Narration,Withdrawal,Deposit\n24/12/2026,UPI-NETFLIX-436512340007,649.00,\n24/12/2026,UPI-ZEPTO-436512345000,99.00,\n"
+        val out = repo.ingestAll(StatementImporter.import("dec.csv", csv, "1234", zone).records)
+        assertEquals(1, out[Outcome.DELETED])
+        assertEquals(1, out[Outcome.ADDED])
+        assertEquals(listOf(99_00L), dao.txns.values.map { it.amountPaise })
+    }
+
+    @Test fun statementRowWithoutReferenceMatchesByDayAmountAccountAndName() = runBlocking {
+        repo.ingest(sms("AD-HDFCBK", netflix))
+        repo.delete(dao.txns.keys.toList())
+        val csv = "Date,Narration,Withdrawal,Deposit\n24/12/2025,POS NETFLIX COM,649.00,\n27/12/2025,POS NETFLIX COM,649.00,\n"
+        val out = repo.ingestAll(StatementImporter.import("dec.csv", csv, "1234", zone).records)
+        assertEquals("same day: the deleted payment", 1, out[Outcome.DELETED])
+        assertEquals("three days later: a different payment", 1, out[Outcome.ADDED])
+    }
+
+    @Test fun samePaymentFromNotificationAfterDeleteIsSkippedButOtherAmountsAreNot() = runBlocking {
+        repo.ingest(sms("AD-HDFCBK", netflix))
+        repo.delete(dao.txns.keys.toList())
+        fun notif(amount: Long, ts: Long) = ParsedRecord(Source.NOTIFICATION, "com.phonepe.app", ts, amount, Direction.DEBIT,
+            channel = Channel.UPI, counterparty = "Netflix", rawHash = "n$amount$ts", raw = "Paid to Netflix")
+        assertEquals(Outcome.DELETED, repo.ingest(notif(649_00, t0 + 60_000)))
+        assertEquals(Outcome.ADDED, repo.ingest(notif(199_00, t0 + 60_000)))
+        assertEquals(Outcome.ADDED, repo.ingest(notif(649_00, t0 + 86_400_000)))
+    }
+
+    @Test fun undoForgetsTheDeletedPayment() = runBlocking {
+        repo.ingest(sms("AD-HDFCBK", netflix))
+        val d = repo.delete(dao.txns.keys.toList())!!
+        assertTrue(d.tombstones.any { it.startsWith(DeletedPayments.PREFIX) })
+        repo.undoDelete(d)
+        assertTrue(dao.tombstones.keys.none { it.startsWith(DeletedPayments.PREFIX) })
+        val csv = "Date,Narration,Withdrawal,Deposit\n24/12/2026,UPI-NETFLIX-436512340007,649.00,\n"
+        assertEquals(1, repo.ingestAll(StatementImporter.import("dec.csv", csv, "1234", zone).records)[Outcome.MERGED])
+    }
+
+    @Test fun deletedPaymentKeyRoundTrips() {
+        val r = ParsedRecord(Source.SMS, "AD-HDFCBK", t0, 649_00, Direction.DEBIT, Kind.PAYMENT, ref = "436512340007",
+            accountLast4 = "1234", counterparty = "Café, Nétflix | ₹", rawHash = "h", raw = "x")
+        val key = DeletedPayments.encode(649_00, Direction.DEBIT, Kind.PAYMENT, t0, listOf(r))!!
+        val (lo, hi) = DeletedPayments.range(649_00)
+        assertTrue(key >= lo && key < hi)
+        assertFalse(key >= DeletedPayments.range(6_490).first && key < DeletedPayments.range(6_490).second)
+        val c = DeletedPayments.decode(key, -1)!!
+        assertEquals(649_00L, c.amountPaise)
+        assertEquals("Café, Nétflix | ₹", c.records.single().counterparty)
+        assertEquals("436512340007", c.records.single().ref)
+        assertEquals("1234", c.records.single().accountLast4)
+        assertNull(DeletedPayments.decode("sms~abc", -1))
+        // Same text as iOS for the same payment, so backups move between phones.
+        assertEquals("pay~1|64900|DEBIT|PAYMENT|1766550000000|SMS,1766550000000,436512340007,1234,436166c3a9,1",
+            DeletedPayments.encode(649_00, Direction.DEBIT, Kind.PAYMENT, t0, listOf(r.copy(counterparty = "Café"))))
+        assertNull(DeletedPayments.encode(1, Direction.DEBIT, Kind.PAYMENT, t0, listOf(r.copy(source = Source.MANUAL))))
     }
 }

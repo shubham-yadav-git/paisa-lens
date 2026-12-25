@@ -37,6 +37,10 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     private suspend fun ingestLocked(record: ParsedRecord): Outcome {
         if (dao.anyDeleted(tombstoneChecks(record))) return Outcome.DELETED
         if (dao.hashExists(record.rawHash)) return Outcome.DUPLICATE
+        // A copy of a deleted payment from another source (statement row, email receipt).
+        val (lo, hi) = DeletedPayments.range(record.amountPaise)
+        val ghosts = dao.deletedKeysBetween(lo, hi).mapIndexedNotNull { i, k -> DeletedPayments.decode(k, -(i + 1L)) }
+        if (DeletedPayments.matches(record, ghosts)) return Outcome.DELETED
         val window = 2 * 86_400_000L
         val near = dao.near(record.amountPaise, record.timestamp - window, record.timestamp + window)
         val byRef = record.ref?.let { dao.withRef(Matcher.normRef(it)) }.orEmpty()
@@ -211,7 +215,11 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             val linked = dao.linkedTo(idList).filter { it.id !in idSet }
             val reviews = dao.reviewsFor(idList)
             val now = clock()
-            val tombstones = records.flatMap { tombstonesOf(it) }.distinct()
+            val byTxn = records.groupBy { it.txnId }
+            val payments = txns.mapNotNull { t ->
+                DeletedPayments.encode(t.amountPaise, t.direction, t.kind, t.timestamp, byTxn[t.id].orEmpty().map { it.toParsed() })
+            }
+            val tombstones = (records.flatMap { tombstonesOf(it) } + payments).distinct()
             dao.putDeletedHashes(tombstones.map { DeletedHashEntity(it, now) })
             if (reviews.isNotEmpty()) dao.deleteReviews(reviews.map { it.id })
             dao.deleteRecordsOf(idList)
