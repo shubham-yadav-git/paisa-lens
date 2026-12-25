@@ -260,21 +260,42 @@ final class StatementAccountColumnTests: XCTestCase {
         XCTAssertEqual(repo.ingestAll(parse(csv))[.DUPLICATE], 4)
     }
 
-    /// Rows imported before the account column was read have no account; the other accounts are
-    /// known from elsewhere. Recomputing must not call the row's own account a destination.
-    func testRecomputeOverOldRowsLeavesNoTransfer() throws {
-        let old = parse(csv).map { r in
+    /// Rows imported before the account column was read have no account and were stored as
+    /// transfers. The upgrade puts them back, and importing the file again adds nothing.
+    func testUpgradeRecategorisesOldRowsAndReimportAddsNothing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pl-csv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("db.sqlite")
+        var repo: Repository? = try Repository(store: try SQLiteStore(url: url), zone: zone)
+        for l4 in ["1111", "2222"] { repo!.saveAccount(AccountRow(key: AccountKeys.key(l4), last4: l4, type: .SAVINGS, createdAt: 0)) }
+        // As the old importer made them: no account, and none in the row's hash.
+        _ = repo!.ingestAll(parse(csv).map { r in
             var x = r
             x.accountLast4 = nil
-            x.rawHash = "old-" + x.rawHash
+            x.rawHash = rawHashOf(.STATEMENT, "", r.timestamp, r.raw.lowercased())
             return x
+        })
+        repo!.detachStore()
+        repo = nil
+
+        let store = try SQLiteStore(url: url)
+        for var t in try store.all("txn", as: TxnEntity.self) {
+            t.category = .TRANSFER
+            try store.put("txn", id: t.id, t)
         }
-        let fresh = try Repository(store: nil, zone: zone)
-        _ = fresh.ingestAll(old)
-        for l4 in ["1111", "2222"] { fresh.saveAccount(AccountRow(key: AccountKeys.key(l4), last4: l4, type: .SAVINGS, createdAt: 0)) }
-        fresh.recomputeAccountRules()
-        XCTAssertEqual(fresh.txns.count, 4)
-        XCTAssertTrue(fresh.allTxns.allSatisfy { $0.accountLast4 == nil && $0.category != .TRANSFER }, "\(fresh.allTxns.map(\.category))")
+        try store.setValue(Repository.RULES_KEY, 1)
+        store.close()
+
+        let after = try Repository(store: try SQLiteStore(url: url), zone: zone)
+        XCTAssertEqual(after.txns.count, 4)
+        XCTAssertTrue(after.allTxns.allSatisfy { $0.accountLast4 == nil && $0.category != .TRANSFER }, "\(after.allTxns.map(\.category))")
+        XCTAssertTrue(after.allTxns.filter { $0.direction == .CREDIT }.allSatisfy { $0.category == .INCOME })
+        for t in after.allTxns {
+            XCTAssertFalse(Explain.transaction(t.id, after).contains { $0.text.lowercased().contains("transfer") })
+        }
+        XCTAssertEqual(after.ingestAll(parse(csv))[.DUPLICATE], 4)
+        XCTAssertEqual(after.txns.count, 4)
     }
 
     func testOnlyTransferContextNamesAnotherAccount() throws {
@@ -287,6 +308,7 @@ final class StatementAccountColumnTests: XCTestCase {
         XCTAssertEqual(named("NEFT/XX2222/ref"), "2222")
         XCTAssertEqual(named("row", ["Self transfer to Kotak Mahindra Bank XX2222"]), "2222")
         XCTAssertNil(named("2026-11-02,Paid to RAM,Debit,XXXXXXXX2222,450.00"), "a cell of its own")
+        XCTAssertNil(named("2026-11-02,Paid to RAM,Kotak Bank XX2222,450.00"), "'to' is in another cell")
         XCTAssertNil(named("Paid to RAVI by State Bank of India XX1111"))
         XCTAssertNil(named("Rs.5 debited from A/c XX2222"))
         XCTAssertNil(named("POS PURCHASE XX2222"))

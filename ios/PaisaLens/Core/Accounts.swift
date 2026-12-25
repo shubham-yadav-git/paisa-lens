@@ -357,14 +357,16 @@ enum AccountRules {
     /// Where the masked number at `range` sits in a raw message or statement row. A number filling
     /// a whole CSV cell is the row's own account, and one after "by" / "from" is who paid: neither
     /// names another account. `needsWord`: a transfer word must come before it.
-    private static func namesDestination(_ text: String, _ range: NSRange, needsWord: Bool) -> Bool {
+    private static func namesDestination(_ text: String, _ range: NSRange, statement: Bool, needsWord: Bool) -> Bool {
         let s = text as NSString
         let before = s.substring(to: range.location), after = s.substring(from: range.location + range.length)
         let pad = CharacterSet(charactersIn: " \"")
         let left = before.trimmingCharacters(in: pad).last, right = after.trimmingCharacters(in: pad).first
         if left.map(CELL_SEPARATORS.contains) ?? true && right.map(CELL_SEPARATORS.contains) ?? true { return false }
-        let window = String(before.suffix(CONTEXT_CHARS))
-        guard let word = CONTEXT_WORDS.findAll(window).last?.g(1).lowercased() else { return !needsWord }
+        var window = before.suffix(CONTEXT_CHARS)
+        // A word in the previous cell of a statement row says nothing about this one.
+        if statement, let cut = window.lastIndex(where: CELL_SEPARATORS.contains) { window = window[window.index(after: cut)...] }
+        guard let word = CONTEXT_WORDS.findAll(String(window)).last?.g(1).lowercased() else { return !needsWord }
         return word != "by" && word != "from"
     }
 
@@ -385,7 +387,7 @@ enum AccountRules {
             for m in MASKED.findAll(x.raw) {
                 guard let r = other(m.g(1)) else { continue }
                 let lender = r.type == .LOAN || r.type == .CREDIT_CARD
-                if namesDestination(x.raw, m.range, needsWord: !lender || (own == nil && x.statement)) { return r }
+                if namesDestination(x.raw, m.range, statement: x.statement, needsWord: !lender || (own == nil && x.statement)) { return r }
             }
         }
         for t in counterparties {
