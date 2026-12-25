@@ -539,7 +539,14 @@ final class AppModel: ObservableObject {
         ])
     }
 
+    /// A PDF import that needs explaining: the lines left out, and for a statement that didn't read, a
+    /// masked layout report the user can copy and send to the developer themselves. Kept in memory only.
+    struct ImportIssue: Equatable { var lines: [String]; var layoutReport: String? }
+    @Published var importIssue: ImportIssue?
+
     func importFile(_ url: URL, accountLast4: String?, password: String? = nil) -> ImportResult {
+        importIssue = nil
+        var notice: String? = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
             if scoped { url.stopAccessingSecurityScopedResource() }
@@ -553,12 +560,19 @@ final class AppModel: ObservableObject {
         if url.pathExtension.lowercased() == "pdf" {
             switch PdfText.extract(url, password: password) {
             case .locked: return .needsPassword
-            case .failed: return .message("Couldn't read that PDF.")
+            case .failed:
+                importIssue = ImportIssue(lines: [], layoutReport: LayoutReport.build(
+                    text: "", pages: PdfText.pageCount(url), reader: "none", rows: 0, skipped: ["no text in PDF": 1], totals: "none"))
+                return .message(ImportNotice.UNREADABLE_PDF)
             case .text(let t):
                 report = PdfStatementParser.parse(fileName: name, text: t, accountLast4: acct)
-                if report.records.isEmpty {
-                    return .message("No transactions found in this PDF. If your bank offers a CSV or Excel download, import that instead.")
+                notice = ImportNotice.message(report)
+                if notice != nil || ImportNotice.needsReport(report) {
+                    importIssue = ImportIssue(
+                        lines: report.skippedLines + report.statusLines,
+                        layoutReport: ImportNotice.needsReport(report) ? LayoutReport.of(text: t, pages: PdfText.pageCount(url), report) : nil)
                 }
+                if report.records.isEmpty { return .message(notice ?? ImportNotice.NOTHING) }
             }
         } else if url.pathExtension.lowercased() == "plb" {
             return .backup(url)
@@ -582,7 +596,8 @@ final class AppModel: ObservableObject {
         }
         var counts = repo.ingestAll(fresh)
         if fresh.count < report.records.count { counts[.DUPLICATE, default: 0] += report.records.count - fresh.count }
-        let msg = Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil])
+        var msg = Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil])
+        if let notice { msg += ". " + notice }
         // Kept even when every row was already there, so the report can be reopened.
         if let id = saveStatementImport(report, fileName: name, accountLast4: acct) { return .statement(msg, id) }
         return .message(msg)

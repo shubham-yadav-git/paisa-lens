@@ -151,7 +151,7 @@ object GooglePayReader {
     // ---- header totals ----
 
     private val TOTAL_LABEL = rx("(?<![A-Za-z])(Sent|Received)(?![A-Za-z])")
-    private val TOTAL_FILLER = rx("Transaction ?statement ?period|(?<![A-Za-z])(?:Total|Money|Amount)(?![A-Za-z])|[:|,()&+\\-−–]")
+    private val TOTAL_FILLER = rx("Transaction ?statement ?period|(?<![A-Za-z])(?:Total|Money|Amount)(?![A-Za-z])|[|,():&+\\-−–]")
     private val TOTAL_AMOUNT = rx("(?:₹|₨|`|Ò|\uFFFD|\\?|(?<![A-Za-z])(?:Rs\\.?|INR))? ?($NUM)")
 
     /** "Sent ₹X" / "Received ₹Y" above the table, in any of the ways the two columns get extracted. */

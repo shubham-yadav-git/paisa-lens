@@ -12,6 +12,24 @@ enum StatementImporter {
         /// Opening / closing balance: printed on the statement, else from the first / last running balance.
         var openingPaise: Int64? = nil
         var closingPaise: Int64? = nil
+        // Filled by the PDF readers.
+        var reader: String = ""
+        /// Payments marked failed, pending and the like: they moved no money.
+        var skippedStatus: Int = 0
+        var statusLines: [String] = []
+        var skipReasons: [String: Int] = [:]
+        var notEnglish: Bool = false
+        /// The totals printed on a Google Pay statement, and what the rows read add up to on the same
+        /// basis (no self transfers).
+        var expectedSentPaise: Int64? = nil
+        var expectedReceivedPaise: Int64? = nil
+        var readSentPaise: Int64 = 0
+        var readReceivedPaise: Int64 = 0
+
+        var sumMismatch: Bool {
+            (expectedSentPaise != nil && expectedSentPaise != readSentPaise)
+                || (expectedReceivedPaise != nil && expectedReceivedPaise != readReceivedPaise)
+        }
     }
 
     /// Statement rows have no reliable time of day; we place them at noon local time.
