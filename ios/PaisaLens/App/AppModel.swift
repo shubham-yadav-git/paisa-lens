@@ -555,8 +555,9 @@ final class AppModel: ObservableObject {
     static func showsAIActions(enabled: Bool, reader: MessageReader) -> Bool { enabled && reader.isAvailable() }
     var showsAIActions: Bool { Self.showsAIActions(enabled: aiEnabled, reader: aiReader) }
 
-    func addAIRead(_ r: ParsedRecord, unparsedId: Int64) {
-        let o = repo.addAIRead(r, unparsedId: unparsedId)
+    /// `markAI` false: values the user typed after a rejected / failed reading (no "AI" badge).
+    func addAIRead(_ r: ParsedRecord, unparsedId: Int64, markAI: Bool = true) {
+        let o = repo.addAIRead(r, unparsedId: unparsedId, markAI: markAI)
         aiQueue.forget(unparsedId)
         status = o == .DUPLICATE ? "Already there: matched an existing transaction" : (o == .MERGED ? "Matched an existing transaction" : "Added")
     }
@@ -671,7 +672,7 @@ final class AppModel: ObservableObject {
         Task { await BillReminders.removeAll(delivered: true) }
         if !isDemo { UserDefaults.standard.removeObject(forKey: BillReminders.enabledKey) }
         billReminders = true
-        aiQueue.cancel()
+        aiQueue.reset()
         if !isDemo { UserDefaults.standard.removeObject(forKey: Self.AI_KEY) }
         aiEnabled = true
         (try? Spool.default())?.clear()

@@ -87,7 +87,7 @@ enum AIValidation: Equatable {
     var record: ParsedRecord? { if case .accepted(let r) = self { return r }; return nil }
 
     static let MIN_CONFIDENCE_WITHOUT_WORD = 0.8
-    private static let NUMBER = Rx(#"(?<![\d.])"# + Amounts.NUM)
+    private static let NUMBER = Rx(#"(?<!\d)(?<!\d\.)"# + Amounts.NUM)
 
     /// Accepts only if every rule of the spec holds. `rawHash` / `sender` / `timestamp`: the
     /// skipped message's, so the record goes through normal ingest as that message.

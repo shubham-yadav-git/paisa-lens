@@ -183,6 +183,7 @@ struct RestoreBackupSection: View {
                 do {
                     let data = try Data(contentsOf: url)
                     try Backup.restore(data, passphrase: pass, into: repo)
+                    model.aiQueue.reset()
                     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
                     model.undo = nil
                     model.status = "Backup restored: \(repo.txns.count) transactions."
@@ -379,13 +380,15 @@ struct AIEditView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") {
                     guard let p = StatementImporter.money(amount).map(abs), p > 0 else { return }
+                    // The text's own ref / balance, so it still merges with an alert already captured.
                     var r = start ?? ParsedRecord(source: .SMS, sender: unparsed.sender, timestamp: unparsed.timestamp, amountPaise: p,
-                                                  direction: direction, rawHash: unparsed.rawHash, raw: unparsed.body)
+                                                  direction: direction, ref: SmsParser.ref(unparsed.body),
+                                                  balancePaise: SmsParser.balance(unparsed.body), rawHash: unparsed.rawHash, raw: unparsed.body)
                     r.amountPaise = p; r.direction = direction
                     r.counterparty = merchant.trimmed.isEmpty ? nil : merchant.trimmed
                     r.accountLast4 = AccountKeys.validLast4(last4) ? String(last4.suffix(4)) : nil
                     r.timestamp = Clock.ms(date)
-                    model.addAIRead(r, unparsedId: unparsed.id)
+                    model.addAIRead(r, unparsedId: unparsed.id, markAI: start != nil)
                     dismiss()
                 }.disabled((StatementImporter.money(amount) ?? 0) == 0)
             }

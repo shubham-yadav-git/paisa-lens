@@ -869,11 +869,11 @@ final class Repository: ObservableObject {
     /// transfers, tombstones), the skipped message leaves the list, and the record is marked as
     /// read by AI when it was actually stored.
     @discardableResult
-    func addAIRead(_ r: ParsedRecord, unparsedId: Int64?, now: Int64 = Clock.nowMs()) -> Outcome {
+    func addAIRead(_ r: ParsedRecord, unparsedId: Int64?, markAI: Bool = true, now: Int64 = Clock.nowMs()) -> Outcome {
         write {
             let o = ingestLocked(r)
             applyRulesAfterIngest()
-            if o != .DUPLICATE && recHashCount[r.rawHash] != nil { aiRecords[r.rawHash] = now; dirtyAI.insert(r.rawHash) }
+            if markAI && o != .DUPLICATE && recHashCount[r.rawHash] != nil { aiRecords[r.rawHash] = now; dirtyAI.insert(r.rawHash) }
             if let id = unparsedId, var u = unparsed[id] { u.dismissed = true; unparsed[id] = u; dirtyUnp.insert(id) }
             return o
         }

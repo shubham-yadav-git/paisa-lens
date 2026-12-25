@@ -50,6 +50,11 @@ final class OnDeviceAITests: XCTestCase {
         XCTAssertEqual(r.rawHash, rawHashOf(.SMS, "AD-HDFCBK", t0, debitText))
         // Currency written by the model is fine.
         XCTAssertEqual(validate(cand("Rs. 1250"), debitText).record?.amountPaise, 1_250_00)
+        // No space after "Rs." (very common): the number still reads.
+        let tight = "Rs.450.00 debited from a/c XX1234 to SWIGGY. Rs.1,250 earlier"
+        XCTAssertEqual(validate(cand("Rs.450.00"), tight).record?.amountPaise, 450_00)
+        XCTAssertEqual(validate(cand("Rs.1,250"), tight).record?.amountPaise, 1_250_00)
+        XCTAssertEqual(validate(cand("INR.450"), tight).record?.amountPaise, 450_00)
         XCTAssertEqual(AIValidation.preview(r, book: .empty), "₹1,250 to Swiggy · debit · ••1234 · 24 Dec")
     }
 
@@ -182,6 +187,55 @@ final class OnDeviceAITests: XCTestCase {
         XCTAssertEqual(q.results[3], .failed)
         q.cancel()
         XCTAssertNotNil(q.results[1], "cancel keeps finished readings")
+    }
+
+    /// A reader that waits, so cancel / restart and reset can be exercised mid-read.
+    struct SlowReader: MessageReader {
+        let answer: AICandidate
+        func availability() -> AIAvailability { .available }
+        func read(text: String, sender: String, timestamp: Int64) async throws -> AICandidate? {
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            return answer
+        }
+    }
+
+    func testQueueCancelThenRestartAndReset() async throws {
+        let list = [UnparsedEntity(id: 1, sender: "AD-HDFCBK", timestamp: t0, body: hinglish, rawHash: "h1"),
+                    UnparsedEntity(id: 2, sender: "AD-HDFCBK", timestamp: t0, body: hinglish, rawHash: "h2")]
+        let slow = SlowReader(answer: cand("450.00", confidence: 0.9))
+        let q = AIReadQueue()
+        q.readAll(list, reader: slow, zone: zone)
+        try await Task.sleep(nanoseconds: 10_000_000)
+        q.cancel()
+        XCTAssertFalse(q.isRunning)
+        // A new run started while the old task is still suspended in `read`.
+        q.readAll(list, reader: slow, zone: zone)
+        try await Task.sleep(nanoseconds: 120_000_000) // the old task resumes here
+        XCTAssertTrue(q.isRunning, "the old task must not clear the new run")
+        XCTAssertNotNil(q.progress)
+        for _ in 0..<200 where q.isRunning { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertFalse(q.isRunning)
+        XCTAssertEqual(q.results.count, 2)
+        // Wipe / restore: nothing survives, including finished readings.
+        q.reset()
+        XCTAssertTrue(q.results.isEmpty)
+        q.read(list[0], reader: slow, zone: zone)
+        q.reset()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(q.results.isEmpty, "a reading in flight at reset is dropped")
+        XCTAssertFalse(q.isRunning)
+    }
+
+    func testUserTypedRecordHasNoBadge() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        repo.addUnparsed(sender: "AD-HDFCBK", timestamp: t0, body: hinglish)
+        let u = try XCTUnwrap(repo.openUnparsed.first)
+        let r = ParsedRecord(source: .SMS, sender: u.sender, timestamp: u.timestamp, amountPaise: 450_00, direction: .DEBIT,
+                             ref: SmsParser.ref(u.body), rawHash: u.rawHash, raw: u.body)
+        XCTAssertEqual(r.ref, "436512349911")
+        XCTAssertEqual(repo.addAIRead(r, unparsedId: u.id, markAI: false), .ADDED)
+        XCTAssertFalse(repo.isAIRead(try XCTUnwrap(repo.allTxns.first?.id)))
+        XCTAssertTrue(repo.aiRecords.isEmpty)
     }
 
     // MARK: storage, backup
