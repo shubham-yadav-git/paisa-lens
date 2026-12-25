@@ -26,7 +26,7 @@ private class DrillPage(val result: DrillResult, val grouped: Map<LocalDate, Lis
 
 /** The transactions behind a tapped number: header with the same total, breakdown chips, day-grouped list. */
 @Composable
-fun DrillDownScreen(vm: AppViewModel, drill: DrillDown, open: (Overlay) -> Unit) {
+fun DrillDownScreen(vm: AppViewModel, drill: TxnFilter, open: (Overlay) -> Unit) {
     val views by vm.views.collectAsState()
     val txns by vm.txns.collectAsState()
     val page by produceState<DrillPage?>(null, views, txns, drill) {
@@ -60,7 +60,7 @@ fun DrillDownScreen(vm: AppViewModel, drill: DrillDown, open: (Overlay) -> Unit)
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     items(r.chips) { c ->
                         AssistChip(onClick = { open(Overlay.Drill(c.drill)) },
-                            label = { Text("${c.label} · ${rupees(c.paise)}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                            label = { Text("${c.label} · ${rupees(c.paise)}", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp)) })
                     }
                 }
             }
@@ -81,17 +81,18 @@ private fun DrillHeader(r: DrillResult) {
             if (d.subtitle.isNotBlank()) Text(d.subtitle, style = MaterialTheme.typography.labelLarge)
             val notCounted = r.rows.size - r.countedCount
             val count = "${r.countedCount} transaction${if (r.countedCount == 1) "" else "s"}"
-            if (d.measure == Measure.FLOW) {
-                // Money in and out, not a net that could be mistaken for the account's balance.
-                Text(count, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("In ${Amounts.format(r.inPaise)} · Out ${Amounts.format(r.outPaise)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (notCounted > 0) Text("$notCounted more not counted (excluded or failed)", style = MaterialTheme.typography.labelMedium,
+            if (d.basis == Basis.FLOW || d.basis == Basis.ALL) {
+                // Labelled so the net isn't read as an account's balance.
+                Text((if (r.totalPaise > 0) "+" else if (r.totalPaise < 0) "−" else "") + Amounts.format(kotlin.math.abs(r.totalPaise)),
+                    style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Text("${d.basis.label} · in ${Amounts.format(r.inPaise)}, out ${Amounts.format(r.outPaise)}", style = MaterialTheme.typography.bodyMedium)
+                Text(count + if (notCounted > 0) " · $notCounted more not counted (excluded or failed)" else "", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
             } else {
                 Text(Amounts.format(r.totalPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                if (d.measure == Measure.NET_SPEND && r.inPaise > 0)
+                if (d.basis == Basis.NET_SPEND && r.inPaise > 0)
                     Text("${Amounts.format(r.outPaise)} spent − ${Amounts.format(r.inPaise)} refunds", style = MaterialTheme.typography.bodyMedium)
-                Text("${d.measure.label} · $count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                Text("${d.basis.label} · $count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
             }
         }
     }
@@ -101,7 +102,7 @@ private fun DrillHeader(r: DrillResult) {
  * Debug screenshots: `-e PLOpen drill:<what>` on the demo launch, resolved once data is loaded
  * through the same summary code the screens use. Returns null for an unknown key.
  */
-fun demoDrill(key: String, views: List<TxnView>, money: MoneySnapshot, month: YearMonth = YearMonth.now()): DrillDown? {
+fun demoDrill(key: String, views: List<TxnView>, money: MoneySnapshot, month: YearMonth = YearMonth.now()): TxnFilter? {
     val ins = Insights()
     val s = ins.summary(views, month)
     val parts = key.split(":")
@@ -114,11 +115,11 @@ fun demoDrill(key: String, views: List<TxnView>, money: MoneySnapshot, month: Ye
         "count" -> s.countDrill
         "cat" -> s.byCategory.getOrNull(n(1))?.let { s.categoryDrill(it.first) }
         "merchant" -> s.topMerchants.getOrNull(n(1))?.let { s.merchantDrill(it.first) }
-        "trend" -> ins.trend(views, month, 6).getOrNull(n(1))?.let { DrillDown.spent(it.first) }
+        "trend" -> ins.trend(views, month, 6).getOrNull(n(1))?.let { TxnFilter.spent(it.first) }
         "insight" -> ins.insights(views, month).getOrNull(n(1))?.drill
         "weekday" -> ins.weekdayDrill(month, java.time.DayOfWeek.of(n(1).coerceIn(1, 7)))
         "hour" -> Insights.TIME_BUCKETS.getOrNull(n(1))?.let { ins.hourDrill(month, it.fromHour, it.toHour, it.label) }
-        "recurring" -> ins.recurring(views).getOrNull(n(1))?.let { DrillDown.merchant(it.merchant) }
+        "recurring" -> ins.recurring(views).getOrNull(n(1))?.let { TxnFilter.merchant(it.merchant) }
         "account" -> (money.balances.accounts + money.balances.mealCards).firstOrNull { it.last4 == parts.getOrNull(1) }?.drill
         "upcoming" -> money.upcoming.filter { !it.isCard }.getOrNull(n(1))?.drill
         "cardcycle" -> money.cards.firstOrNull { it.last4 == parts.getOrNull(1) }?.cycleDrill

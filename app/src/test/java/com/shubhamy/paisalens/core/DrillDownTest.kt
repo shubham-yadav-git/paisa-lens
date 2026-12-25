@@ -51,7 +51,7 @@ class DrillDownTest {
         add(t(ts(2026, 10, 20, 12, 0), 90_000_00, Category.REFUND, "Big Refund", Direction.CREDIT, Kind.REFUND))
     }
 
-    private fun total(d: DrillDown) = d.run(data, zone).totalPaise
+    private fun total(d: TxnFilter) = d.run(data, zone).totalPaise
 
     // ---- TxnFilter ----
 
@@ -68,6 +68,21 @@ class DrillDownTest {
         // Newest first.
         val all = TxnFilter().apply(v, zone)
         assertEquals(all.sortedByDescending { it.timestamp }, all)
+    }
+
+    @Test fun basisAndEdgeRules() {
+        val unknown = listOf(t(ts(2026, 12, 3, 10), 100_00, Category.FOOD, "Unknown"))
+        assertTrue(TxnFilter(merchantKey = Similarity.key("Unknown")).apply(unknown, zone).isEmpty())
+        // hourTo may be 24 (to the end of the day).
+        assertTrue(TxnFilter(hourFrom = 22, hourTo = 24).apply(data, zone).any { it.merchant == "Zomato" })
+        // Basis decides the rows: SPEND drops excluded, failed and transfers; ALL keeps them.
+        val dec = TxnFilter.month(dec, zone)
+        val all = dec.copy(basis = Basis.ALL).apply(data, zone).map { it.merchant }
+        assertTrue(all.containsAll(listOf("Excluded Shop", "Failed Cafe", "Me")))
+        assertTrue(dec.copy(basis = Basis.SPEND).apply(data, zone).none { it.merchant in setOf("Excluded Shop", "Failed Cafe", "Me", "ACME") })
+        assertTrue(dec.copy(basis = Basis.COUNTED).apply(data, zone).none { it.merchant in setOf("Excluded Shop", "Failed Cafe") })
+        val flow = dec.copy(basis = Basis.FLOW).run(data, zone)
+        assertEquals(flow.inPaise - flow.outPaise, flow.totalPaise)
     }
 
     @Test fun monthBoundsAreInclusiveExclusive() {
@@ -117,10 +132,10 @@ class DrillDownTest {
     }
 
     @Test fun trendAndRefundHeavyMonth() {
-        for ((m, v) in ins.trend(data, dec, 6)) assertEquals("trend $m", v, total(DrillDown.spent(m, zone)))
+        for ((m, v) in ins.trend(data, dec, 6)) assertEquals("trend $m", v, total(TxnFilter.spent(m, zone)))
         // October: refunds exceed spending, so both are 0, not negative.
         assertEquals(0L, ins.summary(data, YearMonth.of(2026, 10)).netSpentPaise)
-        assertEquals(0L, total(DrillDown.spent(YearMonth.of(2026, 10), zone)))
+        assertEquals(0L, total(TxnFilter.spent(YearMonth.of(2026, 10), zone)))
     }
 
     @Test fun everyInsightHasMatchingDrill() {
@@ -128,6 +143,8 @@ class DrillDownTest {
         val notes = ins.insights(data, dec)
         assertTrue(notes.size >= 4)
         for (n in notes) assertTrue("${n.title} lists nothing", n.drill.run(data, zone).rows.isNotEmpty())
+        val regular = notes.first { it.title.contains("regular payment") }
+        assertEquals(ins.recurring(data).flatMap { it.ids }.toSet(), regular.drill.run(data, zone).rows.map { it.id }.toSet())
         val top = notes.first { it.title.startsWith("Top merchant") }
         assertEquals(s.topMerchants.first().second, total(top.drill))
         val late = notes.first { it.title.startsWith("Late-night") }
@@ -154,7 +171,7 @@ class DrillDownTest {
     @Test fun recurringRows() {
         val subs = ins.recurring(data)
         val netflix = subs.first { it.merchant == "Netflix" }
-        val r = DrillDown.merchant(netflix.merchant).run(data, zone)
+        val r = TxnFilter.merchant(netflix.merchant).run(data, zone)
         assertEquals(netflix.occurrences, r.rows.size)
         assertEquals(netflix.typicalPaise * netflix.occurrences, r.totalPaise)
     }
@@ -181,13 +198,13 @@ class DrillDownTest {
         val p = d.payments.run(data, zone)
         assertEquals(o.avgPaymentPaise, p.totalPaise / p.countedCount / 100 * 100)
         // Biggest day: its drill has the largest total of the seven.
-        val dayTotals = (1..7).associateWith { total(d.topWeekday!!.copy(filter = d.topWeekday!!.filter.copy(weekday = it))) }
+        val dayTotals = (1..7).associateWith { total(d.topWeekday!!.copy(weekday = it)) }
         assertEquals(o.topWeekday!!.value, dayTotals.maxBy { it.value }.key)
         // Busiest hour by count.
-        val hourCounts = (0..23).associateWith { h -> d.peakHour!!.copy(filter = d.peakHour!!.filter.copy(hourFrom = h, hourTo = (h + 1) % 24)).run(data, zone).countedCount }
+        val hourCounts = (0..23).associateWith { h -> d.peakHour!!.copy(hourFrom = h, hourTo = (h + 1) % 24).run(data, zone).countedCount }
         assertEquals(o.peakHour, hourCounts.maxBy { it.value }.key)
         // Late night share of timed spending.
-        val timed = (0..23).sumOf { h -> total(d.peakHour!!.copy(filter = d.peakHour!!.filter.copy(hourFrom = h, hourTo = (h + 1) % 24))) }
+        val timed = (0..23).sumOf { h -> total(d.peakHour!!.copy(hourFrom = h, hourTo = (h + 1) % 24)) }
         assertEquals(o.lateNightPct, (total(d.lateNight!!) * 100 / timed).toInt())
         assertTrue(d.recurring!!.run(data, zone).rows.any { it.merchant == "Netflix" })
         assertTrue(d.weekend!!.run(data, zone).rows.isNotEmpty())
@@ -223,7 +240,7 @@ class DrillDownTest {
         val s = ins.summary(data, dec)
         val r = s.categoryDrill(Category.FOOD).run(data, zone)
         assertTrue(r.chips.size in 2..5)
-        val swiggy = r.chips.first { it.drill.filter.merchantKey == "swiggy" }
+        val swiggy = r.chips.first { it.drill.merchantKey == "swiggy" }
         assertEquals(swiggy.paise, total(swiggy.drill))
         assertEquals(r.chips.sumOf { it.paise }, r.chips.sumOf { total(it.drill) })
     }

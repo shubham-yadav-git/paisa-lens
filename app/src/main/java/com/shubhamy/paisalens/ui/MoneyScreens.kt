@@ -313,7 +313,7 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, c
             }
         }
         if (onCard.isNotEmpty()) {
-            item { SectionTitle("On this card", trailing = { TextButton(onClick = { open(Overlay.Drill(DrillDown.account(last4, c.title))) }) { Text("See all") } }) }
+            item { SectionTitle("On this card", trailing = { TextButton(onClick = { open(Overlay.Drill(TxnFilter.account(last4, c.title))) }) { Text("See all") } }) }
             onCard.groupBy { java.time.Instant.ofEpochMilli(it.timestamp).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }.forEach { (day, list) ->
                 item(key = "d$day") {
                     Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,

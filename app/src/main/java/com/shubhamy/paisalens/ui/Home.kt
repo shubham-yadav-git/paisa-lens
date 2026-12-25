@@ -44,7 +44,7 @@ sealed interface Overlay {
     data class Card(val last4: String) : Overlay
     data object Upcoming : Overlay
     /** The transactions behind a tapped number. */
-    data class Drill(val drill: DrillDown) : Overlay
+    data class Drill(val drill: TxnFilter) : Overlay
     /** Debug demo only: a drill-down named by `-e PLOpen drill:<key>`, resolved once data loads. */
     data class DemoDrill(val key: String) : Overlay
 }
@@ -233,7 +233,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
         }
         item {
             SectionTitle("Last 6 months")
-            ColumnChart(trend.map { (m, v) -> m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH) to v }) { i -> open(Overlay.Drill(DrillDown.spent(trend[i].first))) }
+            ColumnChart(trend.map { (m, v) -> m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH) to v }) { i -> open(Overlay.Drill(TxnFilter.spent(trend[i].first))) }
         }
         if (summary.byCategory.isNotEmpty()) {
             item { SectionTitle("Where it went") }

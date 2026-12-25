@@ -26,7 +26,7 @@ import java.util.Locale
 @Composable
 fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val openBudgets = { open(Overlay.Budgets) }
-    val drill = { d: DrillDown -> open(Overlay.Drill(d)) }
+    val drill = { d: TxnFilter -> open(Overlay.Drill(d)) }
     val views by vm.views.collectAsState()
     val month by vm.month.collectAsState()
     val budgets by vm.budgets.collectAsState()
@@ -68,8 +68,8 @@ fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
                 val cat = if (b.key == "ALL") null else runCatching { Category.valueOf(b.key) }.getOrNull()
                 val spent = if (cat == null) summary.netSpentPaise else summary.byCategory.firstOrNull { it.first == cat }?.second ?: 0
                 val pct = (spent.toFloat() / b.monthlyPaise).coerceIn(0f, 1f)
-                val d = if (cat == null) summary.spentDrill.let { it.copy(filter = it.filter.copy(title = "Overall budget")) } else summary.categoryDrill(cat)
-                Column(Modifier.fillMaxWidth().clickable { drill(d.copy(filter = d.filter.copy(subtitle = "${d.subtitle} · budget ${Amounts.format(b.monthlyPaise)}"))) }.padding(vertical = 6.dp)) {
+                val d = if (cat == null) summary.spentDrill.let { it.copy(title = "Overall budget") } else summary.categoryDrill(cat)
+                Column(Modifier.fillMaxWidth().clickable { drill(d.copy(subtitle = "${d.subtitle} · budget ${Amounts.format(b.monthlyPaise)}")) }.padding(vertical = 6.dp)) {
                     Row { Text((cat?.let { "${it.emoji} ${it.label}" } ?: "Overall"), Modifier.weight(1f)); Text("${Amounts.format(spent)} / ${Amounts.format(b.monthlyPaise)}", style = MaterialTheme.typography.bodySmall) }
                     LinearProgressIndicator(progress = { pct }, Modifier.fillMaxWidth().padding(top = 4.dp),
                         color = if (pct >= 1f) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
@@ -95,7 +95,7 @@ fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
         items(recurring) { r ->
             val next = Instant.ofEpochMilli(r.nextExpected).atZone(ZoneId.systemDefault()).format(DAY_FMT)
             ListItem(
-                modifier = Modifier.clickable { drill(DrillDown.merchant(r.merchant, "${every(r.intervalDays)} · seen ${r.occurrences}× at about ${Amounts.format(r.typicalPaise)} · all payments")) },
+                modifier = Modifier.clickable { drill(TxnFilter.merchant(r.merchant, "${every(r.intervalDays)} · seen ${r.occurrences}× at about ${Amounts.format(r.typicalPaise)} · all payments")) },
                 headlineContent = { Text(r.merchant, fontWeight = FontWeight.Medium) },
                 supportingContent = { Text("${every(r.intervalDays)} · seen ${r.occurrences}× · next around $next") },
                 trailingContent = { Text(Amounts.format(r.typicalPaise), fontWeight = FontWeight.SemiBold) },

@@ -23,7 +23,7 @@ val PATTERN_PERIODS = listOf(3 to "3 months", 6 to "6 months", 12 to "12 months"
 
 /** The "Overview" half of Insights: the overall picture across many months. */
 fun LazyListScope.patternsOverview(o: PatternOverview, period: Int?, onPeriod: (Int?) -> Unit, open: (Overlay) -> Unit) {
-    val drill = { d: DrillDown -> open(Overlay.Drill(d)) }
+    val drill = { d: TxnFilter -> open(Overlay.Drill(d)) }
     val d = o.drills
     item {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -67,7 +67,7 @@ fun LazyListScope.patternsOverview(o: PatternOverview, period: Int?, onPeriod: (
         o.categories.take(8).forEach { c ->
             val change = c.changePct?.let { if (it > 0) "↑$it%" else if (it < 0) "↓${-it}%" else "steady" }
             BarRow(c.category.label, c.totalPaise, max, categoryColor(c.category), leading = c.category.emoji, sub = listOfNotNull("${c.pct}%", change).joinToString(" · ")) {
-                drill(c.drill.copy(filter = c.drill.filter.copy(subtitle = listOfNotNull("${c.pct}% of spending", change?.let { "$it recently" }, c.drill.subtitle).joinToString(" · "))))
+                drill(c.drill.copy(subtitle = listOfNotNull("${c.pct}% of spending", change?.let { "$it recently" }, c.drill.subtitle).joinToString(" · ")))
             }
         }
         if (o.categories.any { it.changePct != null }) Text("↑↓ recent months against the months before.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

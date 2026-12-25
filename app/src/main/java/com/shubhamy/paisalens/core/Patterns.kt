@@ -13,8 +13,8 @@ import kotlin.math.roundToInt
  * changing, habits (small payments, weekends, time of day) and fixed commitments.
  * Pure computation over [TxnView]s; mirrored in Patterns.swift.
  */
-data class CategoryShare(val category: Category, val totalPaise: Long, val pct: Int, val changePct: Int?, val drill: DrillDown)
-data class MerchantStat(val merchant: String, val totalPaise: Long, val count: Int, val avgPaise: Long, val drill: DrillDown)
+data class CategoryShare(val category: Category, val totalPaise: Long, val pct: Int, val changePct: Int?, val drill: TxnFilter)
+data class MerchantStat(val merchant: String, val totalPaise: Long, val count: Int, val avgPaise: Long, val drill: TxnFilter)
 
 /**
  * The transactions behind each overview figure. Averages and other stats that are not a sum
@@ -22,20 +22,20 @@ data class MerchantStat(val merchant: String, val totalPaise: Long, val count: I
  */
 data class PatternDrills(
     /** Spend / month: net spending over the full months. */
-    val spend: DrillDown,
-    val income: DrillDown,
+    val spend: TxnFilter,
+    val income: TxnFilter,
     /** Saved: income minus net spending over the full months. */
-    val saved: DrillDown,
+    val saved: TxnFilter,
     /** Each month of [PatternOverview.monthly]. */
-    val months: Map<YearMonth, DrillDown>,
+    val months: Map<YearMonth, TxnFilter>,
     /** All payments in the period (payments a month, average payment). */
-    val payments: DrillDown,
-    val small: DrillDown,
-    val weekend: DrillDown?,
-    val topWeekday: DrillDown?,
-    val peakHour: DrillDown?,
-    val lateNight: DrillDown?,
-    val recurring: DrillDown?,
+    val payments: TxnFilter,
+    val small: TxnFilter,
+    val weekend: TxnFilter?,
+    val topWeekday: TxnFilter?,
+    val peakHour: TxnFilter?,
+    val lateNight: TxnFilter?,
+    val recurring: TxnFilter?,
 )
 
 data class PatternOverview(
@@ -120,15 +120,15 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
                 val before = catAvg(c, lastFull.minusMonths(2L * recentN - 1), recentN)
                 if (before <= 0) null else ((recent - before) * 100 / before).roundToInt()
             }
-            CategoryShare(c, v, (v * 100 / gross).toInt(), change, DrillDown(range(c.label).copy(category = c), Measure.SPEND))
+            CategoryShare(c, v, (v * 100 / gross).toInt(), change, range(c.label).copy(category = c).copy(basis = Basis.SPEND))
         }
         val merchants = spends.filter { it.merchant != "Unknown" }.groupBy { Similarity.key(it.merchant) }.map { (key, list) ->
             val total = list.sumOf { it.amountPaise }
             val name = list.groupingBy { it.merchant }.eachCount().maxBy { it.value }.key
             // By ids: the group leaves out "Unknown", whose key another name could share.
             MerchantStat(name, total, list.size, total / list.size,
-                DrillDown(range(name, "${list.size} payment${if (list.size > 1) "s" else ""} · about ${Amounts.format(total / list.size)} each · $rangeText")
-                    .copy(merchantKey = key, ids = list.mapTo(HashSet()) { it.id }), Measure.SPEND))
+                range(name, "${list.size} payment${if (list.size > 1) "s" else ""} · about ${Amounts.format(total / list.size)} each · $rangeText")
+                    .copy(merchantKey = key, ids = list.mapTo(HashSet()) { it.id }).copy(basis = Basis.SPEND))
         }.sortedByDescending { it.totalPaise }.take(8)
 
         val small = spends.filter { it.amountPaise < SMALL_LIMIT_PAISE }
@@ -155,17 +155,17 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
         val avgPayment = if (spends.isEmpty()) 0 else spends.sumOf { it.amountPaise } / spends.size / 100 * 100
         val smallPerMonth = fullRange.filter { it.isSpend && it.amountPaise < SMALL_LIMIT_PAISE }.sumOf { it.amountPaise } / full / 100 * 100
         val drills = PatternDrills(
-            spend = DrillDown(fullF("Spending", "About ${Amounts.format(avgSpend)} a month"), Measure.NET_SPEND),
-            income = DrillDown(fullF("Income", "About ${Amounts.format(avgIncome)} a month"), Measure.INCOME),
-            saved = DrillDown(fullF("Kept from income", if (fullIncome > 0) "${((fullIncome - fullSpent) * 100 / fullIncome)}% of income" else "No income seen"), Measure.KEPT),
-            months = monthly.associate { (m, _) -> m to DrillDown.spent(m, zone) },
-            payments = DrillDown(range("Payments", "$paymentsPerMonth a month · ${Amounts.format(avgPayment)} on average · $rangeText"), Measure.SPEND),
-            small = DrillDown(range("Small payments", "Under ${Amounts.format(SMALL_LIMIT_PAISE)} · about ${Amounts.format(smallPerMonth)} a month · $rangeText").copy(ids = ids(small)), Measure.SPEND),
-            weekend = ratio?.let { DrillDown(range("Weekend spending", "A weekend day costs ${"%.1f".format(it)}× a weekday · $rangeText").copy(ids = ins.weekendIds(spends)), Measure.SPEND) },
-            topWeekday = topDay?.let { d -> DrillDown(range(d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + "s", "Your biggest day · $rangeText").copy(weekday = d.value), Measure.SPEND) },
+            spend = fullF("Spending", "About ${Amounts.format(avgSpend)} a month").copy(basis = Basis.NET_SPEND),
+            income = fullF("Income", "About ${Amounts.format(avgIncome)} a month").copy(basis = Basis.INCOME),
+            saved = fullF("Kept from income", if (fullIncome > 0) "${((fullIncome - fullSpent) * 100 / fullIncome)}% of income" else "No income seen").copy(basis = Basis.FLOW),
+            months = monthly.associate { (m, _) -> m to TxnFilter.spent(m, zone) },
+            payments = range("Payments", "$paymentsPerMonth a month · ${Amounts.format(avgPayment)} on average · $rangeText").copy(basis = Basis.SPEND),
+            small = range("Small payments", "Under ${Amounts.format(SMALL_LIMIT_PAISE)} · about ${Amounts.format(smallPerMonth)} a month · $rangeText").copy(ids = ids(small)).copy(basis = Basis.SPEND),
+            weekend = ratio?.let { range("Weekend spending", "A weekend day costs ${"%.1f".format(it)}× a weekday · $rangeText").copy(ids = ins.weekendIds(spends)).copy(basis = Basis.SPEND) },
+            topWeekday = topDay?.let { d -> range(d.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + "s", "Your biggest day · $rangeText").copy(weekday = d.value).copy(basis = Basis.SPEND) },
             // Busiest by number of payments: the count is the stat.
-            peakHour = peak?.let { h -> DrillDown(range("${TxnFilter.hourLabel(h)} – ${TxnFilter.hourLabel((h + 1) % 24)}", "Your busiest hour · $rangeText").copy(hourFrom = h, hourTo = (h + 1) % 24), Measure.SPEND) },
-            lateNight = if (lateNightPct > 0) DrillDown(range("Late night", "10 pm – 4 am · $lateNightPct% of timed spending · $rangeText").copy(hourFrom = Insights.LATE_FROM, hourTo = Insights.LATE_TO), Measure.SPEND) else null,
+            peakHour = peak?.let { h -> range("${TxnFilter.hourLabel(h)} – ${TxnFilter.hourLabel((h + 1) % 24)}", "Your busiest hour · $rangeText").copy(hourFrom = h, hourTo = (h + 1) % 24).copy(basis = Basis.SPEND) },
+            lateNight = if (lateNightPct > 0) range("Late night", "10 pm – 4 am · $lateNightPct% of timed spending · $rangeText").copy(hourFrom = Insights.LATE_FROM, hourTo = Insights.LATE_TO).copy(basis = Basis.SPEND) else null,
             recurring = if (recurring.isEmpty()) null else ins.recurringDrill(txns, recurring,
                 range("Fixed commitments", "${recurring.size} regular payment${if (recurring.size > 1) "s" else ""} · about ${Amounts.format(recurringMonthly)} a month · $rangeText")),
         )
@@ -212,7 +212,7 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
         o.categories.filter { it.changePct != null && it.totalPaise >= 1000_00 }.maxByOrNull { abs(it.changePct!!) }?.let {
             val c = it.changePct!!
             if (abs(c) >= 25) out += Insight(if (c > 0) "📈" else "📉", "${it.category.label} ${if (c > 0) "rising" else "falling"}: ${if (c > 0) "+" else ""}$c%", "Recent months compared with the months before.",
-                it.drill.copy(filter = it.drill.filter.copy(subtitle = "${if (c > 0) "+" else ""}$c% recently · ${it.drill.subtitle}")))
+                it.drill.copy(subtitle = "${if (c > 0) "+" else ""}$c% recently · ${it.drill.subtitle}"))
         }
         if (o.smallCount >= 10 && o.smallPerMonthPaise >= 500_00)
             out += Insight("☕", "Small payments add up to ${Amounts.format(o.smallPerMonthPaise)}$per", "${o.smallCount} payments under ₹200 in this period.", d.small)
