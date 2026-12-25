@@ -61,43 +61,48 @@ struct MoneySection: View {
         }
 
         if !bal.accounts.isEmpty || !bal.mealCards.isEmpty || hiddenAccounts > 0 {
-            NavigationLink(value: MoneyRoute.balances) {
-                Card {
-                    header("Balances", icon: "building.columns")
-                    ForEach(bal.accounts.prefix(3)) { a in balanceRow(a, now: now) }
-                    if let nw = bal.netWorthPaise {
-                        Divider()
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Net worth").font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(Amounts.format(nw)).font(.headline).monospacedDigit()
-                        }
-                        Text(Balances.NET_WORTH_LABEL).font(.caption).foregroundStyle(Brand.muted)
-                    } else if let m = bal.mealCards.first {
-                        balanceRow(m, now: now)
-                    } else {
-                        Text("\(hiddenAccounts) hidden account\(hiddenAccounts == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
-                    }
+            // Header and net worth open Balances; each account row opens its transactions.
+            Card {
+                NavigationLink(value: MoneyRoute.balances) { header("Balances", icon: "building.columns").contentShape(Rectangle()) }.buttonStyle(.plain)
+                ForEach(bal.accounts.prefix(3)) { a in
+                    NavigationLink(value: a.filter) { balanceRow(a, now: now).contentShape(Rectangle()) }.buttonStyle(.plain)
                 }
-            }.buttonStyle(.plain)
+                if let nw = bal.netWorthPaise {
+                    Divider()
+                    NavigationLink(value: MoneyRoute.balances) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("Net worth").font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(Amounts.format(nw)).font(.headline).monospacedDigit()
+                            }
+                            Text(Balances.NET_WORTH_LABEL).font(.caption).foregroundStyle(Brand.muted)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                } else if let m = bal.mealCards.first {
+                    NavigationLink(value: m.filter) { balanceRow(m, now: now).contentShape(Rectangle()) }.buttonStyle(.plain)
+                } else {
+                    Text("\(hiddenAccounts) hidden account\(hiddenAccounts == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
+                }
+            }
         }
 
         if !cards.isEmpty || hiddenCards > 0 {
-            NavigationLink(value: MoneyRoute.cards) {
-                Card {
-                    header("Credit cards", icon: "creditcard")
-                    if cards.isEmpty {
-                        Text("\(hiddenCards) hidden card\(hiddenCards == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
-                    }
-                    ForEach(cards.prefix(3)) { c in
+            Card {
+                NavigationLink(value: MoneyRoute.cards) { header("Credit cards", icon: "creditcard").contentShape(Rectangle()) }.buttonStyle(.plain)
+                if cards.isEmpty {
+                    Text("\(hiddenCards) hidden card\(hiddenCards == 1 ? "" : "s")").font(.footnote).foregroundStyle(Brand.muted)
+                }
+                ForEach(cards.prefix(3)) { c in
+                    NavigationLink(value: MoneyRoute.card(c.last4)) {
                         HStack {
                             Text(c.title).font(.subheadline)
                             Spacer()
                             CardStatusChip(card: c)
-                        }
-                    }
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
-            }.buttonStyle(.plain)
+            }
         }
     }
 
@@ -179,7 +184,7 @@ struct BalancesView: View {
     }
 
     private func hideable(_ a: AccountBalance, _ now: Int64) -> some View {
-        row(a, now)
+        NavigationLink(value: a.filter) { row(a, now) }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button { model.hideAccount(a.last4) } label: { Label("Hide", systemImage: "eye.slash") }.tint(Brand.muted)
             }
@@ -268,7 +273,12 @@ struct CardDetailView: View {
                 } header: { Text("Latest statement") }
 
                 Section {
-                    line(c.statement == nil ? "Spent in the last 30 days" : "Spent since the statement", Amounts.format(c.cycleSpendPaise))
+                    NavigationLink(value: c.cycleFilter) {
+                        line(c.statement == nil ? "Spent in the last 30 days" : "Spent since the statement", Amounts.format(c.cycleSpendPaise))
+                    }
+                    if c.paidPaise > 0 {
+                        NavigationLink(value: c.paidFilter) { line("Paid since the statement", Amounts.format(c.paidPaise)) }
+                    }
                     if let u = c.utilisation, let cl = c.creditLimitPaise, let av = c.availableLimitPaise {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -286,7 +296,10 @@ struct CardDetailView: View {
                 } header: { Text("This cycle") }
 
                 if !txns.isEmpty {
-                    Section("Recent on this card") { ForEach(Array(txns)) { TxnRow(t: $0) } }
+                    Section("Recent on this card") {
+                        ForEach(Array(txns)) { t in NavigationLink(value: t.id) { TxnRow(t: t) } }
+                        NavigationLink(value: c.allFilter) { Text("All transactions on this card").font(.subheadline) }
+                    }
                 }
                 Section {
                     Button { model.hideCard(c.last4); dismiss() } label: { Label("Hide this card", systemImage: "eye.slash") }
@@ -322,7 +335,7 @@ struct UpcomingView: View {
                 if !list.isEmpty {
                     Section {
                         ForEach(list) { u in
-                            row(u)
+                            NavigationLink(value: u.history) { row(u) }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                     Button { model.notABill(u) } label: { Label("Not a bill", systemImage: "eye.slash") }.tint(Brand.muted)
                                     Button { model.skipOnce(u) } label: { Label("Skip", systemImage: "forward") }.tint(.orange)

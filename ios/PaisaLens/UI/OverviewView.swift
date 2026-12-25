@@ -5,7 +5,7 @@ struct OverviewView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
     @State private var showReview = false
-    @State private var path: [MoneyRoute] = []
+    @State private var path = NavigationPath()
 
     var body: some View {
         let views = repo.views
@@ -14,6 +14,7 @@ struct OverviewView: View {
         let trend = repo.cached("trend", model.month) { ins.trend(views, end: model.month, months: 6) }
         let notes = repo.cached("insights", model.month) { ins.insights(views, now: model.month) }
         let overall = repo.budgets["ALL"]
+        let overallStatus = BudgetStatus.compute(budgets: repo.budgets, summary: summary).first { $0.key == "ALL" }
         let reviews = repo.openReviews
 
         NavigationStack(path: $path) {
@@ -31,22 +32,40 @@ struct OverviewView: View {
                             if !repo.cardEvents.isEmpty { MoneySection() }
                         } else {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Spent in \(model.month.monthName)").font(.subheadline.weight(.medium))
-                                Text(Amounts.format(summary.netSpentPaise)).font(.system(size: 38, weight: .bold, design: .rounded)).monospacedDigit()
-                                if let limit = overall {
-                                    let pct = min(Double(summary.netSpentPaise) / Double(limit), 1)
-                                    ProgressView(value: pct).tint(pct >= 1 ? Brand.tertiary : Brand.teal)
-                                    Text("\(Int(pct * 100))% of \(Amounts.format(limit)) budget").font(.caption)
+                                NavigationLink(value: summary.spentFilter) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack {
+                                            Text("Spent in \(model.month.monthName)").font(.subheadline.weight(.medium))
+                                            Spacer()
+                                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).opacity(0.6)
+                                        }
+                                        Text(Amounts.format(summary.netSpentPaise)).font(.system(size: 38, weight: .bold, design: .rounded)).monospacedDigit()
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                if let limit = overall, let b = overallStatus {
+                                    NavigationLink(value: b.filter) {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            let pct = min(Double(summary.netSpentPaise) / Double(limit), 1)
+                                            ProgressView(value: pct).tint(pct >= 1 ? Brand.tertiary : Brand.teal)
+                                            Text("\(Int(pct * 100))% of \(Amounts.format(limit)) budget").font(.caption)
+                                        }.contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                 }
-                                Text("\(summary.txnCount) transactions").font(.caption).foregroundStyle(Brand.onPrimaryContainer.opacity(0.7))
+                                NavigationLink(value: summary.countedFilter) {
+                                    Text("\(summary.txnCount) transactions").font(.caption).foregroundStyle(Brand.onPrimaryContainer.opacity(0.7)).underline()
+                                }.buttonStyle(.plain)
                             }
                             .padding(20).frame(maxWidth: .infinity, alignment: .leading)
                             .foregroundStyle(Brand.onPrimaryContainer)
                             .background(Brand.primaryContainer, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
                             HStack(spacing: 10) {
-                                StatTile(label: "Income", value: Amounts.format(summary.incomePaise), accent: Brand.secondary)
-                                StatTile(label: "Refunds", value: Amounts.format(summary.refundsPaise), accent: Brand.primary)
+                                NavigationLink(value: summary.incomeFilter) {
+                                    StatTile(label: "Income", value: Amounts.format(summary.incomePaise), accent: Brand.secondary)
+                                }.buttonStyle(.plain)
+                                NavigationLink(value: summary.refundsFilter) {
+                                    StatTile(label: "Refunds", value: Amounts.format(summary.refundsPaise), accent: Brand.primary)
+                                }.buttonStyle(.plain)
                             }
 
                             MoneySection().id("money")
@@ -63,22 +82,16 @@ struct OverviewView: View {
 
                             if !notes.isEmpty {
                                 SectionTitle("What stands out")
-                                ForEach(notes) { n in
-                                    HStack(alignment: .top, spacing: 12) {
-                                        Text(n.emoji).font(.title2)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(n.title).font(.subheadline.weight(.semibold))
-                                            Text(n.detail).font(.footnote).foregroundStyle(Brand.muted)
-                                        }
-                                    }.padding(.vertical, 4)
-                                }
+                                ForEach(notes) { n in InsightRow(insight: n) }
                             }
 
                             if !summary.byCategory.isEmpty {
                                 SectionTitle("Where it went")
                                 let max = summary.byCategory.first?.1 ?? 1
                                 ForEach(Array(summary.byCategory.prefix(8).enumerated()), id: \.offset) { i, e in
-                                    BarRow(label: "\(e.0.emoji) \(e.0.label)", value: e.1, max: max, color: Brand.series[i % Brand.series.count])
+                                    NavigationLink(value: summary.categoryFilter(e.0)) {
+                                        BarRow(label: "\(e.0.emoji) \(e.0.label)", value: e.1, max: max, color: Brand.series[i % Brand.series.count]).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                 }
                             }
 
@@ -89,16 +102,25 @@ struct OverviewView: View {
                                     .cornerRadius(6)
                             }
                             .chartYAxis { AxisMarks { v in AxisGridLine(); AxisValueLabel { if let d = v.as(Double.self) { Text(Amounts.short(Int64(d * 100))) } } } }
+                            .chartTap { label in
+                                if let i = ChartPick.index(trend.map { String($0.0.monthName.prefix(3)) }, label) {
+                                    path.append(ins.summary(views, trend[i].0).spentFilter)
+                                }
+                            }
                             .frame(height: 160)
+                            Text("Tap a month to see its spending.").font(.caption2).foregroundStyle(Brand.muted)
 
                             if !summary.topMerchants.isEmpty {
                                 SectionTitle("Top merchants")
                                 ForEach(Array(summary.topMerchants.prefix(5).enumerated()), id: \.offset) { _, m in
-                                    HStack {
-                                        Text(m.0).font(.subheadline)
-                                        Spacer()
-                                        Text(Amounts.format(m.1)).font(.subheadline.weight(.semibold)).monospacedDigit()
-                                    }.padding(.vertical, 3)
+                                    NavigationLink(value: summary.merchantFilter(m.0)) {
+                                        HStack {
+                                            Text(m.0).font(.subheadline)
+                                            Spacer()
+                                            Text(Amounts.format(m.1)).font(.subheadline.weight(.semibold)).monospacedDigit()
+                                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Brand.muted)
+                                        }.padding(.vertical, 3).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                 }
                             }
 
@@ -106,7 +128,9 @@ struct OverviewView: View {
                                 SectionTitle("How you paid")
                                 let max = summary.byChannel.first?.1 ?? 1
                                 ForEach(Array(summary.byChannel.enumerated()), id: \.offset) { i, c in
-                                    BarRow(label: c.0.label, value: c.1, max: max, color: Brand.series[(i + 4) % Brand.series.count])
+                                    NavigationLink(value: summary.channelFilter(c.0)) {
+                                        BarRow(label: c.0.label, value: c.1, max: max, color: Brand.series[(i + 4) % Brand.series.count]).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
                                 }
                             }
                         }
@@ -115,6 +139,9 @@ struct OverviewView: View {
                 }
                 .onAppear {
                     if model.demoScreen == "money" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("money", anchor: .top) } }
+                    #if DEBUG
+                    if let f = DemoDrill.filter(model.demoScreen, model: model) { model.demoScreen = nil; path.append(f) }
+                    #endif
                 }
                 }
             }
@@ -122,10 +149,30 @@ struct OverviewView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showReview) { NavigationStack { ReviewView() } }
             .moneyDestinations()
+            .drillDestinations()
             .onAppear {
-                if let s = model.demoScreen, !MoneyRoute.from(s).isEmpty { path = MoneyRoute.from(s); model.demoScreen = nil }
+                if let s = model.demoScreen, !MoneyRoute.from(s).isEmpty { path = NavigationPath(MoneyRoute.from(s)); model.demoScreen = nil }
             }
         }
+    }
+}
+
+/// A "What stands out" line; opens the transactions behind it.
+struct InsightRow: View {
+    let insight: Insight
+    var body: some View {
+        NavigationLink(value: insight.filter) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(insight.emoji).font(.title2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(insight.title).font(.subheadline.weight(.semibold))
+                    Text(insight.detail).font(.footnote).foregroundStyle(Brand.muted)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Brand.muted).padding(.top, 4)
+            }
+            .padding(.vertical, 4).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }
 
