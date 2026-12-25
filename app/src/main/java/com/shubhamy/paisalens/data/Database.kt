@@ -157,6 +157,26 @@ interface TxnDao {
     suspend fun cardBillRaws(): List<CardBillRaw>
     @Query("SELECT COUNT(*) FROM txn") suspend fun txnCount(): Int
 
+    // reconciliation
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putReconciliation(r: ReconciliationEntity)
+    @Query("SELECT * FROM reconciliations") suspend fun reconciliations(): List<ReconciliationEntity>
+    @Query("SELECT * FROM reconciliations") fun observeReconciliations(): Flow<List<ReconciliationEntity>>
+    @Query("DELETE FROM reconciliations WHERE accountKey = :key AND throughDay = :day") suspend fun deleteReconciliation(key: String, day: Long)
+    @Insert suspend fun insertStatementImport(s: StatementImportEntity): Long
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putStatementImport(s: StatementImportEntity)
+    @Query("SELECT * FROM statement_imports ORDER BY importedAt DESC, id DESC") suspend fun statementImports(): List<StatementImportEntity>
+    @Query("SELECT * FROM statement_imports ORDER BY importedAt DESC, id DESC") fun observeStatementImports(): Flow<List<StatementImportEntity>>
+    @Query("SELECT * FROM txn WHERE timestamp BETWEEN :from AND :to") fun observeTxnsBetween(from: Long, to: Long): Flow<List<TxnEntity>>
+    @Query("SELECT * FROM record WHERE timestamp BETWEEN :from AND :to") fun observeRecordsBetween(from: Long, to: Long): Flow<List<RecordEntity>>
+    @Query("UPDATE record SET accountLast4 = :last4 WHERE txnId = :txnId") suspend fun setRecordsAccount(txnId: Long, last4: String?)
+
+    // records read by on-device AI
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAiRecord(a: AiRecordEntity)
+    @Query("SELECT * FROM ai_records") suspend fun aiRecords(): List<AiRecordEntity>
+    @Query("SELECT rawHash FROM ai_records") fun observeAiHashes(): Flow<List<String>>
+    @Query("SELECT DISTINCT r.txnId FROM record r JOIN ai_records a ON a.rawHash = r.rawHash") fun observeAiTxnIds(): Flow<List<Long>>
+    @Query("SELECT * FROM unparsed WHERE id = :id") suspend fun unparsed(id: Long): UnparsedEntity?
+
     /** Drops SKIP rows whose occurrence is long past. */
     @Query("DELETE FROM dismissals WHERE untilEpochDay IS NOT NULL AND untilEpochDay < :today") suspend fun pruneDismissals(today: Long)
 }
@@ -165,8 +185,9 @@ data class SourceCount(val source: Source, val n: Int)
 
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
-        CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class],
-    version = 4,
+        CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class,
+        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class],
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -181,7 +202,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }
@@ -209,6 +230,18 @@ object Migrations {
             "`mine` INTEGER NOT NULL DEFAULT 1, `linkedTo` TEXT, `manual` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
         "CREATE TABLE IF NOT EXISTS `self_ids` (`value` TEXT NOT NULL, `kind` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`value`))",
     )
+
+    /** v5: reconciliation marks and what each statement import read. Same tables on iOS. */
+    val V4_TO_V5 = listOf(
+        "CREATE TABLE IF NOT EXISTS `reconciliations` (`accountKey` TEXT NOT NULL, `throughDay` INTEGER NOT NULL, `closingPaise` INTEGER, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`accountKey`, `throughDay`))",
+        "CREATE TABLE IF NOT EXISTS `statement_imports` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `accountKey` TEXT, `fileName` TEXT, `fromDay` INTEGER, `toDay` INTEGER, " +
+            "`openingPaise` INTEGER, `closingPaise` INTEGER, `rows` INTEGER, `skipped` INTEGER, `skippedText` TEXT, `importedAt` INTEGER NOT NULL)",
+    )
+
+    /** v6: rawHashes of records read by on-device AI (the "AI" badge). Same table on iOS. */
+    val V5_TO_V6 = listOf(
+        "CREATE TABLE IF NOT EXISTS `ai_records` (`rawHash` TEXT NOT NULL, `createdAt` INTEGER, PRIMARY KEY(`rawHash`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
@@ -229,5 +262,19 @@ val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
 val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V3_TO_V4.forEach(db::execSQL)
+    }
+}
+
+/** Adds the reconciliations and statement_imports tables; existing data is untouched. */
+val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V4_TO_V5.forEach(db::execSQL)
+    }
+}
+
+/** Adds the ai_records table; existing data is untouched. */
+val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V5_TO_V6.forEach(db::execSQL)
     }
 }

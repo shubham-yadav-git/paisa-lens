@@ -40,6 +40,8 @@ fun AccountsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val accounts by vm.accounts.collectAsState()
     val selfIds by vm.selfIds.collectAsState()
     val suggestions by vm.selfIdSuggestions.collectAsState()
+    val marks by vm.reconciliations.collectAsState()
+    val cleared by vm.clearedMarks.collectAsState()
     val now = remember { System.currentTimeMillis() }
     var newId by remember { mutableStateOf("") }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
@@ -56,7 +58,8 @@ fun AccountsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
             val list = groups[g] ?: continue
             item(key = "g:${g.name}") { SectionTitle(g.label) }
             items(list.sortedByDescending { it.txnCount }, key = { it.key }) { a ->
-                AccountRow(a, now, accounts.firstOrNull { it.key == a.linkedTo }?.shortName ?: a.linkedTo?.removePrefix("acct:")?.let { "••$it" }) { open(Overlay.AccountEdit(a.key)) }
+                AccountRow(a, now, accounts.firstOrNull { it.key == a.linkedTo }?.shortName ?: a.linkedTo?.removePrefix("acct:")?.let { "••$it" },
+                    reconciledLine(a.key, marks, cleared)) { open(Overlay.AccountEdit(a.key)) }
             }
         }
 
@@ -90,14 +93,14 @@ fun AccountsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
 }
 
 @Composable
-private fun AccountRow(a: Account, now: Long, linkedName: String?, onClick: () -> Unit) {
+private fun AccountRow(a: Account, now: Long, linkedName: String?, reconciled: String?, onClick: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Edit", onClick = onClick),
         leadingContent = { RoundIcon(a.type.icon()) },
         headlineContent = {
             Text(if (a.nickname != null) a.fullName else a.plainName, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
-        supportingContent = {
+        supportingContent = { Column {
             Text(buildString {
                 append(a.type.label)
                 linkedName?.let { append(" · counts under $it") }
@@ -105,7 +108,8 @@ private fun AccountRow(a: Account, now: Long, linkedName: String?, onClick: () -
                 a.lastSeen?.let { append(" · last seen ${Balances.age(it, now)}") }
                 if (a.manual) append(" · added by you")
             }, maxLines = 2)
-        },
+            reconciled?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = if (it.startsWith("✓")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary) }
+        } },
         trailingContent = { Icon(Icons.Default.ChevronRight, null) },
     )
 }
@@ -143,7 +147,22 @@ fun AccountEditScreen(vm: AppViewModel, key: String?, open: (Overlay) -> Unit, c
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
-            TextButton(onClick = { open(Overlay.Drill(TxnFilter.account(existing.last4, existing.shortName))) }) { Text("See transactions") }
+            val imports by vm.statementImports.collectAsState()
+            val marks by vm.reconciliations.collectAsState()
+            val cleared by vm.clearedMarks.collectAsState()
+            var pickPeriod by remember { mutableStateOf(false) }
+            reconciledLine(existing.key, marks, cleared)?.let { line ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(line, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f),
+                        color = if (line.startsWith("✓")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary)
+                    if (!line.startsWith("✓")) cleared.filter { it.startsWith(existing.key + "|") }.forEach { n -> TextButton(onClick = { vm.dismissClearedNote(n) }) { Text("OK") } }
+                }
+            }
+            Row {
+                TextButton(onClick = { open(Overlay.Drill(TxnFilter.account(existing.last4, existing.shortName))) }) { Text("See transactions") }
+                TextButton(onClick = { pickPeriod = true }) { Icon(Icons.Default.FactCheck, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Reconcile…") }
+            }
+            if (pickPeriod) ReconcilePickDialog(existing.key, imports, onDismiss = { pickPeriod = false }) { pickPeriod = false; open(it) }
         } else {
             Text("Add an account you'll import statements for. Use the last digits of the account number (3 to 6).", style = MaterialTheme.typography.bodyMedium)
             OutlinedTextField(last4, { if (it.length <= 6 && it.all(Char::isDigit)) last4 = it }, Modifier.fillMaxWidth().padding(top = 8.dp),

@@ -16,6 +16,11 @@ class FakeTxnDao : TxnDao {
     val dismissalRows = mutableMapOf<String, DismissalEntity>()
     val accountRows = mutableMapOf<String, AccountEntity>()
     val selfIdRows = mutableMapOf<String, SelfIdEntity>()
+    val reconRows = mutableMapOf<Pair<String, Long>, ReconciliationEntity>()
+    val importRows = sortedMapOf<Long, StatementImportEntity>()
+    private var importSeq = 0L
+    val aiRows = mutableMapOf<String, AiRecordEntity>()
+    val dismissedUnparsed = mutableSetOf<Long>()
     // AUTOINCREMENT: ids are never reused.
     private var txnSeq = 0L; private var recSeq = 0L; private var reviewSeq = 0L
 
@@ -58,7 +63,7 @@ class FakeTxnDao : TxnDao {
     override suspend fun budgets() = budgetsMap.values.toList()
     override suspend fun insertUnparsed(u: UnparsedEntity): Long { unparsedRows += u; return unparsedRows.size.toLong() }
     override fun observeUnparsed(): Flow<List<UnparsedEntity>> = flowOf(unparsedRows)
-    override suspend fun dismissUnparsed(id: Long) {}
+    override suspend fun dismissUnparsed(id: Long) { dismissedUnparsed += id }
     override suspend fun insertCardEvent(e: CardEventEntity): Long { if (cardRows.any { it.rawHash == e.rawHash }) return -1; cardRows += e; return cardRows.size.toLong() }
     override fun observeCardEvents(): Flow<List<CardEventEntity>> = flowOf(cardRows)
     override suspend fun cardEvents() = cardRows.toList()
@@ -113,6 +118,22 @@ class FakeTxnDao : TxnDao {
     override fun observeCardBillRaws(): Flow<List<CardBillRaw>> = flowOf(cardBills())
     override suspend fun cardBillRaws() = cardBills()
     override suspend fun txnCount() = txns.size
+    override suspend fun putReconciliation(r: ReconciliationEntity) { reconRows[r.accountKey to r.throughDay] = r }
+    override suspend fun reconciliations() = reconRows.values.toList()
+    override fun observeReconciliations(): Flow<List<ReconciliationEntity>> = flowOf(reconRows.values.toList())
+    override suspend fun deleteReconciliation(key: String, day: Long) { reconRows.remove(key to day) }
+    override suspend fun insertStatementImport(s: StatementImportEntity): Long { val id = ++importSeq; importRows[id] = s.copy(id = id); return id }
+    override suspend fun putStatementImport(s: StatementImportEntity) { importRows[s.id] = s; importSeq = maxOf(importSeq, s.id) }
+    override suspend fun statementImports() = importRows.values.sortedWith(compareByDescending<StatementImportEntity> { it.importedAt }.thenByDescending { it.id })
+    override fun observeStatementImports(): Flow<List<StatementImportEntity>> = flowOf(importRows.values.toList())
+    override fun observeTxnsBetween(from: Long, to: Long): Flow<List<TxnEntity>> = flowOf(txns.values.filter { it.timestamp in from..to })
+    override fun observeRecordsBetween(from: Long, to: Long): Flow<List<RecordEntity>> = flowOf(recs.values.filter { it.timestamp in from..to })
+    override suspend fun setRecordsAccount(txnId: Long, last4: String?) { recs.replaceAll { _, r -> if (r.txnId == txnId) r.copy(accountLast4 = last4) else r } }
+    override suspend fun putAiRecord(a: AiRecordEntity) { aiRows[a.rawHash] = a }
+    override suspend fun aiRecords() = aiRows.values.toList()
+    override fun observeAiHashes(): Flow<List<String>> = flowOf(aiRows.keys.toList())
+    override fun observeAiTxnIds(): Flow<List<Long>> = flowOf(recs.values.filter { it.rawHash in aiRows }.map { it.txnId }.distinct())
+    override suspend fun unparsed(id: Long) = unparsedRows.getOrNull(id.toInt() - 1)
     override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
 }
 

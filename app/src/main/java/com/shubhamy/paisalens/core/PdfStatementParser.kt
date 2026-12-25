@@ -23,6 +23,7 @@ object PdfStatementParser {
     private val SECOND_DATE = Regex("""^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+""")
     private val CREDIT_HINT = Regex("""\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]""", RegexOption.IGNORE_CASE)
     private val OPENING = Regex("""opening balance|balance b/?f|brought forward""", RegexOption.IGNORE_CASE)
+    private val CLOSING = Regex("""closing balance|closing bal\b|balance c/?f|carried forward""", RegexOption.IGNORE_CASE)
     private val SPACES = Regex("""\s+""")
 
     fun parse(fileName: String, text: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): StatementImporter.Report {
@@ -41,7 +42,13 @@ object PdfStatementParser {
         val rows = mutableListOf<Row>()
         var opening: Long? = null
         var summaryOpening: Long? = null
+        var closing: Long? = null
         for ((li, line) in lines.withIndex()) {
+            // "Closing balance 12,345.00" on its own line (a heading with "Opening Balance" is read below).
+            if (CLOSING.containsMatchIn(line) && !OPENING.containsMatchIn(line) && LEAD_DATE.find(line) == null) {
+                val v = MONEY.findAll(line).lastOrNull()?.let { StatementImporter.money(it.groupValues[1]) }
+                if (v != null) { closing = kotlin.math.abs(v); continue }
+            }
             if (OPENING.containsMatchIn(line)) {
                 val v = MONEY.findAll(line).lastOrNull()?.let { StatementImporter.money(it.groupValues[1]) }
                 if (v != null) {
@@ -54,6 +61,11 @@ object PdfStatementParser {
                 val next = lines.getOrNull(li + 1)
                 if (next != null && LEAD_DATE.find(next) == null) {
                     MONEY.find(next)?.let { StatementImporter.money(it.groupValues[1]) }?.let { if (summaryOpening == null) summaryOpening = kotlin.math.abs(it) }
+                    // … and the last figure is the closing balance when the heading names it.
+                    if (CLOSING.containsMatchIn(line) && closing == null) {
+                        val figs = MONEY.findAll(next).toList()
+                        if (figs.size >= 2) closing = StatementImporter.money(figs.last().groupValues[1])?.let { kotlin.math.abs(it) }
+                    }
                 }
             }
             val m = LEAD_DATE.find(line)
@@ -70,18 +82,20 @@ object PdfStatementParser {
                    var direction: Direction?, val creditHint: Boolean)
         val cands = mutableListOf<Cand>()
         var skipped = 0
+        val skippedLines = mutableListOf<String>()
+        fun skipRow(day: java.time.LocalDate, rest: String) { skipped++; StatementImporter.keepSkipped(skippedLines, "${day.year}-${day.monthValue}-${day.dayOfMonth} $rest") }
         for ((day, rest0) in rows) {
             // Drop a value-date column right after the transaction date.
             var rest = rest0
             SECOND_DATE.find(rest)?.let { rest = rest.substring(it.range.last + 1) }
             val amounts = MONEY.findAll(rest).toList()
             val first = amounts.firstOrNull()
-            if (first == null) { skipped++; continue }
+            if (first == null) { skipRow(day, rest0); continue }
             val desc = rest.substring(0, first.range.first).trim()
             var values = amounts.mapNotNull { m -> StatementImporter.money(m.groupValues[1])?.let { it to m.groupValues[2].lowercase() } }
             // "0.00" in the empty withdrawal/deposit column (ICICI): not the amount.
             if (values.size >= 3) values = values.dropLast(1).filter { it.first != 0L } + values.last()
-            if (values.isEmpty()) { skipped++; continue }
+            if (values.isEmpty()) { skipRow(day, rest0); continue }
             val amt = if (values.size >= 2) values[values.size - 2] else values[0]
             val balance = if (values.size >= 2) kotlin.math.abs(values.last().first) else null
             val direction = when {
@@ -90,7 +104,7 @@ object PdfStatementParser {
                 else -> null
             }
             val amount = kotlin.math.abs(amt.first)
-            if (amount <= 0) { skipped++; continue }
+            if (amount <= 0) { skipRow(day, rest0); continue }
             cands += Cand(day, rest, desc, amount, balance, direction, CREDIT_HINT.containsMatchIn(desc))
         }
 
@@ -111,13 +125,14 @@ object PdfStatementParser {
         val records = mutableListOf<ParsedRecord>()
         for ((i, c) in cands.withIndex()) {
             val direction = c.direction ?: chosen[i] ?: if (!anyBalance && c.creditHint) Direction.CREDIT else null
-            if (direction == null) { skipped++; continue }
+            if (direction == null) { skipRow(c.day, c.rest); continue }
             val ts = c.day.atTime(StatementImporter.STATEMENT_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
             // Same row text as iOS ("2026-12-24 …", no zero padding) so both apps hash a row alike.
             val rowText = "${c.day.year}-${c.day.monthValue}-${c.day.dayOfMonth} ${c.rest}"
             records += StatementImporter.record(fileName, c.desc, c.amount, direction, ts, null, accountLast4, c.balance, rowText)
         }
-        return StatementImporter.Report(records, skipped, headerFound = rows.isNotEmpty())
+        return StatementImporter.withBalances(StatementImporter.Report(records, skipped, headerFound = rows.isNotEmpty(), skippedLines = skippedLines),
+            explicitOpening = start, explicitClosing = closing)
     }
 
     // ---- PhonePe ----
@@ -142,6 +157,7 @@ object PdfStatementParser {
         }
         val records = mutableListOf<ParsedRecord>()
         var skipped = 0
+        val skippedLines = mutableListOf<String>()
         for (block in blocks) {
             val text = block.joinToString(" ")
             val dm = PP_DATE.find(text)!!
@@ -149,10 +165,10 @@ object PdfStatementParser {
             // The money line is the one with DEBIT/CREDIT and an amount; the description sits before it.
             val ta = PP_TYPE_AMOUNT.find(text)
             val at = if (ta == null) PP_AMOUNT_TYPE.find(text) else null
-            if (day == null || (ta == null && at == null)) { skipped++; continue }
+            if (day == null || (ta == null && at == null)) { skipped++; StatementImporter.keepSkipped(skippedLines, text); continue }
             val type = ta?.groupValues?.get(1) ?: at!!.groupValues[2]
             val amount = Amounts.toPaise((ta?.groupValues?.get(2) ?: at!!.groupValues[1]))
-            if (amount == null || amount <= 0) { skipped++; continue }
+            if (amount == null || amount <= 0) { skipped++; StatementImporter.keepSkipped(skippedLines, text); continue }
             val direction = if (type == "DEBIT") Direction.DEBIT else Direction.CREDIT
 
             val time = PP_TIME.find(text)
@@ -180,6 +196,6 @@ object PdfStatementParser {
             records += StatementImporter.record(fileName, desc, amount, direction, ts, utr, acct, null, rowText,
                 channel = Channel.UPI, counterparty = party)
         }
-        return StatementImporter.Report(records, skipped, headerFound = blocks.isNotEmpty())
+        return StatementImporter.Report(records, skipped, headerFound = blocks.isNotEmpty(), skippedLines = skippedLines, upiApp = true)
     }
 }

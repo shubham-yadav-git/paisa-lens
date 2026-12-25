@@ -186,3 +186,55 @@ data class CardBillRaw(val txnId: Long, val accountLast4: String?, val peerLast4
 
 /** The parts of a record the account rules read. */
 data class RecordSlim(val txnId: Long, val source: Source, val accountLast4: String?, val counterparty: String?, val ref: String?, val raw: String)
+
+/** "Reconciled through [throughDay]" for an account ([accountKey] as in [AccountEntity]). Same table on iOS. */
+@Entity(tableName = "reconciliations", primaryKeys = ["accountKey", "throughDay"])
+data class ReconciliationEntity(val accountKey: String, val throughDay: Long, val closingPaise: Long?, val createdAt: Long)
+
+/**
+ * What one statement import read: period, opening / closing balance, rows and the skipped rows' text
+ * (JSON array of strings, capped), so its reconciliation report can be reopened. Same table on iOS.
+ */
+@Entity(tableName = "statement_imports")
+data class StatementImportEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountKey: String?,
+    val fileName: String?,
+    val fromDay: Long?,
+    val toDay: Long?,
+    val openingPaise: Long?,
+    val closingPaise: Long?,
+    val rows: Int?,
+    val skipped: Int?,
+    val skippedText: String?,
+    val importedAt: Long,
+) {
+    fun toMeta(): Reconcile.StatementMeta? {
+        val from = fromDay ?: return null
+        val to = toDay ?: return null
+        return Reconcile.StatementMeta(id, accountKey, fileName ?: "statement", from, to, openingPaise, closingPaise, rows ?: 0, skipped ?: 0,
+            skippedLinesOf(skippedText), importedAt)
+    }
+
+    companion object {
+        /** What [r] read, for a statement imported for [accountKey]; null for a UPI-app statement or one with no rows. */
+        fun of(r: StatementImporter.Report, accountKey: String?, fileName: String, importedAt: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): StatementImportEntity? {
+            if (r.upiApp || r.records.isEmpty()) return null
+            val days = r.records.map { java.time.Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate().toEpochDay() }
+            return StatementImportEntity(0, accountKey, fileName, days.min(), days.max(), r.openingPaise, r.closingPaise, r.records.size, r.skippedRows,
+                skippedTextOf(r.skippedLines), importedAt)
+        }
+
+        fun skippedLinesOf(json: String?): List<String> = runCatching {
+            val a = org.json.JSONArray(json ?: return emptyList())
+            (0 until a.length()).map { a.getString(it) }
+        }.getOrDefault(emptyList())
+
+        fun skippedTextOf(lines: List<String>): String =
+            org.json.JSONArray().apply { lines.take(StatementImporter.MAX_SKIPPED_LINES).forEach { put(it.take(StatementImporter.MAX_SKIPPED_LINE_CHARS)) } }.toString()
+    }
+}
+
+/** A record read by the on-device model (its rawHash), so the "AI" badge survives. Same table on iOS. */
+@Entity(tableName = "ai_records")
+data class AiRecordEntity(@PrimaryKey val rawHash: String, val createdAt: Long?)

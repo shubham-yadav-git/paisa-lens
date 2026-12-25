@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.data.TxnEntity
+import com.shubhamy.paisalens.data.UnparsedEntity
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -121,6 +122,7 @@ fun groupByDay(list: List<TxnEntity>): Map<LocalDate, List<TxnEntity>> = list.gr
 fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val credit = t.direction == Direction.CREDIT
     val notMine = LocalAccountBook.current.isNotMine(t.accountLast4)
+    val aiRead = t.id in LocalAiTxnIds.current
     ListItem(
         modifier = if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             else Modifier.clickable(onClick = onClick),
@@ -128,7 +130,12 @@ fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? =
         leadingContent = {
             if (selected != null) Checkbox(selected, onCheckedChange = null, Modifier.size(32.dp)) else CategoryDot(t.category)
         },
-        headlineContent = { Text(Categorizer.displayName(t.counterparty), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Categorizer.displayName(t.counterparty), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (aiRead) AiBadge(Modifier.padding(start = 6.dp))
+            }
+        },
         supportingContent = {
             Text(buildString {
                 append(t.category.label)
@@ -293,6 +300,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
         OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Note") },
             trailingIcon = { if (note != (txn.note ?: "")) IconButton(onClick = { vm.setNote(txn.id, note) }) { Icon(Icons.Default.Check, "Save note") } })
 
+        val aiHashes by vm.aiHashes.collectAsState()
         SectionTitle("Seen in ${records.size} place${if (records.size > 1) "s" else ""}")
         Text("Paisa Lens combined these into one transaction. If one is a different payment, separate it.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -304,6 +312,9 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
                             Source.STATEMENT -> "Statement · ${r.sender}"; Source.ORDER -> "Order · ${r.sender}"; Source.MANUAL -> "Added by you" },
                             style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                         if (records.size > 1) TextButton(onClick = { vm.unmerge(r.id) }) { Text("Separate") }
+                    }
+                    if (r.rawHash in aiHashes) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                        AiBadge(); Spacer(Modifier.width(6.dp)); Text("Read by on-device AI", style = MaterialTheme.typography.labelMedium)
                     }
                     Text(r.raw, style = MaterialTheme.typography.bodySmall, maxLines = 6, overflow = TextOverflow.Ellipsis)
                 }
@@ -366,13 +377,37 @@ fun ReviewScreen(vm: AppViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UnparsedScreen(vm: AppViewModel) {
     val list by vm.unparsed.collectAsState()
+    val status by vm.aiStatus.collectAsState()
+    val enabled by vm.aiEnabled.collectAsState()
+    val results by vm.aiResults.collectAsState()
+    val progress by vm.aiProgress.collectAsState()
+    var editing by remember { mutableStateOf<Pair<Long, ParsedRecord>?>(null) }
+    LaunchedEffect(Unit) { vm.refreshAiStatus() }
+    // Unsupported phones (and the switch off) simply show no AI options.
+    val ai = AiUi.showActions(status, enabled)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         item {
             Text("Messages from banks that looked like money movements but didn't match a known format. They are not counted. " +
                 "Formats improve with app updates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (ai && list.isNotEmpty()) item(key = "ai") {
+            Card(Modifier.fillMaxWidth().padding(top = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoAwesome, null)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        val p = progress
+                        Text(if (p != null) "Reading ${p.first + 1} of ${p.second}…" else "Read with on-device AI", style = MaterialTheme.typography.titleSmall)
+                        Text("Gemini Nano, on this phone. Nothing is sent anywhere. You check each result before it's added.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (progress != null) TextButton(onClick = vm::cancelAi) { Text("Cancel") }
+                    else TextButton(onClick = { vm.readAllWithAi(list) }) { Text("Read all") }
+                }
+            }
         }
         if (list.isEmpty()) item { EmptyState("Nothing skipped", "Every bank message so far was understood.") }
         items(list, key = { it.id }) { u ->
@@ -383,8 +418,68 @@ fun UnparsedScreen(vm: AppViewModel) {
                         TextButton(onClick = { vm.dismissUnparsed(u.id) }) { Text("Dismiss") }
                     }
                     Text(u.body, style = MaterialTheme.typography.bodySmall)
+                    if (ai) when (val r = results[u.id]) {
+                        null -> TextButton(onClick = { vm.readWithAi(u) }, enabled = progress == null, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                            Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Read with on-device AI")
+                        }
+                        AppViewModel.AiResult.Reading -> Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                            Text("Reading on this phone…", style = MaterialTheme.typography.bodySmall)
+                        }
+                        is AppViewModel.AiResult.Rejected -> Text("AI: ${r.reason}. Not added.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                        is AppViewModel.AiResult.Read -> Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Column(Modifier.padding(start = 12.dp, top = 8.dp, end = 4.dp)) {
+                                Text(r.preview, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(onClick = { vm.addAiRead(u.id) }) { Text("Add") }
+                                    TextButton(onClick = { vm.notATransaction(u.id) }) { Text("Not a transaction") }
+                                    TextButton(onClick = { editing = u.id to r.record }) { Text("Edit") }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+    editing?.let { (id, rec) -> EditAiDialog(rec, onDismiss = { editing = null }) { vm.addAiRead(id, it); editing = null } }
+}
+
+/** Edit what the model read before adding it (amount, who, direction). */
+@Composable
+private fun EditAiDialog(r: ParsedRecord, onDismiss: () -> Unit, onAdd: (ParsedRecord) -> Unit) {
+    var amount by remember(r) { mutableStateOf("${r.amountPaise / 100}.${"%02d".format(java.util.Locale.ROOT, r.amountPaise % 100)}") }
+    var who by remember(r) { mutableStateOf(r.counterparty ?: "") }
+    var credit by remember(r) { mutableStateOf(r.direction == Direction.CREDIT) }
+    val paise = Amounts.toPaise(amount)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit before adding") },
+        text = {
+            Column {
+                OutlinedTextField(amount, { amount = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text("Amount (₹)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                OutlinedTextField(who, { who = it.take(40) }, label = { Text("Paid to / received from") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(credit, { credit = it }); Text("Money received") }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = paise != null && paise > 0, onClick = {
+                onAdd(r.copy(amountPaise = paise!!, counterparty = who.trim().ifEmpty { null }, direction = if (credit) Direction.CREDIT else Direction.DEBIT))
+            }) { Text("Add") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Transactions with a record read by on-device AI, for the "AI" badge in rows. */
+val LocalAiTxnIds = staticCompositionLocalOf<Set<Long>> { emptySet() }
+
+@Composable
+fun AiBadge(modifier: Modifier = Modifier) {
+    Surface(color = MaterialTheme.colorScheme.tertiaryContainer, shape = MaterialTheme.shapes.extraSmall, modifier = modifier) {
+        Text("AI", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+            color = MaterialTheme.colorScheme.onTertiaryContainer)
     }
 }

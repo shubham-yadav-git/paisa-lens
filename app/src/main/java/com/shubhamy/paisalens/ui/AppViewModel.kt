@@ -259,8 +259,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // Rows the user deleted before count as "already there" (same wording as iOS).
             val dup = (res[Repository.Outcome.DUPLICATE] ?: 0) + (res[Repository.Outcome.DELETED] ?: 0)
             val asked = res[Repository.Outcome.ASKED] ?: 0
-            _status.value = "Imported ${report.records.size} rows: $added new, $merged matched existing, $dup already there" +
+            val summary = "Imported ${report.records.size} rows: $added new, $merged matched existing, $dup already there" +
                 (if (asked > 0) ", $asked to review" else "") + (if (report.skippedRows > 0) " (${report.skippedRows} rows skipped)" else "")
+            // A bank statement for a known account can be reconciled: keep what it read and offer the report.
+            val accountKey = acct?.let { repo.loadBook().find(it)?.key ?: AccountSetting.keyOf(it) }
+            val meta = if (accountKey == null) null else StatementImportEntity.of(report, accountKey, name, System.currentTimeMillis())
+            if (meta != null) {
+                val id = repo.addStatementImport(meta)
+                _importDone.value = ImportDone(summary, Overlay.Reconcile(accountKey!!, meta.fromDay!!, meta.toDay!!, id))
+            } else _status.value = summary
         } catch (e: Exception) {
             _status.value = "Couldn't read that file."
         }
@@ -282,6 +289,169 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (out.size() > MAX_STATEMENT_BYTES) throw java.io.IOException("statement too large")
         }
         return out.toByteArray()
+    }
+
+    /** The import summary with its "Reconcile" button (bank statements for a known account). */
+    data class ImportDone(val message: String, val reconcile: Overlay.Reconcile)
+
+    private val _importDone = MutableStateFlow<ImportDone?>(null)
+    val importDone: StateFlow<ImportDone?> = _importDone
+    fun clearImportDone() { _importDone.value = null }
+
+    // ---- reconciliation ----
+
+    val reconciliations: StateFlow<List<ReconciliationEntity>> = dao.observeReconciliations().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val statementImports: StateFlow<List<StatementImportEntity>> = dao.observeStatementImports().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** "accountKey|throughDay" of marks a later change cleared. */
+    val clearedMarks: StateFlow<Set<String>> = app.clearedMarks
+
+    /** "Keep" in the report: held for this session only (the stored schema is shared with iOS and has no table for it). */
+    private val kept = MutableStateFlow<Set<Long>>(emptySet())
+    fun keep(id: Long) { kept.value = kept.value + id }
+    fun unkeep(id: Long) { kept.value = kept.value - id }
+
+    /** The live report for one account and period; recomputed when its data changes. */
+    fun reconcileReport(o: Overlay.Reconcile): Flow<Reconcile.Report> {
+        val zone = java.time.ZoneId.systemDefault()
+        val margin = 3 * 86_400_000L
+        val from = java.time.LocalDate.ofEpochDay(o.fromDay).atStartOfDay(zone).toInstant().toEpochMilli() - margin
+        val to = java.time.LocalDate.ofEpochDay(o.toDay + 1).atStartOfDay(zone).toInstant().toEpochMilli() + margin
+        val meta = dao.observeStatementImports().map { l -> l.firstOrNull { it.id == o.importId }?.toMeta() }
+        return combine(dao.observeTxnsBetween(from, to), dao.observeRecordsBetween(from, to), dao.openReviews(), combine(bookFlow, meta, kept) { b, m, k -> Triple(b, m, k) }) { t, r, rv, (b, m, k) ->
+            val acct = b.byKey(o.accountKey)
+            val scope = acct?.let { Reconcile.Scope.of(it, b) } ?: o.accountKey.removePrefix("acct:").let { Reconcile.Scope(o.accountKey, it, b.shortName(it), setOf(it)) }
+            Reconcile.report(scope, Reconcile.Period(o.fromDay, o.toDay),
+                t.map { Reconcile.Txn(it.id, it.amountPaise, it.direction, it.kind, it.timestamp, it.accountLast4, it.excluded, it.timeKnown) },
+                r.map { Reconcile.Rec(it.txnId, it.source, it.sender, it.timestamp, it.amountPaise, it.direction, it.accountLast4, it.balancePaise, it.raw) },
+                rv.map { Reconcile.Review(it.id, it.txnId, it.otherTxnId) }, m, k, zone)
+        }.flowOn(Dispatchers.Default)
+    }
+
+    fun markFailed(id: Long) = viewModelScope.launch(Dispatchers.IO) {
+        val prev = repo.markFailed(id) ?: return@launch
+        _undo.value = UndoAction("Marked as failed / reversed") { repo.restoreKind(prev) }
+    }
+
+    fun moveToAccount(id: Long, last4: String) = viewModelScope.launch(Dispatchers.IO) {
+        val prev = repo.moveToAccount(id, last4) ?: return@launch
+        _undo.value = UndoAction("Moved to ${repo.loadBook().shortName(last4)}") { repo.moveToAccount(id, prev.accountLast4) }
+    }
+
+    /** "Accept difference": an excluded adjustment so the chain closes. */
+    fun acceptDifference(r: Reconcile.Report) = viewModelScope.launch(Dispatchers.IO) {
+        val b = r.balance ?: return@launch
+        val diff = b.differencePaise
+        if (diff == 0L) return@launch
+        val ts = when (b) {
+            is Reconcile.BalanceCheck.FromApp -> b.gap?.atTimestamp ?: b.lastAt
+            is Reconcile.BalanceCheck.FromStatement -> java.time.LocalDate.ofEpochDay(r.throughDay).atTime(StatementImporter.STATEMENT_HOUR, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        }
+        val id = repo.addAdjustment(r.scope.last4, diff, ts)
+        _undo.value = UndoAction("Adjustment of ${Amounts.format(kotlin.math.abs(diff))} added") { repo.delete(listOf(id)) }
+    }
+
+    /** "Add manually" for a skipped statement row. */
+    fun addStatementRow(r: Reconcile.Report, line: String, day: Long, amountPaise: Long, direction: Direction) = viewModelScope.launch(Dispatchers.IO) {
+        val s = r.statement ?: return@launch
+        val out = repo.addStatementRow(s.fileName, r.scope.last4, day, amountPaise, direction, line)
+        _status.value = when (out) {
+            Repository.Outcome.MERGED -> "Row added and matched to an existing transaction"
+            Repository.Outcome.ASKED -> "Row added; please confirm whether it's the same payment as another one"
+            Repository.Outcome.DUPLICATE, Repository.Outcome.DELETED -> "This row is already there"
+            else -> "Row added"
+        }
+    }
+
+    fun markReconciled(r: Reconcile.Report) = viewModelScope.launch(Dispatchers.IO) {
+        repo.markReconciled(r.scope.key, r.throughDay, r.closingPaise)
+        app.updateClearedMarks { s -> s.filterNot { it.startsWith(r.scope.key + "|") }.toSet() }
+    }
+
+    fun unmarkReconciled(key: String, day: Long) = viewModelScope.launch(Dispatchers.IO) { repo.unmarkReconciled(key, day) }
+    fun dismissClearedNote(note: String) = app.updateClearedMarks { it - note }
+
+    // ---- on-device AI ----
+
+    private val _aiStatus = MutableStateFlow(AiStatus.UNAVAILABLE)
+    val aiStatus: StateFlow<AiStatus> = _aiStatus
+    private val _aiEnabled = MutableStateFlow(app.prefs.aiEnabled)
+    val aiEnabled: StateFlow<Boolean> = _aiEnabled
+    /** Transactions with a record read by on-device AI (the "AI" badge). */
+    val aiTxnIds: StateFlow<Set<Long>> = dao.observeAiTxnIds().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val aiHashes: StateFlow<Set<String>> = dao.observeAiHashes().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    fun refreshAiStatus() = viewModelScope.launch(Dispatchers.IO) { _aiStatus.value = app.aiReader.status() }
+    fun setAiEnabled(on: Boolean) { app.prefs.aiEnabled = on; _aiEnabled.value = on }
+    fun downloadAiModel() = viewModelScope.launch(Dispatchers.IO) {
+        _aiStatus.value = AiStatus.DOWNLOADING
+        app.aiReader.requestDownload()
+        _aiStatus.value = app.aiReader.status()
+    }
+
+    /** One skipped message's AI result, shown as a preview until the user adds or dismisses it. */
+    sealed interface AiResult {
+        data object Reading : AiResult
+        data class Read(val record: ParsedRecord, val preview: String) : AiResult
+        data class Rejected(val reason: String) : AiResult
+    }
+
+    private val _aiResults = MutableStateFlow<Map<Long, AiResult>>(emptyMap())
+    val aiResults: StateFlow<Map<Long, AiResult>> = _aiResults
+    /** "12 of 40" while Read all runs; null otherwise. */
+    private val _aiProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val aiProgress: StateFlow<Pair<Int, Int>?> = _aiProgress
+    private var aiJob: kotlinx.coroutines.Job? = null
+
+    private suspend fun readOne(u: UnparsedEntity) {
+        _aiResults.value = _aiResults.value + (u.id to AiResult.Reading)
+        val c = app.aiReader.read(u.body, u.sender, u.timestamp)
+        val res = if (c == null) AiResult.Rejected("The on-device model couldn't read this one")
+        else when (val v = AiValidation.validate(c, u.body, u.sender, u.timestamp, u.rawHash)) {
+            is AiValidation.Result.Accepted -> AiResult.Read(v.record, AiValidation.preview(v.record, v.record.accountLast4?.let { repo.loadBook().shortName(it) }))
+            is AiValidation.Result.Rejected -> AiResult.Rejected(v.reason.label)
+        }
+        _aiResults.value = _aiResults.value + (u.id to res)
+    }
+
+    fun readWithAi(u: UnparsedEntity) {
+        if (aiJob?.isActive == true) return
+        aiJob = viewModelScope.launch(Dispatchers.IO) { readOne(u) }
+    }
+
+    /** Sequential, cancellable, with progress. Messages already read are skipped. */
+    fun readAllWithAi(list: List<UnparsedEntity>) {
+        if (aiJob?.isActive == true) return
+        val todo = list.filter { _aiResults.value[it.id] !is AiResult.Read }
+        aiJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                todo.forEachIndexed { i, u -> _aiProgress.value = i to todo.size; readOne(u) }
+            } finally {
+                _aiProgress.value = null
+                _aiResults.value = _aiResults.value.filterValues { it != AiResult.Reading }
+            }
+        }
+    }
+
+    fun cancelAi() { aiJob?.cancel() }
+
+    /** Add: nothing is added without this tap. [edited] = the user's corrections. */
+    fun addAiRead(id: Long, edited: ParsedRecord? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val r = edited ?: (_aiResults.value[id] as? AiResult.Read)?.record ?: return@launch
+        val out = repo.addAiRead(r, id)
+        _aiResults.value = _aiResults.value - id
+        _status.value = when (out) {
+            Repository.Outcome.MERGED, Repository.Outcome.LINKED -> "Added and matched to an existing transaction"
+            Repository.Outcome.DUPLICATE, Repository.Outcome.DELETED -> "Already there"
+            Repository.Outcome.ASKED -> "Added; please confirm whether it's the same payment as another one"
+            else -> "Added (${Amounts.format(r.amountPaise)})"
+        }
+        Alerts.checkBudgets(app)
+    }
+
+    fun notATransaction(id: Long) = viewModelScope.launch(Dispatchers.IO) {
+        dao.dismissUnparsed(id)
+        _aiResults.value = _aiResults.value - id
     }
 
     private val _importing = MutableStateFlow(false)

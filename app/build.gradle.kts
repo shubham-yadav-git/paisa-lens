@@ -100,6 +100,8 @@ dependencies {
     implementation(libs.sqlcipher.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.pdfbox.android)
+    // On-device AI (Gemini Nano through AICore, a separate system app). Its network permissions are stripped in the manifest.
+    implementation(libs.mlkit.genai.prompt)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

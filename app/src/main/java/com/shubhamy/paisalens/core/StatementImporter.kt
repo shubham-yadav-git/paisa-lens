@@ -15,7 +15,50 @@ import java.util.Locale
  */
 object StatementImporter {
 
-    data class Report(val records: List<ParsedRecord>, val skippedRows: Int, val headerFound: Boolean)
+    /**
+     * [openingPaise] / [closingPaise]: the balance before the first and after the last row, as printed
+     * on the statement or worked out from the running balance; null when the statement has neither.
+     * [skippedLines]: the raw text of rows that weren't read (capped, for "Add manually").
+     * [upiApp]: a UPI-app statement (PhonePe), which lists only that app's payments, so it can't be
+     * reconciled against a bank account.
+     */
+    data class Report(
+        val records: List<ParsedRecord>, val skippedRows: Int, val headerFound: Boolean,
+        val openingPaise: Long? = null, val closingPaise: Long? = null,
+        val skippedLines: List<String> = emptyList(), val upiApp: Boolean = false,
+    )
+
+    const val MAX_SKIPPED_LINES = 50
+    const val MAX_SKIPPED_LINE_CHARS = 300
+
+    /** Adds the skipped line (capped) to [into]. */
+    internal fun keepSkipped(into: MutableList<String>, line: String) {
+        val t = line.trim()
+        if (t.isNotEmpty() && into.size < MAX_SKIPPED_LINES) into += t.take(MAX_SKIPPED_LINE_CHARS)
+    }
+
+    /**
+     * The statement's opening and closing balance: [explicitOpening] / [explicitClosing] when printed,
+     * else from the running balance of the first and last row. Rows may be listed oldest- or
+     * newest-first; the order in which more running balances add up wins (then the dates).
+     */
+    fun withBalances(r: Report, explicitOpening: Long? = null, explicitClosing: Long? = null): Report {
+        val rows = r.records
+        fun signed(p: ParsedRecord) = if (p.direction == Direction.CREDIT) p.amountPaise else -p.amountPaise
+        var fwd = 0; var bwd = 0
+        for (i in 1 until rows.size) {
+            val a = rows[i - 1]; val b = rows[i]
+            if (a.balancePaise == null || b.balancePaise == null) continue
+            if (b.balancePaise == a.balancePaise + signed(b)) fwd++
+            if (a.balancePaise == b.balancePaise + signed(a)) bwd++
+        }
+        val newestFirst = if (fwd != bwd) bwd > fwd else rows.size > 1 && rows.first().timestamp > rows.last().timestamp
+        val chron = if (newestFirst) rows.reversed() else rows
+        val first = chron.firstOrNull(); val last = chron.lastOrNull()
+        val opening = explicitOpening ?: first?.balancePaise?.let { it - signed(first) }
+        val closing = explicitClosing ?: last?.balancePaise
+        return r.copy(openingPaise = opening, closingPaise = closing)
+    }
 
     /** Statement rows have no reliable time of day; we place them at noon local time. */
     const val STATEMENT_HOUR = 12
@@ -49,10 +92,12 @@ object StatementImporter {
 
         val out = mutableListOf<ParsedRecord>()
         var skipped = 0
+        val skippedLines = mutableListOf<String>()
         for (row in rows.drop(headerIdx + 1)) {
             fun cell(i: Int) = if (i in row.indices) row[i].trim() else ""
+            fun skip() { skipped++; keepSkipped(skippedLines, row.joinToString(",")) }
             val date = parseDate(cell(cDate)) ?: excelSerialDate(cell(cDate))
-            if (date == null) { skipped++; continue }
+            if (date == null) { skip(); continue }
             val desc = cell(cDesc)
             val debit = money(cell(cDebit)); val credit = money(cell(cCredit))
             val (amount, direction) = when {
@@ -63,20 +108,20 @@ object StatementImporter {
                     val a = money(raw)
                     val t = cell(cType).lowercase()
                     when {
-                        a == null || a == 0L -> { skipped++; continue }
+                        a == null || a == 0L -> { skip(); continue }
                         t.startsWith("d") || raw.trim().startsWith("-") || raw.lowercase().endsWith("dr") -> kotlin.math.abs(a) to Direction.DEBIT
                         // Paytm writes received money as "+1,000".
                         t.startsWith("c") || raw.trim().startsWith("+") || raw.lowercase().endsWith("cr") -> kotlin.math.abs(a) to Direction.CREDIT
-                        else -> { skipped++; continue }
+                        else -> { skip(); continue }
                     }
                 }
-                else -> { skipped++; continue }
+                else -> { skip(); continue }
             }
             val ts = date.atZone(zone).toInstant().toEpochMilli()
             val refCell = cell(cRef).takeIf { it.length >= 9 && it.any(Char::isDigit) && !it.all { ch -> ch == '0' } }
             out += record(fileName, desc, amount, direction, ts, refCell, accountLast4, money(cell(cBal))?.let { kotlin.math.abs(it) }, row.joinToString(","))
         }
-        return Report(out, skipped, headerFound = true)
+        return withBalances(Report(out, skipped, headerFound = true, skippedLines = skippedLines))
     }
 
     private val REV = Regex("""\brev(?:ersal|ersed)?\b""")

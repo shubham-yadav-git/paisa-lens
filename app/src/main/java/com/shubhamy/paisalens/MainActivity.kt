@@ -43,7 +43,8 @@ class MainActivity : FragmentActivity() {
                     else -> {
                         val share = pendingShare
                         LaunchedEffect(share) { if (share != null) { handleShare(share); pendingShare = null } }
-                        AppScaffold(vm, onRequestLock = ::authenticate, onWiped = ::restart, initialOverlays = demoOverlays())
+                        AppScaffold(vm, onRequestLock = ::authenticate, onWiped = ::restart, initialOverlays = demoOverlays(),
+                            initialTab = if (BuildConfig.DEBUG && app.demoMode && intent?.getStringExtra("PLOpen") == "privacy") Tab.PRIVACY else Tab.HOME)
                     }
                 }
             }
@@ -66,7 +67,10 @@ class MainActivity : FragmentActivity() {
         if (app.prefs.lockEnabled && !app.demoMode && backgroundedAt > 0 && SystemClock.elapsedRealtime() - backgroundedAt > 60_000) locked = true
     }
 
-    /** Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>` (keys in demoDrill) on the demo launch. */
+    /**
+     * Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>|reconcile:<last4>|unparsed|privacy`
+     * (drill keys in demoDrill) on the demo launch.
+     */
     private fun demoOverlays(): List<Overlay> {
         if (!BuildConfig.DEBUG || !app.demoMode) return emptyList()
         // `-e PLImport file:///…` imports a statement into the demo database (the account picker shows).
@@ -80,6 +84,8 @@ class MainActivity : FragmentActivity() {
             open.startsWith("drill:") -> listOf(Overlay.DemoDrill(open))
             open == "accounts" -> listOf(Overlay.Accounts)
             open.startsWith("account:") -> listOf(Overlay.Accounts, Overlay.AccountEdit("acct:" + open.removePrefix("account:")))
+            open.startsWith("reconcile:") -> listOf(Overlay.Accounts, Overlay.DemoReconcile(open.removePrefix("reconcile:")))
+            open == "unparsed" -> listOf(Overlay.Unparsed)
             else -> emptyList()
         }
     }

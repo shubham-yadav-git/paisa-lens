@@ -163,6 +163,12 @@ object SmsParser {
         )
     }
 
+    /** The UPI / UTR / reference number in [text], as [parse] reads it (for records read another way, e.g. on-device AI). */
+    fun refOf(text: String): String? = REF_PATTERNS.firstNotNullOfOrNull { it.find(text)?.groupValues?.get(1) }?.uppercase()
+
+    /** The balance quoted in [text] ("Avl Bal Rs 5,000"), if any. */
+    fun balanceOf(text: String): Long? = BALANCE.find(text.replace(LIMIT, " "))?.groupValues?.get(1)?.let(Amounts::toPaise)
+
     private fun firstAmountOutside(text: String, exclude: IntRange?, exclude2: IntRange? = null): Long? {
         fun ok(r: IntRange) = (exclude == null || r.first !in exclude) && (exclude2 == null || r.first !in exclude2)
         Amounts.CURRENCY_AMOUNT.findAll(text).firstOrNull { ok(it.range) }?.let { return Amounts.toPaise(it.groupValues[1]) }

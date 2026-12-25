@@ -150,6 +150,13 @@ fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val b = money.balances
     val now = remember { System.currentTimeMillis() }
     val hidden = money.hiddenAccounts.map { HiddenRow(it.key, it.title) }
+    val book = LocalAccountBook.current
+    val marks by vm.reconciliations.collectAsState()
+    val cleared by vm.clearedMarks.collectAsState()
+    val imports by vm.statementImports.collectAsState()
+    var reconcileKey by remember { mutableStateOf<String?>(null) }
+    fun keyOf(a: AccountBalance) = book.find(a.last4)?.key ?: AccountSetting.keyOf(a.last4)
+    reconcileKey?.let { k -> ReconcilePickDialog(k, imports, onDismiss = { reconcileKey = null }) { reconcileKey = null; open(it) } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item(key = "manage") {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -182,11 +189,11 @@ fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
         }
         if (b.accounts.isNotEmpty()) {
             item { SectionTitle("Bank accounts") }
-            items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
+            items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now, reconciledLine(keyOf(a), marks, cleared), { reconcileKey = keyOf(a) }, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         if (b.mealCards.isNotEmpty()) {
             item { SectionTitle("Wallets & meal cards") }
-            items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
+            items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now, reconciledLine(keyOf(a), marks, cleared), { reconcileKey = keyOf(a) }, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         item(key = "footer") {
             Text(buildString {
@@ -201,17 +208,22 @@ fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
 }
 
 @Composable
-private fun BalanceRow(a: AccountBalance, now: Long, onOpen: () -> Unit, onHide: () -> Unit) {
+private fun BalanceRow(a: AccountBalance, now: Long, reconciled: String?, onReconcile: () -> Unit, onOpen: () -> Unit, onHide: () -> Unit) {
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Show transactions", onClick = onOpen),
         leadingContent = { RoundIcon(if (a.isMealCard) Icons.Default.Restaurant else Icons.Default.AccountBalance) },
         headlineContent = { Text(a.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         overlineContent = if (a.name != "${a.bank} ••${a.last4}") { { Text("${a.bank} ••${a.last4}") } } else null,
-        supportingContent = { Text("as of ${Balances.age(a.asOf, now)}") },
+        supportingContent = {
+            Column {
+                Text("as of ${Balances.age(a.asOf, now)}")
+                reconciled?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = if (it.startsWith("✓")) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary) }
+            }
+        },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(rupees(a.balancePaise), fontWeight = FontWeight.SemiBold)
-                OverflowMenu(listOf(MenuAction("Hide this account", Icons.Default.VisibilityOff, onHide)))
+                OverflowMenu(listOf(MenuAction("Reconcile", Icons.Default.FactCheck, onReconcile), MenuAction("Hide this account", Icons.Default.VisibilityOff, onHide)))
             }
         },
     )
