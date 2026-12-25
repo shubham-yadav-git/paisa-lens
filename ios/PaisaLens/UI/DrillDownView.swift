@@ -8,7 +8,6 @@ struct DrillDownView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var repo: Repository
     @State private var pendingDelete: [Int64]?
-    @State private var narrower: TxnFilter?
 
     var body: some View {
         let list = repo.cached("drill", filter) { filter.apply(repo.views) }
@@ -38,7 +37,7 @@ struct DrillDownView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(chips) { c in
-                                Button { narrower = filter.narrowed(to: c.ids, title: c.label) } label: {
+                                NavigationLink(value: filter.narrowed(to: c.ids, title: c.label)) {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(c.label).font(.caption.weight(.medium)).lineLimit(1)
                                         Text(DrillBreakdown.format(c.paise, filter.basis)).font(.caption2).monospacedDigit().foregroundStyle(Brand.muted)
@@ -62,7 +61,6 @@ struct DrillDownView: View {
         .listStyle(.insetGrouped)
         .navigationTitle(filter.title).navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .navigationDestination(item: $narrower) { DrillDownView(filter: $0) }
         .deleteTxnsAlert($pendingDelete) { model.deleteTxns($0) }
     }
 }
