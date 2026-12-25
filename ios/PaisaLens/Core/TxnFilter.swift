@@ -35,6 +35,7 @@ struct DrillTotal: Equatable {
     let label: String
     let paise: Int64
     let count: Int
+    static let NET = "Money in − money out"
 }
 
 /// "Which transactions are behind this number?" (docs/specs/drill-down.md). Every field is
@@ -107,7 +108,7 @@ struct TxnFilter: Hashable, Identifiable {
             let inn = counted.filter { $0.direction == .CREDIT }.reduce(Int64(0)) { $0 + $1.amountPaise }
             if inn == 0 { return DrillTotal(label: "Paid out", paise: out, count: counted.count) }
             if out == 0 { return DrillTotal(label: "Received", paise: inn, count: counted.count) }
-            return DrillTotal(label: "Money in − money out", paise: inn - out, count: counted.count)
+            return DrillTotal(label: DrillTotal.NET, paise: inn - out, count: counted.count)
         }
     }
 

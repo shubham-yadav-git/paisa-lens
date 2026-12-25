@@ -25,7 +25,7 @@ struct DrillDownView: View {
                         Text(filter.subtitle).font(.caption.weight(.medium)).opacity(0.8)
                     }
                     Text(total.label).font(.subheadline.weight(.medium)).padding(.top, 2)
-                    Text(DrillBreakdown.format(total.paise, filter.basis))
+                    Text((total.label == DrillTotal.NET && total.paise > 0 ? "+" : "") + DrillBreakdown.format(total.paise, filter.basis))
                         .font(.system(size: 32, weight: .bold, design: .rounded)).monospacedDigit()
                         .lineLimit(1).minimumScaleFactor(0.6)
                     Text("\(total.count) transaction\(total.count == 1 ? "" : "s")").font(.caption).opacity(0.75)
