@@ -15,14 +15,15 @@ final class SQLiteStore {
 
     /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
     static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                         "reconciliations", "statement_imports", "ai_records"]
+                         "reconciliations", "statement_imports", "ai_records", "merchant_aliases"]
     private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                                                    "reconciliations", "statement_imports", "ai_records"]
+                                                    "reconciliations", "statement_imports", "ai_records", "merchant_aliases"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
     /// 2: + dismissals, deleted_hashes (dismiss-delete spec). 3: + accounts, self_ids (my-accounts spec).
     /// 4: + reconciliations, statement_imports (reconciliation spec). 5: + ai_records (on-device AI spec).
-    static let schemaVersion: Int32 = 5
+    /// 6: + merchant_aliases (smarter-duplicates spec).
+    static let schemaVersion: Int32 = 6
 
     init(url: URL) throws {
         self.url = url
@@ -113,6 +114,18 @@ final class SQLiteStore {
             }
             if v < 5 {
                 try exec("CREATE TABLE IF NOT EXISTS ai_records (rawHash TEXT PRIMARY KEY NOT NULL, createdAt INTEGER NOT NULL)")
+            }
+            if v < 6 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS merchant_aliases (
+                        a TEXT NOT NULL,
+                        b TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        same INTEGER NOT NULL DEFAULT 1,
+                        amountPaise INTEGER NOT NULL DEFAULT 0,
+                        day INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(a, b))
+                    """)
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -451,6 +464,33 @@ final class SQLiteStore {
         var out: [String: Int64] = [:]
         while sqlite3_step(st) == SQLITE_ROW {
             if let h = sqlite3_column_text(st, 0) { out[String(cString: h)] = sqlite3_column_int64(st, 1) }
+        }
+        return out
+    }
+
+    // MARK: merchant_aliases
+
+    func putMerchantPair(_ p: MerchantPair) throws {
+        let st = try prepare("INSERT OR REPLACE INTO merchant_aliases (a, b, createdAt, same, amountPaise, day) VALUES (?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, p.a)
+        bindText(st, 2, p.b)
+        sqlite3_bind_int64(st, 3, p.createdAt)
+        sqlite3_bind_int(st, 4, p.same ? 1 : 0)
+        sqlite3_bind_int64(st, 5, p.amountPaise)
+        sqlite3_bind_int64(st, 6, p.day)
+        try step(st)
+    }
+
+    func allMerchantPairs() throws -> [MerchantPair] {
+        let st = try prepare("SELECT a, b, createdAt, same, amountPaise, day FROM merchant_aliases ORDER BY a, b")
+        defer { sqlite3_finalize(st) }
+        var out: [MerchantPair] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let a = sqlite3_column_text(st, 0).map({ String(cString: $0) }),
+                  let b = sqlite3_column_text(st, 1).map({ String(cString: $0) }) else { continue }
+            out.append(MerchantPair(a: a, b: b, createdAt: sqlite3_column_int64(st, 2), same: sqlite3_column_int(st, 3) != 0,
+                                    amountPaise: sqlite3_column_int64(st, 4), day: sqlite3_column_int64(st, 5)))
         }
         return out
     }

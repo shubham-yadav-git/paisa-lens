@@ -186,7 +186,7 @@ enum DemoData {
     /// Canned model answers; the real validation still runs on them. The foreign-currency one
     /// "reads" the card limit as the amount and is rejected.
     static var fakeAIReader: FakeMessageReader {
-        FakeMessageReader(state: .available, answers: [
+        var reader = FakeMessageReader(state: .available, answers: [
             skippedHinglish: AICandidate(isTransaction: true, amount: "450.00", direction: "DEBIT", merchant: "Swiggy", date: nil,
                                          accountLast4: "1234", kind: "payment", confidence: 0.86),
             skippedForeign: AICandidate(isTransaction: true, amount: "1,23,000.00", direction: "DEBIT", merchant: "OpenAI", date: nil,
@@ -194,7 +194,50 @@ enum DemoData {
             skippedSample: AICandidate(isTransaction: true, amount: "1,250", direction: "DEBIT", merchant: "MERCHANT 8812", date: nil,
                                        accountLast4: "4321", kind: "payment", confidence: 0.9),
         ])
+        reader.pairAnswers = [
+            ["Sent Rs.742.00 From HDFC Bank A/C *1234 To SHARMA STORES On 24/12/26", duplicateRow("UPI-SS RETAIL VENTURES-PAYMENT")]:
+                AIPairOpinion(samePayment: "yes", sameMerchant: "yes", confidence: 0.82, reason: "merchant legal name"),
+            ["Sent Rs.318.00 From HDFC Bank A/C *1234 To GUPTA DAIRY On 24/12/26", duplicateRow("POS CITY MART 77")]:
+                AIPairOpinion(samePayment: "no", sameMerchant: "no", confidence: 0.77, reason: "different merchant"),
+        ]
+        return reader
     }
+
+    /// -PLDemoDuplicates: a statement row the rules can't decide about (-PLAIFake answers for it),
+    /// and a split pair "Check for duplicates" hasn't seen.
+    @MainActor
+    static func seedDuplicates(_ repo: Repository) {
+        func at(_ daysAgo: Int, _ hour: Int) -> Int64 {
+            let cal = Calendar.current
+            return Clock.ms(cal.date(bySettingHour: hour, minute: 12, second: 0, of: cal.date(byAdding: .day, value: -daysAgo, to: Date())!)!)
+        }
+        func sms(_ who: String, _ amount: String, _ last4: String, _ ts: Int64) {
+            let body = "Sent Rs.\(amount) From HDFC Bank A/C *\(last4) To \(who) On 24/12/26"
+            if let r = SmsParser.parse(sender: "AD-HDFCBK", body: body, timestamp: ts).record { repo.ingest(r) }
+        }
+        func row(_ narration: String, _ amount: Int64, _ last4: String, _ ts: Int64) {
+            repo.ingest(StatementImporter.record(fileName: "hdfc.csv", desc: narration, amount: amount, direction: .DEBIT, ts: ts,
+                                                 ref: nil, accountLast4: last4, balance: nil, rowText: duplicateRow(narration)))
+        }
+        sms("SHARMA STORES", "742.00", "1234", at(2, 19))
+        row("UPI-SS RETAIL VENTURES-PAYMENT", 742_00, "1234", at(2, 12))
+        sms("GUPTA DAIRY", "318.00", "1234", at(1, 8))
+        row("POS CITY MART 77", 318_00, "1234", at(1, 12))
+        // Card 7788 draws from account 1234; linked after both copies arrived, so only a re-check sees them.
+        sms("BLUE TOKAI", "529.00", "7788", at(3, 10))
+        row("UPI-BLUE TOKAI COFFEE-PAYMENT", 529_00, "1234", at(3, 12))
+        // The same, with the balance on both sides: merged without asking.
+        let body = "Sent Rs.264.00 From HDFC Bank A/C *7788 To THIRD WAVE On 24/12/26 Avl Bal Rs.40,000.00"
+        if let r = SmsParser.parse(sender: "AD-HDFCBK", body: body, timestamp: at(4, 10)).record { repo.ingest(r) }
+        repo.ingest(StatementImporter.record(fileName: "hdfc.csv", desc: "UPI-THIRD WAVE ROASTERS-PAYMENT", amount: 264_00, direction: .DEBIT,
+                                             ts: at(4, 12), ref: nil, accountLast4: "1234", balance: 40_000_00,
+                                             rowText: duplicateRow("UPI-THIRD WAVE ROASTERS-PAYMENT")))
+        var card = AccountRow(key: AccountKeys.key("7788"), last4: "7788", bank: "HDFC Bank", type: .DEBIT_CARD, createdAt: Clock.nowMs())
+        card.linkedTo = AccountKeys.key("1234")
+        repo.saveAccount(card)
+    }
+
+    static func duplicateRow(_ narration: String) -> String { "24/12/2026  \(narration)  debit" }
 
     /// -PLDemoHidden: a few dismissals so the "Hidden …" rows and lists show.
     @MainActor

@@ -50,9 +50,11 @@ enum DeletedPayments {
     }
 
     /// True when `record` is a copy of one of the deleted payments (a certain match, not a maybe).
-    static func matches(_ record: ParsedRecord, _ ghosts: [Matcher.Candidate], zone: TimeZone) -> Bool {
+    static func matches(_ record: ParsedRecord, _ ghosts: [Matcher.Candidate], zone: TimeZone, learned: Set<MerchantPair.Key> = []) -> Bool {
         if ghosts.isEmpty { return false }
-        switch Matcher.decide(record, ghosts, zone: zone) {
+        var evidence = DuplicateEvidence(learned: learned)
+        evidence.pairOneToOne = false
+        switch Matcher.decide(record, ghosts, zone: zone, evidence: evidence) {
         case .duplicate, .merge: return true
         default: return false
         }

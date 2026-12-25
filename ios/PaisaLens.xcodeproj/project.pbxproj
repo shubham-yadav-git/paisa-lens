@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A1000000000000000000F102 /* merchant-aliases.json in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000F101 /* merchant-aliases.json */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		A1000000000000000000D001 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -24,6 +28,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A1000000000000000000F101 /* merchant-aliases.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = "merchant-aliases.json"; path = "../testdata/merchant-aliases.json"; sourceTree = SOURCE_ROOT; };
 		A1000000000000000000C001 /* PaisaLens.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PaisaLens.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000C002 /* PaisaLensTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaisaLensTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000C004 /* PaisaLensUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaisaLensUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -80,6 +85,7 @@
 				A1000000000000000000E002 /* PaisaLensTests */,
 				A1000000000000000000E003 /* PaisaLensUITests */,
 				A10000000000000000009003 /* Config */,
+				A1000000000000000000F101 /* merchant-aliases.json */,
 				A10000000000000000009002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -216,6 +222,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1000000000000000000F102 /* merchant-aliases.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

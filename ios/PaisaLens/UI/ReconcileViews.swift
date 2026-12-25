@@ -142,26 +142,19 @@ struct ReconcileReportView: View {
                 }
             }
 
-            if !r.duplicateReviews.isEmpty {
-                Section("Possible duplicates") {
-                    ForEach(r.duplicateReviews, id: \.self) { rid in
-                        if let rv = repo.reviews[rid], let a = repo.txns[rv.otherTxnId], let b = repo.txns[rv.txnId] {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(rv.asTransfer ? "Transfer between your accounts?" : "Same payment?").font(.subheadline.weight(.semibold))
-                                TxnRow(t: a); TxnRow(t: b)
-                                HStack {
-                                    Button(rv.asTransfer ? "Yes, a transfer" : "Yes, merge") { repo.resolveReview(rid, accept: true) }.brandButton()
-                                    Button("No, keep both") { repo.resolveReview(rid, accept: false) }.buttonStyle(.bordered)
-                                }.font(.caption)
-                            }.padding(.vertical, 4)
-                        }
-                    }
+            Section("Possible duplicates") {
+                ForEach(AIPairHint.order(r.duplicateReviews) { id in repo.reviews[id].flatMap { model.aiPairs.hint($0, repo) } }, id: \.self) { rid in
+                    if let rv = repo.reviews[rid] { ReviewCard(review: rv, queue: model.aiPairs) }
                 }
+                Button { model.checkForDuplicates() } label: { Label("Check for duplicates", systemImage: "square.on.square") }
+                    .font(.subheadline)
+                if let found = model.scanResult { Text(found).font(.footnote).foregroundStyle(Brand.muted) }
             }
 
             resultSection(r)
         }
         .onAppear {
+            model.judgePairs()
             #if DEBUG
             // Screenshots: -PLReconScroll missing|result
             let args = ProcessInfo.processInfo.arguments

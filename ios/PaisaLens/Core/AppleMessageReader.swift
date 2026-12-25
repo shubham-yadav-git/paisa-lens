@@ -36,6 +36,30 @@ struct AppleMessageReader: MessageReader {
         return nil
     }
 
+    func compare(_ a: PairSide, _ b: PairSide) async throws -> AIPairOpinion? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26, *) {
+            guard case .available = SystemLanguageModel.default.availability else { return nil }
+            let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: Self.pairInstructions)
+            let out = try await session.respond(to: "\(Self.describe(a, "A"))\n\(Self.describe(b, "B"))", generating: AIPairOut.self).content
+            return AIPairOpinion(samePayment: out.samePayment, sameMerchant: out.sameMerchant, confidence: out.confidence, reason: out.reason)
+        }
+        #endif
+        return nil
+    }
+
+    static func describe(_ s: PairSide, _ name: String) -> String {
+        let when = Clock.date(s.timestamp).formatted(date: .abbreviated, time: s.timeKnown ? .shortened : .omitted)
+        return "Record \(name): \(Amounts.format(s.amountPaise)), \(when)\n\(s.text)"
+    }
+
+    static let pairInstructions = """
+    You see two records from India (bank message, UPI notification or statement row) with the same amount. \
+    Say whether they describe one payment or two, and whether they name the same merchant \
+    (a company's legal name and its brand are the same merchant; a payment gateway is not a merchant). \
+    Answer unsure when the text doesn't show it. confidence is from 0 to 1.
+    """
+
     static let instructions = """
     You read one bank, UPI or card message from India and say whether money actually moved. \
     Copy values exactly as they are written in the message; never invent or compute them. \
@@ -48,6 +72,20 @@ struct AppleMessageReader: MessageReader {
 }
 
 #if canImport(FoundationModels)
+@available(iOS 26, *)
+@Generable
+struct AIPairOut {
+    @Guide(description: "Whether both records are one payment", .anyOf(["yes", "no", "unsure"]))
+    var samePayment: String
+    @Guide(description: "Whether both name the same merchant", .anyOf(["yes", "no", "unsure"]))
+    var sameMerchant: String
+    @Guide(description: "Confidence from 0 to 1", .range(0...1))
+    var confidence: Double
+    @Guide(description: "The main reason", .anyOf(["same merchant name", "merchant legal name", "same reference", "different merchant",
+                                                  "different time", "gateway only", "unsure"]))
+    var reason: String
+}
+
 @available(iOS 26, *)
 @Generable
 struct AIReadOut {

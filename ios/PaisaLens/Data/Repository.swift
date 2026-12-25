@@ -36,6 +36,8 @@ final class Repository: ObservableObject {
     private(set) var reconCleared: [String: Int64] = [:]
     /// rawHash → createdAt of records added from an on-device AI reading (the "AI" badge).
     private(set) var aiRecords: [String: Int64] = [:]
+    /// Merchant pairs the user's answers taught (same or different), by sorted keys.
+    private(set) var merchantPairs: [MerchantPair.Key: MerchantPair] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -67,6 +69,7 @@ final class Repository: ObservableObject {
         reconKept = Set(try s.value(Self.RECON_KEPT_KEY, as: [String].self) ?? [])
         reconCleared = try s.value(Self.RECON_CLEARED_KEY, as: [String: Int64].self) ?? [:]
         aiRecords = try s.allAIRecords()
+        merchantPairs = Dictionary(try s.allMerchantPairs().map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
         bookCache = nil
         let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
         dismissals = [:]
@@ -102,6 +105,7 @@ final class Repository: ObservableObject {
     /// Marks touched (value before or after, so a removed one can be deleted), statement imports.
     private var dirtyRecon: [String: Reconciliation] = [:], dirtyStmt = Set<Int64>(), dirtyReconKV = false
     private var dirtyAI = Set<String>()
+    private var dirtyPairs = Set<MerchantPair.Key>()
     /// (last4, day) of transactions whose money changed while marks exist: cleared at the end of the write.
     private var reconTouched: [(String, Int64)] = []
     /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
@@ -170,25 +174,37 @@ final class Repository: ObservableObject {
     private var txnIdsByRecRef: [String: [Int64: Int]] = [:]   // record ref → txnId → record count
     private var txnIdsByAmount: [Int64: Set<Int64>] = [:]
     private var smsRecIdsByText: [String: Set<Int64>] = [:]
+    /// Records that report a balance with a known time, by last4 (the balance chain).
+    private var balanceRecIds: [String: Set<Int64>] = [:]
+    /// Transactions by 24 h slice of their timestamp, to walk the movements between two balances.
+    private var txnIdsBySlice: [Int64: Set<Int64>] = [:]
+    private static func slice(_ ms: Int64) -> Int64 { ms / 86_400_000 }
     private var maxTxnId: Int64 = 0, maxRecId: Int64 = 0, maxRevId: Int64 = 0
     /// What records say about each last4 (auto-detected accounts), kept in step like the rest.
     private(set) var accountStats: [String: AccountStats] = [:]
 
     private func indexTxn(_ t: TxnEntity) {
         txnIdsByAmount[t.amountPaise, default: []].insert(t.id)
+        txnIdsBySlice[Self.slice(t.timestamp), default: []].insert(t.id)
         maxTxnId = max(maxTxnId, t.id)
     }
     private func unindexTxn(_ t: TxnEntity) {
         txnIdsByAmount[t.amountPaise]?.remove(t.id)
         if txnIdsByAmount[t.amountPaise]?.isEmpty == true { txnIdsByAmount[t.amountPaise] = nil }
+        txnIdsBySlice[Self.slice(t.timestamp)]?.remove(t.id)
+        if txnIdsBySlice[Self.slice(t.timestamp)]?.isEmpty == true { txnIdsBySlice[Self.slice(t.timestamp)] = nil }
     }
     private func indexRec(_ r: RecordEntity) {
         recIdsByTxn[r.txnId, default: []].insert(r.id)
         recHashCount[r.p.rawHash, default: 0] += 1
         if let ref = r.p.ref { txnIdsByRecRef[ref, default: [:]][r.txnId, default: 0] += 1 }
         if r.p.source == .SMS { smsRecIdsByText[r.p.raw.collapseSpaces(), default: []].insert(r.id) }
+        if let l = Self.balanceLast4(r.p) { balanceRecIds[l, default: []].insert(r.id) }
         maxRecId = max(maxRecId, r.id)
         observeAccount(r.p, sign: 1)
+    }
+    private static func balanceLast4(_ p: ParsedRecord) -> String? {
+        p.balancePaise != nil && p.timeKnown && p.accountLast4?.isEmpty == false ? p.accountLast4 : nil
     }
     private func observeAccount(_ p: ParsedRecord, sign: Int) {
         guard let l4 = p.accountLast4, !l4.isEmpty else { return }
@@ -213,11 +229,15 @@ final class Repository: ObservableObject {
             smsRecIdsByText[k]?.remove(r.id)
             if smsRecIdsByText[k]?.isEmpty == true { smsRecIdsByText[k] = nil }
         }
+        if let l = Self.balanceLast4(r.p) {
+            balanceRecIds[l]?.remove(r.id)
+            if balanceRecIds[l]?.isEmpty == true { balanceRecIds[l] = nil }
+        }
         observeAccount(r.p, sign: -1)
     }
     private func rebuildIndexes() {
-        recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; smsRecIdsByText = [:]
-        accountStats = [:]; bookCache = nil
+        recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; txnIdsBySlice = [:]; smsRecIdsByText = [:]
+        accountStats = [:]; balanceRecIds = [:]; bookCache = nil
         maxTxnId = 0; maxRecId = 0; maxRevId = reviews.keys.max() ?? 0
         for t in txns.values { indexTxn(t) }
         for r in records.values { indexRec(r) }
@@ -231,7 +251,12 @@ final class Repository: ObservableObject {
         for t in txns.values { byAmount[t.amountPaise, default: []].insert(t.id) }
         var stats: [String: AccountStats] = [:]
         for r in records.values { if let l = r.p.accountLast4, !l.isEmpty { stats[l, default: AccountStats()].observe(r.p) } }
-        return byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount && stats == accountStats
+        var slices: [Int64: Set<Int64>] = [:]
+        for t in txns.values { slices[Self.slice(t.timestamp), default: []].insert(t.id) }
+        if slices != txnIdsBySlice { return false }
+        var balances: [String: Set<Int64>] = [:]
+        for r in records.values { if let l = Self.balanceLast4(r.p) { balances[l, default: []].insert(r.id) } }
+        return balances == balanceRecIds && byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount && stats == accountStats
     }
     #endif
 
@@ -261,6 +286,7 @@ final class Repository: ObservableObject {
                     }
                     for id in dirtyStmt { if let x = statementImports[id] { try s.putStatementImport(x) } else { try s.deleteStatementImport(id) } }
                     for h in dirtyAI { if let t = aiRecords[h] { try s.putAIRecord(h, createdAt: t) } else { try s.deleteAIRecord(h) } }
+                    for k in dirtyPairs { if let p = merchantPairs[k] { try s.putMerchantPair(p) } }
                     if dirtyReconKV { try s.setValue(Self.RECON_KEPT_KEY, reconKept.sorted()); try s.setValue(Self.RECON_CLEARED_KEY, reconCleared) }
                 }
             } catch {
@@ -269,7 +295,7 @@ final class Repository: ObservableObject {
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
         dirtyDismissal = []; dirtyDeletedHash = []; dirtyAccount = []; dirtySelfId = []; dirtyRulesVersion = false
-        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []
+        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []; dirtyPairs = []
         // Names (most frequent bank) may have changed; the book is rebuilt on next use.
         bookCache = nil
         version += 1
@@ -363,19 +389,15 @@ final class Repository: ObservableObject {
         let pre = DeletedPayments.keyPrefix(amountPaise: record.amountPaise)
         let ghosts = deletedHashes.keys.filter { $0.hasPrefix(pre) }.sorted().enumerated()
             .compactMap { DeletedPayments.decode($0.element, ghostId: -Int64($0.offset + 1)) }
-        if DeletedPayments.matches(record, ghosts, zone: zone) { return .DUPLICATE }
+        let evidence = duplicateEvidence
+        if DeletedPayments.matches(record, ghosts, zone: zone, learned: evidence.learned) { return .DUPLICATE }
         let window: Int64 = 2 * 86_400_000
         let nr = record.ref.map(Matcher.normRef)
         let near = (txnIdsByAmount[record.amountPaise] ?? []).compactMap { txns[$0] }.filter { abs($0.timestamp - record.timestamp) <= window }
         let byRefIds = nr.map { ref in Set((txnIdsByRecRef[ref] ?? [:]).keys) } ?? []
         var ids = Set(near.map(\.id)); ids.formUnion(byRefIds)
-        let cands = ids.sorted().compactMap { id -> Matcher.Candidate? in
-            guard let t = txns[id] else { return nil }
-            return Matcher.Candidate(txnId: t.id, amountPaise: t.amountPaise, direction: t.direction, kind: t.kind,
-                                     timestamp: t.timestamp, records: records(of: t.id).map { $0.p },
-                                     linked: t.transferPeerId != nil || t.categoryLocked || t.offsetOfId != nil)
-        }
-        switch Matcher.decide(record, cands, zone: zone, book: book) {
+        let cands = ids.sorted().compactMap(candidate)
+        switch Matcher.decide(record, cands, zone: zone, book: book, evidence: evidence) {
         case .duplicate: return .DUPLICATE
         case .new: _ = newTxn(record); return .ADDED
         case .merge(let txnId, _):
@@ -402,6 +424,13 @@ final class Repository: ObservableObject {
             putRev(ReviewEntity(id: max(maxRevId, revFloor) + 1, txnId: id, otherTxnId: otherId, asTransfer: asTransfer, score: score))
             return .ASKED
         }
+    }
+
+    private func candidate(_ id: Int64) -> Matcher.Candidate? {
+        guard let t = txns[id] else { return nil }
+        return Matcher.Candidate(txnId: t.id, amountPaise: t.amountPaise, direction: t.direction, kind: t.kind,
+                                 timestamp: t.timestamp, records: records(of: t.id).map { $0.p },
+                                 linked: t.transferPeerId != nil || t.categoryLocked || t.offsetOfId != nil)
     }
 
     private func newTxn(_ r: ParsedRecord) -> Int64 {
@@ -639,6 +668,8 @@ final class Repository: ObservableObject {
             putTxn(nt)
             var moved = r; moved.txnId = id; putRec(moved)
             refresh(old)
+            // The user split these: never ask (or merge) them again.
+            putResolvedReview(old, id)
         }
     }
 
@@ -652,15 +683,240 @@ final class Repository: ObservableObject {
                     // The user confirmed a transfer; the account types say which kind (card bill, EMI, …).
                     for id in [a.id, b.id] { if var t = txns[id] { t.category = autoCategory(t); putTxn(t) } }
                 } else {
-                    for var r in records(of: b.id) { r.txnId = a.id; putRec(r) }
-                    deleteTxn(b.id)
-                    for var rv in reviews.values where !rv.resolved && (rv.txnId == b.id || rv.otherTxnId == b.id) { rv.resolved = true; putRev(rv) }
-                    refresh(a.id)
+                    learn(a, b, same: true)
+                    mergeLocked(keep: a.id, gone: b.id)
                 }
+            } else if !accept && !review.asTransfer, let a = txns[review.otherTxnId], let b = txns[review.txnId] {
+                learn(a, b, same: false)
             }
             review.resolved = true
             putRev(review)
         }
+    }
+
+    // MARK: duplicates (docs/specs/smarter-duplicates.md)
+
+    /// What the matcher may consult: learned merchant pairs and the accounts' balance chains.
+    var duplicateEvidence: DuplicateEvidence {
+        var e = DuplicateEvidence()
+        for p in merchantPairs.values { if p.same { e.learned.insert(p.key) } else { e.different[p.key] = p } }
+        e.chain = { [unowned self] r, c in MainActor.assumeIsolated { balanceChain(r, c) } }
+        e.reversedBetween = { [unowned self] r, c in MainActor.assumeIsolated { reversedBetween(r, c) } }
+        return e
+    }
+
+    /// The balances either side of a record and a candidate on one account: did it move once or twice?
+    private func balanceChain(_ r: ParsedRecord, _ c: Matcher.Candidate) -> BalanceVerdict {
+        guard let l4 = r.accountLast4, !balanceRecIds.isEmpty, !c.accounts.isEmpty else { return .unknown }
+        let b = book
+        let keys = balanceRecIds.keys.filter { b.same($0, l4) }
+        if keys.isEmpty || !c.accounts.allSatisfy({ b.same($0, l4) }) { return .unknown }
+        let pair = c.records + [r]
+        // Balances printed by the copies themselves are compared directly, not here.
+        var start = pair.map(\.timestamp).min()!, end = pair.map(\.timestamp).max()!
+        if pair.contains(where: { !$0.timeKnown || $0.source == .STATEMENT }) {
+            start = EpochDay.ms(EpochDay.from(ms: start, zone: zone), hour: 0, zone: zone)
+            end = EpochDay.ms(EpochDay.from(ms: end, zone: zone) + 1, hour: 0, zone: zone) - 1
+        }
+        var before: RecordEntity? = nil, after: RecordEntity? = nil
+        for k in keys {
+            for id in balanceRecIds[k] ?? [] {
+                guard let o = records[id], o.txnId != c.txnId else { continue }
+                if o.p.timestamp < start && (before.map { (o.p.timestamp, o.id) > ($0.p.timestamp, $0.id) } ?? true) { before = o }
+                if o.p.timestamp > end && (after.map { (o.p.timestamp, o.id) < ($0.p.timestamp, $0.id) } ?? true) { after = o }
+            }
+        }
+        guard let x = before, let y = after, x.txnId != y.txnId else { return .unknown }
+        var otherNet: Int64 = 0
+        let endDays = [EpochDay.from(ms: x.p.timestamp, zone: zone), EpochDay.from(ms: y.p.timestamp, zone: zone)]
+        let unsure = Set(reviews.values.filter { !$0.resolved && !$0.asTransfer }.flatMap { [$0.txnId, $0.otherTxnId] })
+        // One slice either side covers the whole of both end days.
+        for slice in (Self.slice(x.p.timestamp) - 1)...(Self.slice(y.p.timestamp) + 1) {
+            for id in txnIdsBySlice[slice] ?? [] {
+                guard let t = txns[id], t.id != c.txnId && t.id != x.txnId && t.kind != .FAILED else { continue }
+                let between = t.timestamp > x.p.timestamp && t.timestamp <= y.p.timestamp
+                // A day-only movement on an end day could be on either side of that balance.
+                let unplaced = !t.timeKnown && endDays.contains(EpochDay.from(ms: t.timestamp, zone: zone))
+                if !between && !unplaced { continue }
+                // The record's own transaction (the scan compares stored ones) is not "another" movement.
+                if t.amountPaise == r.amountPaise && t.direction == r.direction && records(of: t.id).contains(where: { $0.p.rawHash == r.rawHash }) { continue }
+                if t.accountLast4.map({ !b.same($0, l4) }) ?? false { continue }
+                // Unplaced, or possibly counted twice: no conclusion.
+                if unplaced || unsure.contains(t.id) { return .unknown }
+                // A movement with no account could be on this one: no conclusion.
+                if t.accountLast4 == nil { return .unknown }
+                otherNet += t.direction == .CREDIT ? t.amountPaise : -t.amountPaise
+            }
+        }
+        return BalanceEvidence.chain(before: x.p.balancePaise!, after: y.p.balancePaise!, otherNet: otherNet,
+                                     amountPaise: r.amountPaise, direction: r.direction)
+    }
+
+    /// The same amount went back the other way between the two copies (debit, reversal, debit again).
+    private func reversedBetween(_ r: ParsedRecord, _ c: Matcher.Candidate) -> Bool {
+        let lo = min(r.timestamp, c.timestamp), hi = max(r.timestamp, c.timestamp)
+        let dayLo = EpochDay.from(ms: lo, zone: zone), dayHi = EpochDay.from(ms: hi, zone: zone)
+        let exact = r.timeKnown && c.records.contains(where: \.timeKnown)
+        return (txnIdsByAmount[r.amountPaise] ?? []).contains { id in
+            guard let t = txns[id], t.direction != r.direction, t.kind != .FAILED else { return false }
+            if let a = r.accountLast4, let ta = t.accountLast4, !book.same(a, ta) { return false }
+            if exact && t.timeKnown { return t.timestamp >= lo && t.timestamp <= hi }
+            let d = EpochDay.from(ms: t.timestamp, zone: zone)
+            return d >= dayLo && d <= dayHi
+        }
+    }
+
+    /// Remembers the merchants of two transactions the user called the same payment, or not.
+    private func learn(_ a: TxnEntity, _ b: TxnEntity, same: Bool) {
+        let aliases = MerchantAliases.shared
+        let names = { (id: Int64) in Set(self.records(of: id).compactMap(\.p.counterparty)) }
+        let day = EpochDay.from(ms: b.timestamp, zone: zone)
+        for x in names(a.id).sorted() {
+            for y in names(b.id).sorted() {
+                // A numbered name (a QR code, a terminal) loses its digits in the key and would stand for
+                // every such shop: never learned as "the same".
+                if same && (MerchantAliases.hasNumber(x) || MerchantAliases.hasNumber(y)) { continue }
+                guard let k = aliases.pairKey(x, y) else { continue }
+                merchantPairs[k] = MerchantPair(a: k.a, b: k.b, createdAt: Clock.nowMs(), same: same,
+                                                amountPaise: same ? 0 : b.amountPaise, day: same ? 0 : day)
+                dirtyPairs.insert(k)
+            }
+        }
+    }
+
+    private func putResolvedReview(_ a: Int64, _ b: Int64) {
+        putRev(ReviewEntity(id: max(maxRevId, revFloor) + 1, txnId: b, otherTxnId: a, asTransfer: false, score: 0, resolved: true))
+    }
+
+    /// One payment: `gone`'s records move to `keep`, with the user's note, category, exclusion and
+    /// links that only `gone` had.
+    private func mergeLocked(keep: Int64, gone: Int64) {
+        guard keep != gone, var k = txns[keep], let g = txns[gone] else { return }
+        for var r in records(of: gone) { r.txnId = keep; putRec(r) }
+        k.note = k.note ?? g.note
+        if g.categoryLocked && !k.categoryLocked { k.category = g.category; k.categoryLocked = true }
+        k.excluded = k.excluded || g.excluded
+        if k.transferPeerId == nil, let p = g.transferPeerId, p != keep, var peer = txns[p] {
+            k.transferPeerId = p; peer.transferPeerId = keep; putTxn(peer)
+        } else if let p = g.transferPeerId, var peer = txns[p], peer.transferPeerId == gone {
+            peer.transferPeerId = nil
+            if !peer.categoryLocked { peer.category = autoCategory(peer) }
+            putTxn(peer)
+        }
+        k.offsetOfId = k.offsetOfId ?? (g.offsetOfId == keep ? nil : g.offsetOfId)
+        for var t in txns.values where t.offsetOfId == gone && t.id != keep { t.offsetOfId = keep; putTxn(t) }
+        putTxn(k)
+        deleteTxn(gone)
+        txnFloor = max(txnFloor, gone)
+        for var rv in reviews.values where !rv.resolved && (rv.txnId == gone || rv.otherTxnId == gone) { rv.resolved = true; putRev(rv) }
+        refresh(keep)
+        // Questions that can no longer be true (keep now has that feed already) are closed.
+        for var rv in reviews.values where !rv.resolved && !rv.asTransfer && (rv.txnId == keep || rv.otherTxnId == keep) {
+            let other = rv.txnId == keep ? rv.otherTxnId : rv.txnId
+            guard let o = candidate(other), let me = candidate(keep) else { continue }
+            if o.records.contains(where: { r in !Matcher.mayBeSame(r, me, normRef: r.ref.map(Matcher.normRef), zone: zone, book: book) }) {
+                rv.resolved = true; putRev(rv)
+            }
+        }
+    }
+
+    struct ScanResult {
+        /// New questions.
+        let found: Int
+        /// Merged because the balances prove it.
+        let merged: Int
+        let undo: MergeUndo?
+    }
+
+    /// What the scan's merges replaced, for Undo.
+    struct MergeUndo {
+        fileprivate let generation: Int
+        fileprivate let txns: [TxnEntity]
+        fileprivate let records: [RecordEntity]
+        fileprivate let reviews: [ReviewEntity]
+        fileprivate let pairs: [(keep: Int64, gone: Int64)]
+    }
+
+    /// "Check for duplicates": the rules run again across stored transactions (same account, ±1 day,
+    /// same amount). Only balance-proven pairs are merged; the rest become questions. A pair that
+    /// was ever asked about, or split by the user, is left alone.
+    @discardableResult
+    func findDuplicates() -> ScanResult {
+        write {
+            let asked = Set(reviews.values.map { AccountRules.PairKey($0.txnId, $0.otherTxnId) })
+            // One question per transaction at a time.
+            var used = Set(reviews.values.filter { !$0.resolved }.flatMap { [$0.txnId, $0.otherTxnId] })
+            let evidence = duplicateEvidence
+            let b = book
+            var found: [(a: Int64, b: Int64, proven: Bool, score: Int, gap: Int64)] = []
+            var cache: [Int64: Matcher.Candidate] = [:]
+            @MainActor func cand(_ id: Int64) -> Matcher.Candidate? {
+                if let c = cache[id] { return c }
+                cache[id] = candidate(id)
+                return cache[id]
+            }
+            for ids in txnIdsByAmount.values where ids.count > 1 {
+                let list = ids.compactMap { txns[$0] }.sorted { ($0.timestamp, $0.id) < ($1.timestamp, $1.id) }
+                for (i, x) in list.enumerated() {
+                    for y in list.dropFirst(i + 1) {
+                        if y.timestamp - x.timestamp > 3 * 86_400_000 { break }
+                        let (old, new) = x.id < y.id ? (x, y) : (y, x)
+                        if old.direction != new.direction || asked.contains(AccountRules.PairKey(old.id, new.id)) { continue }
+                        // Two sides of a transfer or a refund pair are already explained.
+                        if old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id { continue }
+                        guard let c = cand(old.id), let d = cand(new.id) else { continue }
+                        // Reconciliation adjustments are never matched.
+                        if (c.records + d.records).contains(where: { $0.source == .MANUAL && $0.raw == Reconcile.ADJUSTMENT_NOTE }) { continue }
+                        switch Matcher.compare(c, d, zone: zone, book: b, evidence: evidence) {
+                        case .distinct: continue
+                        case .proven: found.append((old.id, new.id, true, Matcher.PROVEN, y.timestamp - x.timestamp))
+                        case .suspect(let s): found.append((old.id, new.id, false, s, y.timestamp - x.timestamp))
+                        }
+                    }
+                }
+            }
+            // A transaction with two proven partners is not proven at all.
+            var partners: [Int64: Int] = [:]
+            for f in found where f.proven { partners[f.a, default: 0] += 1; partners[f.b, default: 0] += 1 }
+            func edited(_ t: TxnEntity) -> Bool { t.categoryLocked || t.note != nil || t.excluded || t.transferPeerId != nil || t.offsetOfId != nil }
+            var asks = 0
+            var merges: [(keep: Int64, gone: Int64)] = []
+            var before: [TxnEntity] = [], beforeRecs: [RecordEntity] = [], beforeRevs: [ReviewEntity] = []
+            // Best first, closest in time first: one-to-one.
+            for f in found.sorted(by: { ($0.proven ? 0 : 1, -$0.score, $0.gap, $0.a, $0.b) < ($1.proven ? 0 : 1, -$1.score, $1.gap, $1.a, $1.b) }) {
+                guard !used.contains(f.a), !used.contains(f.b), let x = txns[f.a], let y = txns[f.b] else { continue }
+                used.insert(f.a); used.insert(f.b)
+                if f.proven && partners[f.a] == 1 && partners[f.b] == 1 && !(edited(x) && edited(y)) {
+                    let (keep, gone) = edited(y) ? (y, x) : (x, y)
+                    let touched = Set([keep.id, gone.id, gone.transferPeerId].compactMap { $0 })
+                        .union(txns.values.filter { $0.offsetOfId == gone.id }.map(\.id))
+                    before += touched.sorted().compactMap { txns[$0] }
+                    beforeRecs += records(of: keep.id) + records(of: gone.id)
+                    beforeRevs += reviews.values.filter { [keep.id, gone.id].contains($0.txnId) || [keep.id, gone.id].contains($0.otherTxnId) }
+                    merges.append((keep.id, gone.id))
+                    mergeLocked(keep: keep.id, gone: gone.id)
+                } else {
+                    putRev(ReviewEntity(id: max(maxRevId, revFloor) + 1, txnId: f.b, otherTxnId: f.a, asTransfer: false, score: f.score))
+                    asks += 1
+                }
+            }
+            if !merges.isEmpty { _ = applyRulesLocked(scope: merges.map(\.keep)) }
+            let undo = merges.isEmpty ? nil : MergeUndo(generation: generation, txns: before, records: beforeRecs, reviews: beforeRevs, pairs: merges)
+            return ScanResult(found: asks, merged: merges.count, undo: undo)
+        }
+    }
+
+    /// Puts the scan's merged transactions back. They are not merged or asked about again.
+    @discardableResult
+    func undoMerges(_ u: MergeUndo) -> Bool {
+        guard u.generation == generation, u.pairs.allSatisfy({ txns[$0.keep] != nil && txns[$0.gone] == nil }) else { return false }
+        write {
+            for t in u.txns { putTxn(t) }
+            for r in u.records { putRec(r) }
+            for rv in u.reviews { putRev(rv) }
+            for p in u.pairs { putResolvedReview(p.keep, p.gone) }
+        }
+        return true
     }
 
     // MARK: card events
@@ -1023,6 +1279,7 @@ final class Repository: ObservableObject {
         var reconciliations: [Reconciliation] = []
         var statementImports: [StatementImport] = []
         var aiRecords: [String: Int64] = [:]
+        var merchantPairs: [MerchantPair] = []
     }
 
     var snapshot: Snapshot {
@@ -1031,7 +1288,8 @@ final class Repository: ObservableObject {
                  dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes,
                  accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value },
                  reconciliations: reconciliations.values.sorted { ($0.accountKey, $0.throughDay) < ($1.accountKey, $1.throughDay) },
-                 statementImports: statementImports.values.sorted { $0.id < $1.id }, aiRecords: aiRecords)
+                 statementImports: statementImports.values.sorted { $0.id < $1.id }, aiRecords: aiRecords,
+                 merchantPairs: merchantPairs.values.sorted { ($0.a, $0.b) < ($1.a, $1.b) })
     }
 
     /// Replaces all data (backup restore).
@@ -1039,10 +1297,11 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
         accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]
         rebuildIndexes()
         resetSession()
         write {
+            for p in s.merchantPairs { merchantPairs[p.key] = p; dirtyPairs.insert(p.key) }
             for (h, t) in s.aiRecords { aiRecords[h] = t; dirtyAI.insert(h) }
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
@@ -1067,7 +1326,7 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         dismissals = [:]; deletedHashes = [:]; accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]
         rebuildIndexes()
         resetSession()
         version += 1

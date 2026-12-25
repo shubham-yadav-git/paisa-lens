@@ -139,6 +139,7 @@ struct OverviewView: View {
                     .padding(.horizontal, 16).padding(.bottom, 24)
                 }
                 .onAppear {
+                    if model.demoScreen == "review" { model.demoScreen = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showReview = true } }
                     if model.demoScreen == "money" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("money", anchor: .top) } }
                     #if DEBUG
                     if let f = DemoDrill.filter(model.demoScreen, model: model) { model.demoScreen = nil; path.append(f) }
