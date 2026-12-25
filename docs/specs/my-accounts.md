@@ -90,6 +90,31 @@ core (pure, unit-tested) and recompute existing transactions whenever accounts o
 All existing totals tests keep passing; add tests for each rule above, including "card bill
 payment not double counted" (₹10,000 card spend + ₹10,000 bill payment from bank = ₹10,000 spent).
 
+
+## 5a. Third-party evidence blocks automatic own-transfer links (fix, Dec 2026)
+Bug: own-transfer auto-linking (rule 1) paired ANY same-amount debit/credit on two of your accounts
+within the window (statement rows: same/next day), ignoring who the money went to / came from. With a
+Google Pay or PhonePe statement ("Received from ANKIT" into SBI, "Paid to NIRAJ" from Kotak, same day,
+same amount) these became "transfer between your accounts".
+Rule (both platforms, identical):
+- A side has THIRD-PARTY evidence if any of its records' counterparty (or the transaction's) is a real
+  name/merchant: non-empty after removing generic words (UPI, IMPS, NEFT, RTGS, TRANSFER, TRF, FT, TO,
+  FROM, BY, SELF, OWN, A/C, ACCOUNT, digits/masks) and bank names (from the Banks list, e.g. "State
+  Bank of India", "HDFC Bank", "Kotak Mahindra Bank"); AND it is not one of your self IDs
+  (AccountBook.isSelf); AND it doesn't name one of your accounts ("XX2459", "Self transfer to …").
+- A side has OWN evidence if its counterparty/narration names the other account (namedAccount), starts
+  with "Self transfer", or isSelf matches.
+- Auto-link only if neither side has third-party evidence, or at least one side has own evidence.
+  If a side has third-party evidence and no side has own evidence: no link AND no "Transfer between
+  your accounts?" question.
+- Existing automatic links that fail the new rule are removed on the next recompute (bump the rules
+  version so it runs once on upgrade), restoring both sides' categories; links the user confirmed
+  (resolved review, shared ref) are kept. "Why this?" no longer says transfer for them.
+Tests: GPay-style received-from-A + paid-to-B same day/amount on two accounts → not linked, no
+question; plain bank SMS debit/credit with no names (or own name added as self ID) → linked as before;
+"Self transfer to Kotak XX2222" + matching credit → linked; upgrade recompute removes a wrong old
+auto-link but keeps a user-confirmed one.
+
 ## Storage
 - Table `accounts(key TEXT PRIMARY KEY, last4 TEXT NOT NULL, bank TEXT, type TEXT, nickname TEXT,
   mine INTEGER NOT NULL DEFAULT 1, linkedTo TEXT, manual INTEGER NOT NULL DEFAULT 0,
