@@ -32,8 +32,11 @@ class DemoActivity : Activity() {
             if (intent.getStringExtra("PLAi") == "fake") app.aiReader = DemoAiReader
             DemoData.reconcileDemo = intent.getStringExtra("PLOpen").orEmpty().let { it.startsWith("reconcile") || it == "accounts" || it == "balances" }
             // `-e PLDuplicates on`: pairs for the review cards and for "Check for duplicates".
-            val duplicates = intent.getStringExtra("PLDuplicates") == "on"
-            runBlocking(Dispatchers.IO) { DemoData.seed(app); if (duplicates) DemoData.seedDuplicates(app) }
+            val open = intent.getStringExtra("PLOpen").orEmpty()
+            val duplicates = intent.getStringExtra("PLDuplicates") == "on" || open == "dup:found"
+            // `-e PLOpen why:merged|why:transfer|why:bill|dup:found|dup:none`: a transaction's "Why this?" / duplicate check.
+            val explain = open.startsWith("why:") || open.startsWith("dup:")
+            runBlocking(Dispatchers.IO) { DemoData.seed(app); if (duplicates) DemoData.seedDuplicates(app); if (explain) DemoData.seedExplain(app) }
         }
         startActivity(Intent(this, MainActivity::class.java).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         finish()
@@ -146,6 +149,17 @@ object DemoData {
         app.repo.saveAccount(AccountSetting("acct:7788", "7788", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:1234"))
     }
 
+    /** A payment seen by SMS and on a statement, and two payments the balance tells apart. */
+    suspend fun seedExplain(app: PaisaLensApp) {
+        val zone = ZoneId.systemDefault()
+        fun at(daysAgo: Int, hour: Int) = LocalDate.now().minusDays(daysAgo.toLong()).atTime(hour, 10).atZone(zone).toInstant().toEpochMilli()
+        SmsScanner.handle(app, "AD-HDFCBK", "Sent Rs.1849.00 From HDFC Bank A/C *1234 To SWIGGY On 24/12/26 Ref 436512347777", at(2, 21))
+        app.repo.ingest(StatementImporter.record("HDFC_statement.csv", "UPI-BUNDL TECHNOLOGIES-436512347777", 1_849_00, Direction.DEBIT, at(2, 12),
+            "436512347777", "1234", null, "24/12/2026  UPI-BUNDL TECHNOLOGIES-436512347777  1,849.00"))
+        SmsScanner.handle(app, "AD-HDFCBK", "Sent Rs.388.00 From HDFC Bank A/C *1234 To CHAI POINT On 23/12/26 Avl Bal Rs.9,388.00", at(3, 10))
+        SmsScanner.handle(app, "AD-HDFCBK", "Sent Rs.388.00 From HDFC Bank A/C *1234 To CHAI POINT On 24/12/26 Avl Bal Rs.9,000.00", at(2, 10))
+    }
+
     private suspend fun seedReconcile(app: PaisaLensApp) {
         val zone = ZoneId.systemDefault()
         val month = Reconcile.Period.lastFullMonth(LocalDate.now())
@@ -185,6 +199,9 @@ object DemoAiReader : MessageReader {
         val acct = Regex("""(?i)[x*]+(\d{4})""").find(text)?.groupValues?.get(1)
         return AiCandidate(true, amount, if (credit) "CREDIT" else "DEBIT", merchant, null, acct, "payment", 0.9)
     }
+
+    override suspend fun summarize(lines: List<String>): String = "Here is how this payment is treated: " +
+        lines.filter { it.startsWith("Counted") || it.startsWith("Not counted") || it.startsWith("Refund:") }.joinToString(" ") + "."
 
     /** Answers for the two seeded questions, as the iOS demo does. */
     override suspend fun compare(a: PairSide, b: PairSide): AiPairOpinion? = when {

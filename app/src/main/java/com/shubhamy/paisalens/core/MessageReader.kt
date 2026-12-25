@@ -34,6 +34,8 @@ interface MessageReader {
     suspend fun read(text: String, sender: String, timestamp: Long): AiCandidate?
     /** A second opinion on two records that may be one payment (smarter-duplicates spec §4). */
     suspend fun compare(a: PairSide, b: PairSide): AiPairOpinion? = null
+    /** 1–2 sentences from the "Why this?" line texts, and nothing else (null: no answer). */
+    suspend fun summarize(lines: List<String>): String? = null
     /** When [status] is DOWNLOADABLE: ask the OS to fetch the model. */
     suspend fun requestDownload() {}
 }

@@ -11,6 +11,7 @@ import com.shubhamy.paisalens.core.AiPairPrompt
 import com.shubhamy.paisalens.core.PairSide
 import com.shubhamy.paisalens.core.AiStatus
 import com.shubhamy.paisalens.core.AiValidation
+import com.shubhamy.paisalens.core.ExplainSummary
 import com.shubhamy.paisalens.core.MessageReader
 
 /**
@@ -54,6 +55,19 @@ class GeminiNanoReader : MessageReader {
             maxOutputTokens = 120
         })
         response.candidates.firstOrNull()?.text?.let(AiPairPrompt::parse)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    override suspend fun summarize(lines: List<String>): String? = try {
+        val response = client().generateContent(generateContentRequest(TextPart(ExplainSummary.prompt(lines))) {
+            temperature = 0f
+            topK = 1
+            maxOutputTokens = 120
+        })
+        response.candidates.firstOrNull()?.text
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (_: Throwable) {

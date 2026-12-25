@@ -137,6 +137,12 @@ class FakeTxnDao : TxnDao {
     val pairRows = mutableMapOf<Pair<String, String>, MerchantAliasEntity>()
     override suspend fun putMerchantPair(p: MerchantAliasEntity) { pairRows[p.a to p.b] = p }
     override suspend fun merchantPairs() = pairRows.values.sortedWith(compareBy({ it.a }, { it.b }))
+    override suspend fun deleteMerchantPair(a: String, b: String) { pairRows.remove(a to b) }
+    val reasonRows = sortedMapOf<String, MergeReasonEntity>()
+    override suspend fun putMergeReason(r: MergeReasonEntity) { reasonRows[r.rawHash] = r }
+    override suspend fun mergeReasons() = reasonRows.values.toList()
+    override fun observeMergeReasons(): Flow<List<MergeReasonEntity>> = flowOf(reasonRows.values.toList())
+    override suspend fun deleteMergeReason(hash: String) { reasonRows.remove(hash) }
     override suspend fun allRecords() = recs.values.sortedWith(compareBy({ it.timestamp }, { it.id }))
     override suspend fun txnsBetween(from: Long, to: Long) = txns.values.filter { it.timestamp in from..to }
     private fun timed() = recs.values.filter { it.balancePaise != null && it.source != com.shubhamy.paisalens.core.Source.STATEMENT }

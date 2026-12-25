@@ -68,7 +68,7 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>|reconcile:<last4>|unparsed|privacy|review`
+     * Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>|reconcile:<last4>|unparsed|privacy|review|why:merged|why:transfer|why:bill|dup:found|dup:none`
      * (drill keys in demoDrill) on the demo launch.
      */
     private fun demoOverlays(): List<Overlay> {
@@ -87,6 +87,7 @@ class MainActivity : FragmentActivity() {
             open.startsWith("reconcile:") -> listOf(Overlay.Accounts, Overlay.DemoReconcile(open.removePrefix("reconcile:")))
             open == "unparsed" -> listOf(Overlay.Unparsed)
             open == "review" -> listOf(Overlay.Review)
+            open.startsWith("why:") || open.startsWith("dup:") -> listOf(Overlay.DemoExplain(open))
             else -> emptyList()
         }
     }

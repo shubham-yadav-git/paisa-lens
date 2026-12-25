@@ -41,6 +41,7 @@ object Backup {
         root.put("statementImports", statementImportsJson(dao.statementImports()))
         root.put("aiRecords", aiRecordsJson(dao.aiRecords()))
         root.put("merchantAliases", merchantAliasesJson(dao.merchantPairs()))
+        root.put("mergeReasons", mergeReasonsJson(dao.mergeReasons()))
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -78,6 +79,7 @@ object Backup {
             statementImportsFrom(root.optJSONArray("statementImports")).forEach { dao.putStatementImport(it) }
             aiRecordsFrom(root.optJSONArray("aiRecords")).forEach { dao.putAiRecord(it) }
             merchantAliasesFrom(root.optJSONArray("merchantAliases")).forEach { dao.putMerchantPair(it) }
+            mergeReasonsFrom(root.optJSONArray("mergeReasons")).forEach { dao.putMergeReason(it) }
         }
     }
 
@@ -202,6 +204,20 @@ object Backup {
             val y = o.optStr("b") ?: return@forEachObj
             val same = when (val v = o.opt("s")) { null -> true; is Boolean -> v; is Number -> v.toInt() != 0; else -> v.toString() == "1" || v.toString() == "true" }
             add(MerchantAliasEntity(x, y, o.optLong("t", 0), same, o.optLong("p", 0), o.optLong("d", 0)))
+        }
+    }
+
+    /** "mergeReasons": [{"h","w","c","t"}]: joined record, the record that showed it (or null), code, when. Same keys on iOS. */
+    internal fun mergeReasonsJson(list: List<MergeReasonEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("h", it.rawHash).put("w", it.withHash ?: JSONObject.NULL).put("c", it.code).put("t", it.createdAt)) }
+    }
+
+    /** Absent → empty; rows with a code this version doesn't know are skipped. */
+    internal fun mergeReasonsFrom(a: JSONArray?): List<MergeReasonEntity> = buildList {
+        a?.forEachObj { o ->
+            val h = o.optStr("h") ?: return@forEachObj
+            val code = Matcher.MergeCode.of(o.optStr("c")) ?: return@forEachObj
+            add(MergeReasonEntity(h, o.optStr("w"), code.code, o.optLong("t", 0)))
         }
     }
 

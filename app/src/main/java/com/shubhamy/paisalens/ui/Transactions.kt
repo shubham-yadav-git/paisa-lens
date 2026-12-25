@@ -261,7 +261,7 @@ private fun AddManualDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
+fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: () -> Unit) {
     val t by vm.observeTxn(id).collectAsState(initial = null)
     val records by vm.observeRecords(id).collectAsState(initial = emptyList())
     val txn = t ?: return
@@ -291,6 +291,8 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
             if (txn.transferPeerId != null && txn.category != Category.TRANSFER) AssistChip(onClick = {}, label = { Text("Own-account transfer") })
         }
         if (txn.ref != null) Text("Reference ${txn.ref}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        WhyThisSection(vm, txn, records, open) { pickCategory = true }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

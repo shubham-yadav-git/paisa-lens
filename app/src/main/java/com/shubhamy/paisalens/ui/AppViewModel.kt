@@ -400,6 +400,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _aiStatus.value = app.aiReader.status()
     }
 
+    // ---- "Why this?" (docs/specs/explain-transaction.md) ----
+
+    private val _whyExpanded = MutableStateFlow(!app.demoMode && app.prefs.whyExpanded)
+    val whyExpanded: StateFlow<Boolean> = _whyExpanded
+    fun setWhyExpanded(on: Boolean) {
+        _whyExpanded.value = on
+        if (!app.demoMode) app.prefs.whyExpanded = on
+    }
+
+    /** Emits when anything an explanation or a duplicate check is made from changes. */
+    private fun explainInputs(id: Long): Flow<Unit> = combine(
+        combine(dao.observeAll(), dao.observeRecords(id), dao.openReviews(), bookFlow) { _, _, _, _ -> },
+        combine(dao.observeReconciliations(), dao.observeStatementImports(), dao.observeAiHashes(), dao.observeMergeReasons()) { _, _, _, _ -> },
+    ) { _, _ -> }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun explain(id: Long): Flow<List<ExplainLine>> = explainInputs(id).mapLatest { repo.explain(id) }.flowOn(Dispatchers.IO)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun duplicateCheck(id: Long): Flow<DuplicateCheck> = explainInputs(id).mapLatest { repo.checkDuplicates(id) }.flowOn(Dispatchers.IO)
+
+    /** Null when the model is off, failed or said something the lines don't. */
+    suspend fun summarise(lines: List<ExplainLine>): String? =
+        withContext(Dispatchers.IO) { ExplainSummary.make(lines, app.aiReader) }.takeIf { _aiEnabled.value }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun pairHints(id: Long, others: List<Long>): Flow<Map<Long, AiPairHint>> = aiPairs.hints.mapLatest { repo.pairHints(id, others, it) }.flowOn(Dispatchers.IO)
+
+    suspend fun askPairs(id: Long, others: List<Long>) = withContext(Dispatchers.IO) {
+        if (_aiEnabled.value) for (o in others) repo.pairQuestion(id, o)?.let { aiPairs.ask(it, app.aiReader) }
+    }
+
+    /** "Same payment — combine": [keep] is the transaction on screen. */
+    fun combinePayments(keep: Long, other: Long) = viewModelScope.launch(Dispatchers.IO) {
+        val u = repo.combine(keep, other) ?: return@launch
+        _undo.value = UndoAction("Combined into one payment") {
+            _status.value = if (repo.undoMerges(u)) "Merge undone" else "Couldn't undo"
+        }
+        Alerts.checkBudgets(app)
+    }
+
+    fun keepSeparate(a: Long, b: Long) = viewModelScope.launch(Dispatchers.IO) {
+        repo.keepSeparate(a, b)
+        _status.value = "Kept as separate payments"
+    }
+
+    /** Debug demo: open the duplicate check of the transaction shown next. */
+    val demoCheckSheet = MutableStateFlow(false)
+
+    /** Debug demo: the seeded transaction `-e PLOpen why:<which>` / `dup:<which>` is about. */
+    suspend fun demoSubject(which: String): Long? {
+        if (!app.demoMode) return null
+        val paise = when (which) { "merged" -> 1_849_00L; "transfer" -> 10_000_00L; "bill" -> 18_240_50L; "found" -> 529_00L; "none" -> 388_00L; else -> return null }
+        return withContext(Dispatchers.IO) { dao.all().filter { it.amountPaise == paise && it.direction == Direction.DEBIT }.maxByOrNull { it.timestamp }?.id }
+    }
+
     // ---- duplicates (docs/specs/smarter-duplicates.md) ----
 
     /** The second opinion on open "Same payment?" questions: orders them and adds a hint, never answers. */

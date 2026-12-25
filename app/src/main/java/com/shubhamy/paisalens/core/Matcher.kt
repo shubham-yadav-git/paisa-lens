@@ -68,6 +68,50 @@ object Matcher {
 
     fun normRef(r: String) = r.uppercase().trimStart('0')
 
+    /** The record's reference when it is long enough to identify a payment. */
+    fun usableRef(r: ParsedRecord): String? = r.ref?.let(::normRef)?.takeIf { it.length >= 6 }
+
+    /** Why two records were combined, strongest first. [code]: the `merge_reasons.code` / backup value on both platforms. */
+    enum class MergeCode(val code: String) {
+        REF("ref"), BALANCE("balance"), BALANCE_CHAIN("balance_chain"), MERCHANT("merchant"), SIMILAR("similar"), TIME("time"), CONFIRMED("confirmed");
+
+        companion object {
+            fun of(code: String?): MergeCode? = entries.firstOrNull { it.code == code }
+        }
+    }
+
+    /** Why a pair can't (or won't) be called one payment (the per-transaction duplicate check). */
+    enum class RuledOut {
+        FAILED, AMOUNT, DIRECTION, SAME_FEED, REFERENCE, ACCOUNT, FAR_APART, DAYS, ORDER_WINDOW,
+        BALANCE_TWO, SAID_DIFFERENT, DIFFERENT_MERCHANT, NOT_ENOUGH,
+        /** Set by the repository: a transfer / refund pair, a reconciliation adjustment, a question already answered. */
+        LINKED, ADJUSTMENT, ANSWERED,
+    }
+
+    /** The balances' say: printed on both sides first, else the account's balance chain (second = true). */
+    fun balanceVerdict(r: ParsedRecord, c: Candidate, book: AccountBook, evidence: DuplicateEvidence): Pair<BalanceVerdict, Boolean> {
+        var v = BalanceEvidence.direct(r, c, book)
+        if (v == BalanceVerdict.SAME && evidence.reversedBetween(r, c)) v = BalanceVerdict.UNKNOWN
+        if (v != BalanceVerdict.UNKNOWN) return v to false
+        return evidence.chain(r, c) to true
+    }
+
+    /** The reason behind a merge of [r] into [c], from the rules [decide] used, and the record of [c] that shows it. Strongest evidence first. */
+    fun mergeReason(r: ParsedRecord, c: Candidate, book: AccountBook = AccountBook.EMPTY, evidence: DuplicateEvidence = DuplicateEvidence()): Pair<MergeCode, ParsedRecord?> {
+        val closest = c.records.minByOrNull { abs(it.timestamp - r.timestamp) }
+        usableRef(r)?.let { ref -> c.records.firstOrNull { it.ref?.let(::normRef) == ref }?.let { return MergeCode.REF to it } }
+        val (balance, chained) = balanceVerdict(r, c, book, evidence)
+        if (balance == BalanceVerdict.SAME) {
+            if (chained) return MergeCode.BALANCE_CHAIN to closest
+            return MergeCode.BALANCE to (c.records.firstOrNull { it.balancePaise == r.balancePaise } ?: closest)
+        }
+        r.counterparty?.let { n ->
+            val best = c.records.mapNotNull { o -> o.counterparty?.let { o to evidence.aliases.similarity(n, it, evidence.learned) } }.maxByOrNull { it.second }
+            if (best != null && best.second >= 0.5) return (if (best.second >= 0.8) MergeCode.MERCHANT else MergeCode.SIMILAR) to best.first
+        }
+        return MergeCode.TIME to closest
+    }
+
     fun decide(record: ParsedRecord, candidates: List<Candidate>, zone: ZoneId = ZoneId.systemDefault(), book: AccountBook = AccountBook.EMPTY,
                evidence: DuplicateEvidence = DuplicateEvidence()): Decision {
         // 1. duplicates of an already stored raw record
@@ -85,7 +129,7 @@ object Matcher {
         if (record.kind == Kind.FAILED) return Decision.New
 
         // 2. shared reference number
-        val ref = record.ref?.let(::normRef)?.takeIf { it.length >= 6 }
+        val ref = usableRef(record)
         if (ref != null) {
             val same = candidates.filter { ref in it.refs }
             same.firstOrNull { it.direction == record.direction && it.amountPaise == record.amountPaise }
@@ -104,9 +148,7 @@ object Matcher {
         var bestScore = 0
         for (c in candidates) {
             if (!mayBeSame(record, c, ref, zone, book)) continue
-            var balance = BalanceEvidence.direct(record, c, book)
-            if (balance == BalanceVerdict.SAME && evidence.reversedBetween(record, c)) balance = BalanceVerdict.UNKNOWN
-            if (balance == BalanceVerdict.UNKNOWN) balance = evidence.chain(record, c)
+            val balance = balanceVerdict(record, c, book, evidence).first
             if (balance == BalanceVerdict.TWO) continue // never merged, never asked
             if (balance == BalanceVerdict.SAME) { proven += c; continue }
             if (knownDifferent(record, c, zone, evidence)) continue
@@ -170,22 +212,33 @@ object Matcher {
     private fun same(book: AccountBook, a: String, b: String) = if (book.enabled) book.same(a, b) else sameAccount(a, b)
 
     /** Hard rules: false means [r] cannot be the same payment as [c], whatever else agrees. */
-    fun mayBeSame(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook = AccountBook.EMPTY): Boolean {
-        if (r.amountPaise != c.amountPaise || r.direction != c.direction) return false
+    fun mayBeSame(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook = AccountBook.EMPTY): Boolean =
+        ruledOut(r, c, normRef, zone, book, firstOnly = true).isEmpty()
+
+    /** The hard rules [r] breaks against [c] (none: they may be one payment). [firstOnly]: stop at the first. */
+    fun ruledOut(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook, firstOnly: Boolean): List<RuledOut> {
+        val out = mutableListOf<RuledOut>()
+        /* True: stop here. */
+        fun add(x: RuledOut): Boolean { out += x; return firstOnly }
+        if (r.amountPaise != c.amountPaise && add(RuledOut.AMOUNT)) return out
+        if (r.direction != c.direction && add(RuledOut.DIRECTION)) return out
         // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
         // Different statement files (a PhonePe statement and a bank statement) are different feeds.
-        if (c.records.any { sameFeed(it, r) }) return false
+        if (c.records.any { sameFeed(it, r) } && add(RuledOut.SAME_FEED)) return out
         // two different reference numbers of one kind mean two different payments
         val refs = c.refs
-        if (normRef != null && refs.isNotEmpty() && normRef !in refs && refs.any { RefFamily.conflicts(normRef, it) }) return false
+        if (normRef != null && refs.isNotEmpty() && normRef !in refs && refs.any { RefFamily.conflicts(normRef, it) } && add(RuledOut.REFERENCE)) return out
         val a = r.accountLast4
-        if (a != null && c.accounts.isNotEmpty() && c.accounts.none { same(book, it, a) }) return false
+        if (a != null && c.accounts.isNotEmpty() && c.accounts.none { same(book, it, a) } && add(RuledOut.ACCOUNT)) return out
         // Exact times more than 30 minutes apart are two payments.
-        if (isLive(r) && c.records.any { isLive(it) && abs(it.timestamp - r.timestamp) > FAR_APART_MS }) return false
+        if (isLive(r) && c.records.any { isLive(it) && abs(it.timestamp - r.timestamp) > FAR_APART_MS } && add(RuledOut.FAR_APART)) return out
         val dt = abs(r.timestamp - c.timestamp)
-        if (r.source == Source.STATEMENT || Source.STATEMENT in c.sources) return abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone)) <= 1
-        if (r.source == Source.ORDER || Source.ORDER in c.sources) return dt <= 36 * 3_600_000L
-        return dt <= FAR_APART_MS
+        if (r.source == Source.STATEMENT || Source.STATEMENT in c.sources) {
+            if (abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone)) > 1) add(RuledOut.DAYS)
+        } else if (r.source == Source.ORDER || Source.ORDER in c.sources) {
+            if (dt > 36 * 3_600_000L) add(RuledOut.ORDER_WINDOW)
+        } else if (dt > FAR_APART_MS && RuledOut.FAR_APART !in out) add(RuledOut.FAR_APART)
+        return out
     }
 
     /** The user said these two merchants were different payments of this amount on this day. */
@@ -244,19 +297,28 @@ object Matcher {
     }
 
     /** [b] compared with [a]: every record of [b] has to be compatible with [a]. */
-    fun compare(a: Candidate, b: Candidate, zone: ZoneId, book: AccountBook, evidence: DuplicateEvidence): PairVerdict {
-        if (a.kind == Kind.FAILED || b.kind == Kind.FAILED || a.records.isEmpty() || b.records.isEmpty()) return PairVerdict.Distinct
+    fun compare(a: Candidate, b: Candidate, zone: ZoneId, book: AccountBook, evidence: DuplicateEvidence): PairVerdict =
+        compareExplained(a, b, zone, book, evidence, explain = false).first
+
+    /** [compare] with, for a distinct pair, why. [explain]: collect every reason, not only the first. */
+    fun compareExplained(a: Candidate, b: Candidate, zone: ZoneId, book: AccountBook, evidence: DuplicateEvidence,
+                         explain: Boolean = true): Pair<PairVerdict, List<RuledOut>> {
+        fun distinct(why: List<RuledOut>) = PairVerdict.Distinct to why
+        if (a.kind == Kind.FAILED || b.kind == Kind.FAILED || a.records.isEmpty() || b.records.isEmpty()) return distinct(listOf(RuledOut.FAILED))
         var same = false; var chained = false; var different = false; var best = 0
         val sharedRef = a.refs.any { it in b.refs }
         for (r in b.records) {
-            val nr = r.ref?.let(::normRef)?.takeIf { it.length >= 6 }
-            if (!mayBeSame(r, a, nr, zone, book)) return PairVerdict.Distinct
+            val nr = usableRef(r)
+            // Every record of both sides has to be compatible.
+            val no = ruledOut(r, a, nr, zone, book, firstOnly = !explain)
+            if (no.isNotEmpty() && !explain) return distinct(no)
             var direct = BalanceEvidence.direct(r, a, book)
-            if (direct == BalanceVerdict.TWO) return PairVerdict.Distinct
+            if (direct == BalanceVerdict.TWO) return distinct(no + RuledOut.BALANCE_TWO)
+            if (no.isNotEmpty()) return distinct(if (evidence.chain(r, a) == BalanceVerdict.TWO) no + RuledOut.BALANCE_TWO else no)
             if (direct == BalanceVerdict.SAME && evidence.reversedBetween(r, a)) direct = BalanceVerdict.UNKNOWN
             if (direct == BalanceVerdict.SAME) { same = true; continue }
             when (evidence.chain(r, a)) {
-                BalanceVerdict.TWO -> return PairVerdict.Distinct
+                BalanceVerdict.TWO -> return distinct(listOf(RuledOut.BALANCE_TWO))
                 BalanceVerdict.SAME -> chained = true
                 BalanceVerdict.UNKNOWN -> {}
             }
@@ -264,12 +326,16 @@ object Matcher {
             best = maxOf(best, score(r, a, zone, book, evidence) ?: 0)
         }
         return when {
-            same -> PairVerdict.Proven
-            sharedRef -> PairVerdict.Suspect(PROVEN)
-            different -> PairVerdict.Distinct
-            chained -> PairVerdict.Suspect(maxOf(best, AUTO_MERGE))
-            best >= ASK -> PairVerdict.Suspect(best)
-            else -> PairVerdict.Distinct
+            same -> PairVerdict.Proven to emptyList()
+            sharedRef -> PairVerdict.Suspect(PROVEN) to emptyList()
+            different -> distinct(listOf(RuledOut.SAID_DIFFERENT))
+            chained -> PairVerdict.Suspect(maxOf(best, AUTO_MERGE)) to emptyList()
+            best >= ASK -> PairVerdict.Suspect(best) to emptyList()
+            else -> {
+                val named = a.records.any { it.counterparty != null } && b.records.any { it.counterparty != null }
+                val unlike = named && b.records.all { nameSimilarity(it, a, evidence) < 0.5 }
+                distinct(listOf(if (unlike) RuledOut.DIFFERENT_MERCHANT else RuledOut.NOT_ENOUGH))
+            }
         }
     }
 

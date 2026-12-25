@@ -287,53 +287,83 @@ object AccountRules {
         val channel: Channel = Channel.OTHER,
     )
 
+    /** Why a category was chosen: the categorizer's answer, or what the accounts say. */
+    sealed interface Why {
+        data class ByCategorizer(val why: Categorizer.Why) : Why
+        /** Linked to the payment it refunds / reverses. */
+        data object Offset : Why
+        /** A linked transfer. */
+        data object Linked : Why
+        /** Another of your accounts is named in it. */
+        data object NamedAccount : Why
+        /** One of your names / UPI IDs. */
+        data object SelfName : Why
+        /** The other account's (or its own account's) type decides: card, loan, wallet, meal card. */
+        data object ByAccountType : Why
+        data object CardBillWords : Why
+        data object MealCard : Why
+    }
+
+    /** What the rules decided, why, and the other account of yours involved when they know it. */
+    data class Decision(val category: Category, val why: Why, val target: Account? = null)
+
     /** The category a transaction gets automatically (the caller leaves user-locked categories alone). */
-    fun category(f: Facts, book: AccountBook, overrides: Map<String, Category> = emptyMap()): Category {
-        if (f.isOffset) return Category.REFUND
-        if (!book.enabled) return Categorizer.categorize(f.counterparty, f.direction, f.kind, f.hasPeer, overrides)
+    fun category(f: Facts, book: AccountBook, overrides: Map<String, Category> = emptyMap()): Category = decide(f, book, overrides).category
+
+    fun decide(f: Facts, book: AccountBook, overrides: Map<String, Category> = emptyMap()): Decision {
+        fun categorized(isTransfer: Boolean = false, kind: Kind = f.kind): Decision {
+            val (c, why) = Categorizer.explain(f.counterparty, f.direction, kind, isTransfer, overrides)
+            return Decision(c, if (why == Categorizer.Why.TRANSFER) Why.Linked else Why.ByCategorizer(why))
+        }
+        if (f.isOffset) return Decision(Category.REFUND, Why.Offset)
+        if (!book.enabled) return categorized(f.hasPeer)
         val ownMine = book.isMine(f.accountLast4) || f.accountLast4 == null
         val own = book.find(f.accountLast4)
         // A linked pair: what kind of move depends on the two accounts. A pair with a not-mine side is not a transfer.
-        if (f.hasPeer && ownMine && (f.peerLast4 == null || book.isMine(f.peerLast4))) return pairCategory(f.direction, own?.type, book.type(f.peerLast4))
-        val base = Categorizer.categorize(f.counterparty, f.direction, f.kind, false, overrides)
-        if (f.kind in NO_PAIR || !ownMine) return base
+        if (f.hasPeer && ownMine && (f.peerLast4 == null || book.isMine(f.peerLast4)))
+            return Decision(pairCategory(f.direction, own?.type, book.type(f.peerLast4)), Why.Linked, book.root(f.peerLast4))
+        val plain = categorized()
+        val base = plain.category
+        if (f.kind in NO_PAIR || !ownMine) return plain
+        fun byType(c: Category) = Decision(c, Why.ByAccountType)
         when (own?.type) {
             // The card's own "payment received" is not income.
             // Waivers, reward redemptions and merchant credits are money back, not a payment.
             AccountType.CREDIT_CARD -> if (f.direction == Direction.CREDIT) {
-                return if (CARD_GIVEBACK.containsMatchIn(f.narration + " " + (f.counterparty ?: ""))) Category.REFUND else Category.CARD_BILL
+                return byType(if (CARD_GIVEBACK.containsMatchIn(f.narration + " " + (f.counterparty ?: ""))) Category.REFUND else Category.CARD_BILL)
             }
             // EMI debits on a loan account are spending (EMI); its credit side is not income.
-            AccountType.LOAN -> return if (f.direction == Direction.DEBIT) Category.EMI else Category.TRANSFER
+            AccountType.LOAN -> return byType(if (f.direction == Direction.DEBIT) Category.EMI else Category.TRANSFER)
             // Meal-card loads are an employer benefit, not income; spends are Food unless something better is known.
-            AccountType.MEAL_CARD -> return if (f.direction == Direction.CREDIT) Category.WALLET
-                else if (base == Category.OTHER || base == Category.PEOPLE || base == Category.WALLET) Category.FOOD else base
+            AccountType.MEAL_CARD -> return if (f.direction == Direction.CREDIT) byType(Category.WALLET)
+                else if (base == Category.OTHER || base == Category.PEOPLE || base == Category.WALLET) Decision(Category.FOOD, Why.MealCard) else plain
             // Money into a wallet is a top-up, not income; spends from it are spending.
-            AccountType.WALLET -> if (f.direction == Direction.CREDIT) return Category.WALLET
-                else if (base == Category.WALLET) return Categorizer.categorize(f.counterparty, f.direction, Kind.PAYMENT, false, overrides)
+            AccountType.WALLET -> if (f.direction == Direction.CREDIT) return byType(Category.WALLET)
+                else if (base == Category.WALLET) return categorized(kind = Kind.PAYMENT)
             else -> {}
         }
-        if (book.isSelf(f.counterparties, f.narration)) return Category.TRANSFER
+        if (book.isSelf(f.counterparties, f.narration)) return Decision(Category.TRANSFER, Why.SelfName)
         book.namedAccount(f.narration, f.accountLast4)?.let { target ->
-            return when (target.type) {
+            val c = when (target.type) {
                 AccountType.CREDIT_CARD -> if (f.direction == Direction.DEBIT) Category.CARD_BILL else Category.TRANSFER
                 AccountType.LOAN -> if (f.direction == Direction.DEBIT) Category.EMI else Category.TRANSFER
                 AccountType.WALLET, AccountType.MEAL_CARD -> Category.WALLET
                 else -> Category.TRANSFER
             }
+            return Decision(c, Why.NamedAccount, target)
         }
         // A card purchase SMS names the card ("HDFC Bank Card 9999", "credit card"): never a bill payment by its wording.
         if (f.direction == Direction.DEBIT && own?.type != AccountType.CREDIT_CARD && !isCardPurchase(f)) {
             val text = (f.counterparties + f.narration).joinToString(" ")
             val cards = book.mineCreditCards
             if (cards.isNotEmpty() && base != Category.CARD_BILL) {
-                if (CARD_BILL_TEXT.containsMatchIn(text)) return Category.CARD_BILL
-                if (cards.any { c -> issuerCard(c.bank)?.containsMatchIn(text) == true }) return Category.CARD_BILL
+                if (CARD_BILL_TEXT.containsMatchIn(text)) return Decision(Category.CARD_BILL, Why.CardBillWords)
+                if (cards.any { c -> issuerCard(c.bank)?.containsMatchIn(text) == true }) return Decision(Category.CARD_BILL, Why.CardBillWords)
             }
             // A "bill payment" that names a loan or EMI pays the user's loan, not a card.
-            if (base == Category.CARD_BILL && book.hasLoan() && EMI_TEXT.containsMatchIn(text)) return Category.EMI
+            if (base == Category.CARD_BILL && book.hasLoan() && EMI_TEXT.containsMatchIn(text)) return byType(Category.EMI)
         }
-        return base
+        return plain
     }
 
     private val PURCHASE = Regex("""\bspent\b|\bpurchase|\bused (?:at|for)\b|\bpos\b""", RegexOption.IGNORE_CASE)

@@ -54,6 +54,8 @@ sealed interface Overlay {
     data class Reconcile(val accountKey: String, val fromDay: Long, val toDay: Long, val importId: Long? = null) : Overlay
     /** Debug demo only: the report of the newest statement import for `-e PLOpen reconcile:<last4>`. */
     data class DemoReconcile(val last4: String) : Overlay
+    /** Debug demo only: a transaction's "Why this?" or duplicate check for `-e PLOpen why:<which>` / `dup:<which>`. */
+    data class DemoExplain(val key: String) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +83,15 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         LaunchedEffect(d, imports) {
             val i = imports.firstOrNull { it.accountKey == "acct:${d.last4}" && it.fromDay != null && it.toDay != null } ?: return@LaunchedEffect
             stack = stack.dropLast(1) + Overlay.Reconcile(i.accountKey!!, i.fromDay!!, i.toDay!!, i.id)
+        }
+    }
+    (overlay as? Overlay.DemoExplain)?.let { d ->
+        val txns by vm.txns.collectAsState()
+        LaunchedEffect(d, txns) {
+            val id = vm.demoSubject(d.key.substringAfter(':')) ?: return@LaunchedEffect
+            vm.setWhyExpanded(true)
+            if (d.key.startsWith("dup:")) vm.demoCheckSheet.value = true
+            stack = stack.dropLast(1) + Overlay.Txn(id)
         }
     }
     val snackbar = remember { SnackbarHostState() }
@@ -124,6 +135,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                             Overlay.Accounts -> "My accounts"
                             is Overlay.AccountEdit -> if (overlay.key == null) "Add account" else "Edit account"
                             is Overlay.Reconcile, is Overlay.DemoReconcile -> "Reconcile"
+                            is Overlay.DemoExplain -> "Transaction"
                             null -> "Paisa Lens"
                         },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
@@ -145,7 +157,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         Box(Modifier.padding(pad).fillMaxSize()) { CompositionLocalProvider(LocalAccountBook provides book, LocalAiTxnIds provides aiTxnIds) {
             saved.SaveableStateProvider(if (overlay != null) "o${stack.lastIndex}" else "tab:${tab.name}") {
                 when (val o = overlay) {
-                    is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
+                    is Overlay.Txn -> TxnDetailScreen(vm, o.id, open, back)
                     Overlay.Review -> ReviewScreen(vm)
                     Overlay.Unparsed -> UnparsedScreen(vm)
                     Overlay.Budgets -> BudgetsScreen(vm)
@@ -159,6 +171,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                     is Overlay.AccountEdit -> AccountEditScreen(vm, o.key, open, back)
                     is Overlay.Reconcile -> ReconcileScreen(vm, o, open)
                     is Overlay.DemoReconcile -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    is Overlay.DemoExplain -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     null -> when (tab) {
                         Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
                         Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })

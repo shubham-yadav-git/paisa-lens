@@ -18,7 +18,10 @@ enum class Kind {
     CASHBACK,       // reward credit
     BILL_PAYMENT,   // credit-card bill / loan EMI paid from a bank account
     WALLET_TOPUP,   // money moved into a wallet (Paytm, Amazon Pay)
-    CASH_WITHDRAWAL,
+    CASH_WITHDRAWAL;
+
+    /** "Bill payment", as on iOS. */
+    val label get() = if (this == WALLET_TOPUP) "Wallet top-up" else name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
 }
 
 /**
