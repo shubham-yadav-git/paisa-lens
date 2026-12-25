@@ -105,7 +105,7 @@ final class AccountsTests: XCTestCase {
     func testTransferBetweenOwnAccountsLinksAutomatically() throws {
         let repo = try memRepo()
         repo.ingest(rec(500_00, .DEBIT, t0 - day, acct: "9876", who: "DMART"))
-        XCTAssertEqual(repo.ingest(rec(10_000_00, .DEBIT, t0, acct: "1234", who: "SHUBHAM SAVINGS")), .ADDED)
+        XCTAssertEqual(repo.ingest(rec(10_000_00, .DEBIT, t0, acct: "1234")), .ADDED)
         XCTAssertEqual(repo.ingest(rec(10_000_00, .CREDIT, t0 + 2 * min, acct: "9876", who: "NEFT")), .LINKED)
         let d = txn(repo, 10_000_00, .DEBIT), c = txn(repo, 10_000_00, .CREDIT)
         XCTAssertEqual(d.transferPeerId, c.id)
@@ -145,9 +145,9 @@ final class AccountsTests: XCTestCase {
 
     func testAmbiguousPairIsNotLinked() throws {
         let repo = try memRepo()
-        repo.ingest(rec(5_000_00, .DEBIT, t0, acct: "1234", who: "A"))
-        repo.ingest(rec(5_000_00, .DEBIT, t0 + min, acct: "5555", who: "B"))
-        repo.ingest(rec(5_000_00, .CREDIT, t0 + 2 * min, acct: "9876", who: "C"))
+        repo.ingest(rec(5_000_00, .DEBIT, t0, acct: "1234"))
+        repo.ingest(rec(5_000_00, .DEBIT, t0 + min, acct: "5555"))
+        repo.ingest(rec(5_000_00, .CREDIT, t0 + 2 * min, acct: "9876"))
         XCTAssertTrue(repo.allTxns.allSatisfy { $0.transferPeerId == nil }, "two debits could be the credit's other side")
     }
 

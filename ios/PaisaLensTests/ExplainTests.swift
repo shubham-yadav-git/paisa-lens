@@ -278,6 +278,9 @@ final class ExplainTests: XCTestCase {
     /// Two copies of a debit and one credit: the transfer is ambiguous until they are combined.
     func testUndoOfCombineAlsoUnlinksWhatTheMergeMadeUnambiguous() throws {
         let repo = try Repository(store: nil, zone: zone)
+        // Both payee names are yours, or a named payee would rule out a transfer altogether.
+        repo.addSelfId(SelfId.make("SHARMA STORES")!)
+        repo.addSelfId(SelfId.make("SS RETAIL")!)
         repo.ingest(sms("SHARMA STORES", account: "7788"))
         repo.ingest(row("SS RETAIL"))
         let raw = "credit 9876"

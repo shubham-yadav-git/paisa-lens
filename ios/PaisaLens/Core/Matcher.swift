@@ -166,11 +166,15 @@ enum Matcher {
                 }
                 if fits.count == 1 { return .link(txnId: fits[0].txnId, type: .TRANSFER) }
             }
+            let me = AccountRules.Side(record)
             if record.source == .SMS, let c = candidates.first(where: { c in
                 c.direction == record.direction.opposite && c.amountPaise == record.amountPaise &&
                     abs(c.timestamp - record.timestamp) <= LIVE_WINDOW_MS &&
                     !c.accounts.isEmpty && !c.accounts.contains(where: { book.same($0, acct) }) &&
-                    !(book.isNotMine(acct) && c.accounts.allSatisfy(book.isNotMine))
+                    !(book.isNotMine(acct) && c.accounts.allSatisfy(book.isNotMine)) &&
+                    { let o = AccountRules.Side(id: c.txnId, c)
+                      return record.direction == .DEBIT ? AccountRules.allowsTransfer(debit: me, credit: o, book: book)
+                                                        : AccountRules.allowsTransfer(debit: o, credit: me, book: book) }()
             }) { return .ask(txnId: c.txnId, score: ASK, asTransfer: true) }
         }
         return .new
