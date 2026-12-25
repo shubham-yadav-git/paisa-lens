@@ -176,17 +176,23 @@ final class Repository: ObservableObject {
     private var smsRecIdsByText: [String: Set<Int64>] = [:]
     /// Records that report a balance with a known time, by last4 (the balance chain).
     private var balanceRecIds: [String: Set<Int64>] = [:]
+    /// Transactions by 24 h slice of their timestamp, to walk the movements between two balances.
+    private var txnIdsBySlice: [Int64: Set<Int64>] = [:]
+    private static func slice(_ ms: Int64) -> Int64 { ms / 86_400_000 }
     private var maxTxnId: Int64 = 0, maxRecId: Int64 = 0, maxRevId: Int64 = 0
     /// What records say about each last4 (auto-detected accounts), kept in step like the rest.
     private(set) var accountStats: [String: AccountStats] = [:]
 
     private func indexTxn(_ t: TxnEntity) {
         txnIdsByAmount[t.amountPaise, default: []].insert(t.id)
+        txnIdsBySlice[Self.slice(t.timestamp), default: []].insert(t.id)
         maxTxnId = max(maxTxnId, t.id)
     }
     private func unindexTxn(_ t: TxnEntity) {
         txnIdsByAmount[t.amountPaise]?.remove(t.id)
         if txnIdsByAmount[t.amountPaise]?.isEmpty == true { txnIdsByAmount[t.amountPaise] = nil }
+        txnIdsBySlice[Self.slice(t.timestamp)]?.remove(t.id)
+        if txnIdsBySlice[Self.slice(t.timestamp)]?.isEmpty == true { txnIdsBySlice[Self.slice(t.timestamp)] = nil }
     }
     private func indexRec(_ r: RecordEntity) {
         recIdsByTxn[r.txnId, default: []].insert(r.id)
@@ -230,7 +236,7 @@ final class Repository: ObservableObject {
         observeAccount(r.p, sign: -1)
     }
     private func rebuildIndexes() {
-        recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; smsRecIdsByText = [:]
+        recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; txnIdsBySlice = [:]; smsRecIdsByText = [:]
         accountStats = [:]; balanceRecIds = [:]; bookCache = nil
         maxTxnId = 0; maxRecId = 0; maxRevId = reviews.keys.max() ?? 0
         for t in txns.values { indexTxn(t) }
@@ -245,6 +251,9 @@ final class Repository: ObservableObject {
         for t in txns.values { byAmount[t.amountPaise, default: []].insert(t.id) }
         var stats: [String: AccountStats] = [:]
         for r in records.values { if let l = r.p.accountLast4, !l.isEmpty { stats[l, default: AccountStats()].observe(r.p) } }
+        var slices: [Int64: Set<Int64>] = [:]
+        for t in txns.values { slices[Self.slice(t.timestamp), default: []].insert(t.id) }
+        if slices != txnIdsBySlice { return false }
         var balances: [String: Set<Int64>] = [:]
         for r in records.values { if let l = Self.balanceLast4(r.p) { balances[l, default: []].insert(r.id) } }
         return balances == balanceRecIds && byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount && stats == accountStats
@@ -719,10 +728,25 @@ final class Repository: ObservableObject {
         }
         guard let x = before, let y = after, x.txnId != y.txnId else { return .unknown }
         var otherNet: Int64 = 0
-        for t in txns.values where t.id != c.txnId && t.id != x.txnId && t.kind != .FAILED && t.timestamp > x.p.timestamp && t.timestamp <= y.p.timestamp {
-            // A movement with no account could be on this one: no conclusion.
-            guard let a = t.accountLast4 else { return .unknown }
-            if b.same(a, l4) { otherNet += t.direction == .CREDIT ? t.amountPaise : -t.amountPaise }
+        let endDays = [EpochDay.from(ms: x.p.timestamp, zone: zone), EpochDay.from(ms: y.p.timestamp, zone: zone)]
+        let unsure = Set(reviews.values.filter { !$0.resolved && !$0.asTransfer }.flatMap { [$0.txnId, $0.otherTxnId] })
+        // One slice either side covers the whole of both end days.
+        for slice in (Self.slice(x.p.timestamp) - 1)...(Self.slice(y.p.timestamp) + 1) {
+            for id in txnIdsBySlice[slice] ?? [] {
+                guard let t = txns[id], t.id != c.txnId && t.id != x.txnId && t.kind != .FAILED else { continue }
+                let between = t.timestamp > x.p.timestamp && t.timestamp <= y.p.timestamp
+                // A day-only movement on an end day could be on either side of that balance.
+                let unplaced = !t.timeKnown && endDays.contains(EpochDay.from(ms: t.timestamp, zone: zone))
+                if !between && !unplaced { continue }
+                // The record's own transaction (the scan compares stored ones) is not "another" movement.
+                if t.amountPaise == r.amountPaise && t.direction == r.direction && records(of: t.id).contains(where: { $0.p.rawHash == r.rawHash }) { continue }
+                if t.accountLast4.map({ !b.same($0, l4) }) ?? false { continue }
+                // Unplaced, or possibly counted twice: no conclusion.
+                if unplaced || unsure.contains(t.id) { return .unknown }
+                // A movement with no account could be on this one: no conclusion.
+                if t.accountLast4 == nil { return .unknown }
+                otherNet += t.direction == .CREDIT ? t.amountPaise : -t.amountPaise
+            }
         }
         return BalanceEvidence.chain(before: x.p.balancePaise!, after: y.p.balancePaise!, otherNet: otherNet,
                                      amountPaise: r.amountPaise, direction: r.direction)
@@ -749,6 +773,9 @@ final class Repository: ObservableObject {
         let day = EpochDay.from(ms: b.timestamp, zone: zone)
         for x in names(a.id).sorted() {
             for y in names(b.id).sorted() {
+                // A numbered name (a QR code, a terminal) loses its digits in the key and would stand for
+                // every such shop: never learned as "the same".
+                if same && (MerchantAliases.hasNumber(x) || MerchantAliases.hasNumber(y)) { continue }
                 guard let k = aliases.pairKey(x, y) else { continue }
                 merchantPairs[k] = MerchantPair(a: k.a, b: k.b, createdAt: Clock.nowMs(), same: same,
                                                 amountPaise: same ? 0 : b.amountPaise, day: same ? 0 : day)
@@ -838,6 +865,8 @@ final class Repository: ObservableObject {
                         // Two sides of a transfer or a refund pair are already explained.
                         if old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id { continue }
                         guard let c = cand(old.id), let d = cand(new.id) else { continue }
+                        // Reconciliation adjustments are never matched.
+                        if (c.records + d.records).contains(where: { $0.source == .MANUAL && $0.raw == Reconcile.ADJUSTMENT_NOTE }) { continue }
                         switch Matcher.compare(c, d, zone: zone, book: b, evidence: evidence) {
                         case .distinct: continue
                         case .proven: found.append((old.id, new.id, true, Matcher.PROVEN, y.timestamp - x.timestamp))

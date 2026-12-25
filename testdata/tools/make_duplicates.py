@@ -62,6 +62,11 @@ case("balance chain moved twice: two payments",
      [sms(-60, "BESCOM", amount=100_00, bal=10000_00), sms(0, "SHARMA STORES"),
       sms(60, "JIO", amount=200_00, bal=8800_00), note(2, "SS RETAIL")], 4, 0)
 
+case("a day-only movement on an end day leaves the chain silent",
+     [sms(-60, "BESCOM", amount=100_00, bal=10000_00), sms(0, "SHARMA STORES"),
+      sms(60, "JIO", amount=200_00, bal=9300_00), row(60, "CASH BACK", amount=40_00, direction="CREDIT"),
+      note(20, "SS RETAIL")], 5, 0)
+
 # 2. merchant identity
 case("Swiggy and its legal name merge", [sms(0, "SWIGGY"), row(0, "BUNDL TECHNOLOGIES")], 1, 0)
 case("a UPI handle and a legal name merge", [sms(0, "swiggy8@ybl"), row(0, "BUNDL TECHNOLOGIES PRIVATE LIMITED")], 1, 0)
@@ -70,6 +75,9 @@ case("the same gateway on both sides is no name evidence", [sms(0, "RAZORPAY"), 
 case("learned alias after yes",
      [sms(0, "SHARMA STORES"), row(0, "SS RETAIL VENTURES"), sms(DAY, "SHARMA STORES"), row(DAY, "SS RETAIL VENTURES")],
      2, 0, answers=[{"after": 1, "accept": True}])
+qr = [sms(0, "SHARMA STORES"), row(0, "paytmqr281005@paytm"),
+      sms(DAY, "SHARMA STORES"), row(DAY, "paytmqr999999@paytm")]
+case("a yes about one numbered QR code is not learned for the others", qr, 3, 1, answers=[{"after": 1, "accept": True}])
 different = [sms(0, "SHARMA STORES"), note(1, "SS RETAIL", acct=None),
              sms(240, "SHARMA STORES", tag="2"), note(241, "SS RETAIL", acct=None, tag="2")]
 case("known different after no is not asked again that day", different, 4, 0, answers=[{"after": 1, "accept": False}])

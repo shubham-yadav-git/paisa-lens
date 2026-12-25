@@ -17,7 +17,7 @@
     {"brand": "Dunzo", "names": ["dunzo"], "prefixes": ["dunzo digital"], "upi": ["dunzo"]},
     {"brand": "PhonePe", "names": ["phonepe"], "prefixes": ["phonepe private"], "upi": []},
     {"brand": "Paytm", "names": ["paytm"], "prefixes": ["one97 communications"], "upi": []},
-    {"brand": "Airtel", "names": ["airtel"], "prefixes": ["bharti airtel", "bharti hexacom", "airtel payments bank"], "upi": ["airtel"]},
+    {"brand": "Airtel", "names": ["airtel"], "prefixes": ["bharti airtel", "bharti hexacom"], "upi": ["airtel"]},
     {"brand": "Jio", "names": ["jio", "jio fiber", "jio prepaid", "jio postpaid"], "prefixes": ["reliance jio"], "upi": ["jio"]},
     {"brand": "BookMyShow", "names": ["bookmyshow", "book my show"], "prefixes": ["bigtree entertainment"], "upi": ["bookmyshow"]},
     {"brand": "MakeMyTrip", "names": ["makemytrip", "make my trip"], "prefixes": ["makemytrip"], "upi": ["makemytrip"]},

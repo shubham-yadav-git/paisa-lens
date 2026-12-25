@@ -44,7 +44,7 @@ final class SmarterDuplicatesTests: XCTestCase {
 
     func testSharedVectors() async throws {
         let v = try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: Self.testdata("duplicates.json")))
-        XCTAssertGreaterThanOrEqual(v.cases.count, 25)
+        XCTAssertGreaterThanOrEqual(v.cases.count, 27)
         let vz = TimeZone(identifier: v.zone)!
         for c in v.cases {
             let repo = try Repository(store: nil, zone: vz)
@@ -241,6 +241,53 @@ final class SmarterDuplicatesTests: XCTestCase {
         repo.deleteTxns([repo.allTxns[0].id, repo.allTxns[1].id])
         repo.ingest(row("UPI-CHAI POINT-PAYMENT"))
         XCTAssertEqual(repo.txns.count, 1, "two identical ghosts are ambiguous: the row is added, as before")
+    }
+
+    /// The scan's own copy isn't counted as another movement: two chain-proven payments aren't asked.
+    func testScanChainCountsTheComparedTransactionOnce() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        func other(_ who: String, _ offset: Int64, _ amount: Int64, _ balance: Int64) -> ParsedRecord {
+            var r = sms(who, t0 + offset * 60_000, balance: balance)
+            r.amountPaise = amount
+            return r
+        }
+        repo.ingest(other("BESCOM", -60, 100_00, 10_000_00))
+        repo.ingest(sms("SHARMA STORES"))
+        var second = sms("SS RETAIL", t0 + 2 * 60_000)
+        second.source = .NOTIFICATION
+        repo.ingest(second)
+        XCTAssertEqual(repo.txns.count, 2, "no balance after yet: merged by name-less score")
+        repo.unmerge(repo.records(of: repo.allTxns.first { $0.amountPaise == 500_00 }!.id).last!.id)
+        repo.ingest(other("JIO", 60, 200_00, 8_800_00))
+        var copy = repo.snapshot
+        copy.merchantPairs = []
+        try repo.replaceAll(with: copy) // drops the "separated" marker: the scan looks afresh
+        let result = repo.findDuplicates()
+        XCTAssertEqual(result.found + result.merged, 0)
+    }
+
+    /// 3,000 messages with balances, then their statement: the balance chain stays cheap.
+    func testStatementOverALongHistoryWithBalancesIsFast() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        var balance: Int64 = 90_000_000_00
+        var messages: [ParsedRecord] = [], rows: [ParsedRecord] = []
+        for i in 0..<3000 {
+            let ts = t0 - Int64(3000 - i) * 3 * 3_600_000
+            let amount = Int64(100 + (i * 37) % 4000) * 100
+            balance -= amount
+            var m = sms("SWIGGY", ts, balance: i % 3 == 0 ? balance : nil)
+            m.amountPaise = amount
+            messages.append(m)
+            rows.append(StatementImporter.record(fileName: "a.csv", desc: "UPI-SWIGGY-\(i)", amount: amount, direction: .DEBIT, ts: ts,
+                                                 ref: nil, accountLast4: "1234", balance: nil, rowText: "row \(i)"))
+        }
+        repo.ingestAll(messages)
+        let start = Date()
+        repo.ingestAll(rows)
+        let ms = Date().timeIntervalSince(start) * 1000
+        print("statement over history: \(Int(ms)) ms")
+        XCTAssertLessThan(ms, 2500)
+        XCTAssertEqual(repo.txns.count, 3000)
     }
 
     // MARK: storage

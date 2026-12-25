@@ -105,7 +105,8 @@ amountPaise INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, PRIMARY 
 `amountPaise` / `day` (local epoch day of the later transaction) are used when `same = 0`.
 Backup: `"merchantAliases": [{"a","b","t","s":1|0,"p":amountPaise,"d":day}]`; `s` absent = 1.
 Not stored: equal or short (< 3 letters) keys, a gateway on either side, two names of one built-in
-brand, transfer questions. A later answer for the same keys replaces the row. A `same = 0` row
+brand, transfer questions, and (for `same = 1`) a name with 4 or more digits in a row (QR codes,
+terminals: the key drops the digits and would stand for every such shop). A later answer for the same keys replaces the row. A `same = 0` row
 stops merging and asking for that key pair when the amount matches and either record is on that day;
 a shared reference or the same balance still wins.
 
@@ -124,7 +125,9 @@ a shared reference or the same balance still wins.
 5. Balance chain, only when 4 says nothing: the latest timed balance before and the earliest after
    the pair on that account (whole days when a statement row is involved), net of every other known
    movement between them (any movement without an account → no conclusion). Once → one payment,
-   twice → two. The "after" balance often arrives later, so the scan evaluates it again.
+   twice → two. No conclusion either when a day-only transaction falls on the day of the before or
+   after balance, or a movement in between has an open "Same payment?" question (it may be counted
+   twice). The "after" balance often arrives later, so the scan evaluates it again.
 6. Fuzzy score as before, with the similarity above.
 7. Count check: several candidates with the same proof or the same auto-merge score, a statement on
    one side and only live copies on the other (either order), one account and matching names → the
@@ -133,6 +136,7 @@ a shared reference or the same balance still wins.
 ## Scan, answers, Undo
 The scan compares every record of two transactions of one amount and direction (any veto ends it),
 skips pairs that ever had a question and transfer / refund pairs, uses each transaction once, and
+skips reconciliation adjustments, and
 merges only *equal balance* pairs with a single partner (not when both sides carry user edits);
 a chain or a shared ref only asks. "Separate" (unmerge) and Undo record an answered question so the
 pair is left alone. A merge keeps the note, chosen category, exclusion and links of either side, and

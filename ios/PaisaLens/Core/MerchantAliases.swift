@@ -112,6 +112,10 @@ final class MerchantAliases: @unchecked Sendable {
         return String(tokens(n).joined().filter { ("a"..."z").contains($0) })
     }
 
+    /// Four or more digits in a row: a QR code, terminal or order number.
+    static func hasNumber(_ name: String) -> Bool { NUMBERED.contains(name) }
+    private static let NUMBERED = Rx(#"\d{4}"#)
+
     /// 0–1, like `Similarity.merchant`, but knowing brands, gateways and the pairs the user confirmed.
     func similarity(_ a: String, _ b: String, learned: Set<MerchantPair.Key> = []) -> Double {
         let x = identity(a), y = identity(b)
