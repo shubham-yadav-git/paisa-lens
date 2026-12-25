@@ -34,6 +34,7 @@ struct TransactionsView: View {
                     if onlyThisMonth { MonthSwitcher() } else { Text("All months").font(.subheadline.weight(.semibold)); Spacer() }
                     Menu {
                         Toggle("This month only", isOn: $onlyThisMonth)
+                        Button { model.checkForDuplicates() } label: { Label("Check for duplicates", systemImage: "square.on.square") }
                     } label: { Image(systemName: "line.3.horizontal.decrease.circle").font(.title3) }
                     if !all.isEmpty {
                         Button(editMode.isEditing ? "Done" : "Select") {

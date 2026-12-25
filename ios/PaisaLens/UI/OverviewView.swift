@@ -83,17 +83,29 @@ struct OverviewView: View {
                                 }.padding(16).background(Brand.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                             }.buttonStyle(.plain)
 
+                            // Duplicates: always available as a manual check, plus open questions.
+                            HStack(spacing: 12) {
+                                Image(systemName: "square.on.square").foregroundStyle(Brand.primary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Duplicates").font(.subheadline.weight(.semibold))
+                                    Text(!reviews.isEmpty
+                                         ? "\(reviews.count) possible duplicate\(reviews.count > 1 ? "s" : "") to check"
+                                         : (model.scanResult ?? "Look for payments counted twice"))
+                                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                                if !reviews.isEmpty {
+                                    Button("Review") { showReview = true }
+                                        .font(.caption.weight(.semibold)).buttonStyle(.borderedProminent).tint(Brand.primary)
+                                }
+                                Button("Check now") { model.checkForDuplicates() }
+                                    .font(.caption.weight(.semibold)).buttonStyle(.bordered).tint(Brand.primary)
+                            }
+                            .padding(16)
+                            .background((reviews.isEmpty ? Brand.primary.opacity(0.08) : Brand.tertiary.opacity(0.14)), in: RoundedRectangle(cornerRadius: 16))
+
                             MoneySection().id("money")
 
-                            if !reviews.isEmpty {
-                                Button { showReview = true } label: {
-                                    HStack {
-                                        Image(systemName: "questionmark.circle")
-                                        Text("\(reviews.count) possible duplicate\(reviews.count > 1 ? "s" : "") to check")
-                                        Spacer(); Image(systemName: "chevron.right")
-                                    }.padding(16).background(Brand.tertiary.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
-                                }.buttonStyle(.plain)
-                            }
 
                             if !notes.isEmpty {
                                 SectionTitle("What stands out")
