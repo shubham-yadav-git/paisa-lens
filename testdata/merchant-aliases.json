@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "noise": ["pvt", "private", "ltd", "limited", "llp", "inc", "india", "the", "www", "com"],
+  "brands": [
+    {"brand": "Swiggy", "names": ["swiggy instamart"], "prefixes": ["swiggy", "bundl technologies"], "upi": ["swiggy", "swiggyupi", "swiggyinstamart"]},
+    {"brand": "Zomato", "names": ["eternal"], "prefixes": ["zomato", "eternal limited"], "upi": ["zomato"]},
+    {"brand": "Blinkit", "names": ["grofers"], "prefixes": ["blinkit", "grofers india", "blink commerce"], "upi": ["blinkit", "grofers"]},
+    {"brand": "Zepto", "names": ["zepto"], "prefixes": ["kiranakart", "zepto marketplace"], "upi": ["zepto", "zeptonow"]},
+    {"brand": "Ola", "names": ["ola", "ola cabs", "olacabs"], "prefixes": ["ani technologies"], "upi": ["olacabs"]},
+    {"brand": "Uber", "names": ["uber", "uber rides", "uber trip"], "prefixes": ["uber india systems"], "upi": ["uber"]},
+    {"brand": "Rapido", "names": ["rapido"], "prefixes": ["roppen transportation"], "upi": ["rapido"]},
+    {"brand": "Flipkart", "names": ["flipkart"], "prefixes": ["flipkart internet", "flipkart payments"], "upi": ["flipkart"]},
+    {"brand": "Myntra", "names": ["myntra"], "prefixes": ["myntra designs"], "upi": ["myntra"]},
+    {"brand": "Amazon", "names": ["amazon", "amazon in"], "prefixes": ["amazon pay", "amazon seller services"], "upi": ["amazon", "amazonpay"]},
+    {"brand": "BigBasket", "names": ["bigbasket", "bb now"], "prefixes": ["bigbasket", "supermarket grocery supplies", "innovative retail concepts"], "upi": ["bigbasket"]},
+    {"brand": "Nykaa", "names": ["nykaa"], "prefixes": ["nykaa", "fsn e commerce"], "upi": ["nykaa"]},
+    {"brand": "Dunzo", "names": ["dunzo"], "prefixes": ["dunzo digital"], "upi": ["dunzo"]},
+    {"brand": "PhonePe", "names": ["phonepe"], "prefixes": ["phonepe private"], "upi": []},
+    {"brand": "Paytm", "names": ["paytm"], "prefixes": ["one97 communications"], "upi": []},
+    {"brand": "Airtel", "names": ["airtel"], "prefixes": ["bharti airtel", "bharti hexacom", "airtel payments bank"], "upi": ["airtel"]},
+    {"brand": "Jio", "names": ["jio", "jio fiber", "jio prepaid", "jio postpaid"], "prefixes": ["reliance jio"], "upi": ["jio"]},
+    {"brand": "BookMyShow", "names": ["bookmyshow", "book my show"], "prefixes": ["bigtree entertainment"], "upi": ["bookmyshow"]},
+    {"brand": "MakeMyTrip", "names": ["makemytrip", "make my trip"], "prefixes": ["makemytrip"], "upi": ["makemytrip"]},
+    {"brand": "IRCTC", "names": ["irctc"], "prefixes": ["irctc", "indian railway catering"], "upi": ["irctc"]},
+    {"brand": "Netflix", "names": ["netflix"], "prefixes": ["netflix"], "upi": ["netflix"]},
+    {"brand": "Spotify", "names": ["spotify"], "prefixes": ["spotify"], "upi": ["spotify"]},
+    {"brand": "Google", "names": ["google", "youtube", "google play", "youtube premium"], "prefixes": ["google play", "google india digital", "youtube"], "upi": ["googleplay", "playstore", "youtube"]},
+    {"brand": "Apple", "names": ["apple", "apple com bill"], "prefixes": ["apple services", "apple media services"], "upi": ["appleservices"]},
+    {"brand": "Tata 1mg", "names": ["1mg", "tata 1mg"], "prefixes": ["tata 1mg"], "upi": ["tata1mg", "1mg"]},
+    {"brand": "PharmEasy", "names": ["pharmeasy"], "prefixes": ["pharmeasy"], "upi": ["pharmeasy"]},
+    {"brand": "Cult.fit", "names": ["cult fit", "cultfit", "curefit", "cure fit"], "prefixes": ["curefit"], "upi": ["curefit", "cultfit"]},
+    {"brand": "Urban Company", "names": ["urban company", "urbancompany", "urbanclap"], "prefixes": ["urban company", "urbanclap"], "upi": ["urbancompany", "urbanclap"]},
+    {"brand": "BESCOM", "names": ["bescom"], "prefixes": ["bescom", "bangalore electricity supply"], "upi": ["bescom"]}
+  ],
+  "gateways": {
+    "names": ["billdesk", "razorpay", "payu", "cashfree", "ccavenue", "juspay", "paytm payments gateway", "paytm payment gateway", "payment gateway", "pg"],
+    "filler": ["software", "payment", "payments", "service", "services", "pg", "gateway", "technologies", "solutions", "online", "pay"]
+  }
+}

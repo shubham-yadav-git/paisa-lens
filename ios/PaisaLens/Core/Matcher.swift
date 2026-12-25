@@ -13,6 +13,10 @@ enum Matcher {
     static let ASK = 50
     static let NEAR_DUP_WINDOW_MS: Int64 = 30 * 60_000
     static let LIVE_WINDOW_MS: Int64 = 10 * 60_000
+    /// Two exact times further apart than this are two payments (bank messages and notifications).
+    static let FAR_APART_MS: Int64 = 30 * 60_000
+    /// Balance-proven: the same payment.
+    static let PROVEN = 100
 
     /// A stored transaction as the matcher sees it.
     struct Candidate {
@@ -48,7 +52,8 @@ enum Matcher {
 
     /// `book`: the user's accounts. Empty (tests, no accounts known) keeps the original behaviour:
     /// a possible self-transfer is only suggested.
-    static func decide(_ record: ParsedRecord, _ candidates: [Candidate], zone: TimeZone = .current, book: AccountBook = .empty) -> Decision {
+    static func decide(_ record: ParsedRecord, _ candidates: [Candidate], zone: TimeZone = .current, book: AccountBook = .empty,
+                       evidence: DuplicateEvidence = DuplicateEvidence()) -> Decision {
         // 1. duplicates of an already stored raw record
         for c in candidates {
             for r in c.records {
@@ -80,15 +85,34 @@ enum Matcher {
             }
         }
 
-        // 3. fuzzy match
-        var best: (Candidate, Int)? = nil
-        var tie = false
+        // 3. balances, then fuzzy match
+        var proven: [Candidate] = []
+        var best: [(Candidate, Int)] = []
         for c in candidates {
-            guard let s = score(record, c, normRef: ref, zone: zone, book: book) else { continue }
-            if best == nil || s > best!.1 { best = (c, s); tie = false } else if s == best!.1 { tie = true }
+            guard mayBeSame(record, c, normRef: ref, zone: zone, book: book) else { continue }
+            var balance = BalanceEvidence.direct(record, c, book: book)
+            if balance == .same && evidence.reversedBetween(record, c) { balance = .unknown }
+            if balance == .unknown { balance = evidence.chain(record, c) }
+            if balance == .two { continue } // never merged, never asked
+            if balance == .same { proven.append(c); continue }
+            if knownDifferent(record, c, zone: zone, evidence: evidence) { continue }
+            guard let s = score(record, c, zone: zone, book: book, evidence: evidence) else { continue }
+            if best.isEmpty || s > best[0].1 { best = [(c, s)] } else if s == best[0].1 { best.append((c, s)) }
         }
-        if let (c, s) = best {
-            if s >= AUTO_MERGE && !tie { return .merge(txnId: c.txnId, score: s) }
+        if !proven.isEmpty {
+            if proven.count == 1 { return .merge(txnId: proven[0].txnId, score: PROVEN) }
+            if evidence.pairOneToOne && interchangeable(record, proven) { return .merge(txnId: closest(record, proven).txnId, score: PROVEN) }
+            return .ask(txnId: closest(record, proven).txnId, score: PROVEN)
+        }
+        if let (c, s) = best.first {
+            if s >= AUTO_MERGE {
+                if best.count == 1 { return .merge(txnId: c.txnId, score: s) }
+                // Count check: N rows and K live copies of one payment are paired one-to-one.
+                let tied = best.map(\.0)
+                if evidence.pairOneToOne && interchangeable(record, tied) && tied.allSatisfy({ nameSimilarity(record, $0, evidence) >= 0.8 }) {
+                    return .merge(txnId: closest(record, tied).txnId, score: s)
+                }
+            }
             if s >= ASK { return .ask(txnId: c.txnId, score: s) }
         }
 
@@ -114,26 +138,66 @@ enum Matcher {
         return .new
     }
 
-    /// Nil when the record cannot be the same payment as `c`.
-    static func score(_ r: ParsedRecord, _ c: Candidate, normRef: String?, zone: TimeZone, book: AccountBook = .empty) -> Int? {
-        if r.amountPaise != c.amountPaise || r.direction != c.direction { return nil }
+    /// Which of several identical candidates a statement row (or a live copy of statement rows)
+    /// takes doesn't matter: a statement on one side, live copies on the other, one account.
+    private static func interchangeable(_ r: ParsedRecord, _ tied: [Candidate]) -> Bool {
+        let accounts = tied[0].accounts
+        if !tied.allSatisfy({ $0.accounts == accounts }) { return false }
+        if r.source == .STATEMENT { return tied.allSatisfy { !$0.sources.contains(.STATEMENT) } }
+        return tied.allSatisfy { $0.sources == [.STATEMENT] }
+    }
+
+    private static func closest(_ r: ParsedRecord, _ list: [Candidate]) -> Candidate {
+        list.min { a, b in
+            let x = abs(a.timestamp - r.timestamp), y = abs(b.timestamp - r.timestamp)
+            return x != y ? x < y : a.txnId < b.txnId
+        }!
+    }
+
+    private static func isLive(_ r: ParsedRecord) -> Bool { r.timeKnown && (r.source == .SMS || r.source == .NOTIFICATION) }
+
+    /// Hard rules: false means `record` cannot be the same payment as `c`, whatever else agrees.
+    static func mayBeSame(_ r: ParsedRecord, _ c: Candidate, normRef: String?, zone: TimeZone, book: AccountBook = .empty) -> Bool {
+        if r.amountPaise != c.amountPaise || r.direction != c.direction { return false }
         // Two copies from the same feed can't be one payment (two SMS, two rows of one statement).
         // Different statement files (a PhonePe statement and a bank statement) are different feeds.
-        if c.records.contains(where: { sameFeed($0, r) }) { return nil }
-        // two different reference numbers mean two different payments
-        if let nr = normRef, !c.refs.isEmpty, !c.refs.contains(nr) { return nil }
-        if let a = r.accountLast4, !c.accounts.isEmpty, !c.accounts.contains(where: { book.same($0, a) }) { return nil }
+        if c.records.contains(where: { sameFeed($0, r) }) { return false }
+        // two different reference numbers of one kind mean two different payments
+        if let nr = normRef, !c.refs.isEmpty, !c.refs.contains(nr), c.refs.contains(where: { RefFamily.conflicts(nr, $0) }) { return false }
+        if let a = r.accountLast4, !c.accounts.isEmpty, !c.accounts.contains(where: { book.same($0, a) }) { return false }
+        // Exact times more than 30 minutes apart are two payments.
+        if isLive(r) && c.records.contains(where: { isLive($0) && abs($0.timestamp - r.timestamp) > FAR_APART_MS }) { return false }
+        let dt = abs(r.timestamp - c.timestamp)
+        if r.source == .STATEMENT || c.sources.contains(.STATEMENT) { return abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone)) <= 1 }
+        if r.source == .ORDER || c.sources.contains(.ORDER) { return dt <= 36 * 3_600_000 }
+        return dt <= FAR_APART_MS
+    }
 
+    /// The user said these two merchants were different payments of this amount on this day.
+    static func knownDifferent(_ r: ParsedRecord, _ c: Candidate, zone: TimeZone, evidence: DuplicateEvidence) -> Bool {
+        guard !evidence.different.isEmpty, let n = r.counterparty else { return false }
+        let days = [Int64(dayOf(r.timestamp, zone)), Int64(dayOf(c.timestamp, zone))]
+        let k = Similarity.key(n)
+        return c.records.compactMap(\.counterparty).contains { other in
+            guard let p = evidence.different[MerchantPair.Key(k, Similarity.key(other))] else { return false }
+            return p.amountPaise == r.amountPaise && days.contains(p.day)
+        }
+    }
+
+    static func nameSimilarity(_ r: ParsedRecord, _ c: Candidate, _ evidence: DuplicateEvidence) -> Double {
+        guard let n = r.counterparty else { return 0 }
+        return c.records.compactMap(\.counterparty).map { evidence.aliases.similarity(n, $0, learned: evidence.learned) }.max() ?? 0
+    }
+
+    /// Nil when the pair is too weak to merge or ask about. Call after `mayBeSame`.
+    static func score(_ r: ParsedRecord, _ c: Candidate, zone: TimeZone, book: AccountBook = .empty, evidence: DuplicateEvidence) -> Int? {
         let statementInvolved = r.source == .STATEMENT || c.sources.contains(.STATEMENT)
         let orderInvolved = r.source == .ORDER || c.sources.contains(.ORDER)
         let dt = abs(r.timestamp - c.timestamp)
         var score = 0
         if statementInvolved {
-            let days = abs(dayOf(r.timestamp, zone) - dayOf(c.timestamp, zone))
-            if days > 1 { return nil }
-            score += days == 0 ? 50 : 40
+            score += dayOf(r.timestamp, zone) == dayOf(c.timestamp, zone) ? 50 : 40
         } else if orderInvolved {
-            if dt > 36 * 3_600_000 { return nil }
             score += 50
         } else {
             if dt > LIVE_WINDOW_MS { return nil }
@@ -141,14 +205,48 @@ enum Matcher {
             if dt <= 2 * 60_000 { score += 15 }
         }
         if let a = r.accountLast4, c.accounts.contains(where: { book.same($0, a) }) { score += 15 }
-        let names = c.records.compactMap(\.counterparty)
-        let nameSim = r.counterparty.flatMap { n in names.map { Similarity.merchant(n, $0) }.max() } ?? 0.0
+        let nameSim = nameSimilarity(r, c, evidence)
         score += nameSim >= 0.8 ? 25 : (nameSim >= 0.5 ? 15 : 0)
         if orderInvolved && nameSim < 0.5 { return nil } // an order only links to a payment at the same shop
         // A statement row with the same amount on the same day is very likely the same payment,
         // but only auto-merge when something else agrees.
         if statementInvolved && score < AUTO_MERGE && r.counterparty == nil { score = max(score, ASK) }
         return score
+    }
+
+    /// Two stored transactions, `b` compared with `a` (the "Check for duplicates" scan).
+    enum PairVerdict: Equatable {
+        case distinct
+        /// Balance-proven: may be merged without asking.
+        case proven
+        case suspect(score: Int)
+    }
+
+    static func compare(_ a: Candidate, _ b: Candidate, zone: TimeZone, book: AccountBook, evidence: DuplicateEvidence) -> PairVerdict {
+        if a.kind == .FAILED || b.kind == .FAILED || a.records.isEmpty || b.records.isEmpty { return .distinct }
+        var same = false, chained = false, different = false, best = 0
+        let sharedRef = !a.refs.isDisjoint(with: b.refs)
+        for r in b.records {
+            let nr = r.ref.map(normRef).flatMap { $0.count >= 6 ? $0 : nil }
+            // Every record of both sides has to be compatible.
+            if !mayBeSame(r, a, normRef: nr, zone: zone, book: book) { return .distinct }
+            var direct = BalanceEvidence.direct(r, a, book: book)
+            if direct == .two { return .distinct }
+            if direct == .same && evidence.reversedBetween(r, a) { direct = .unknown }
+            if direct == .same { same = true; continue }
+            switch evidence.chain(r, a) {
+            case .two: return .distinct
+            case .same: chained = true
+            case .unknown: break
+            }
+            if knownDifferent(r, a, zone: zone, evidence: evidence) { different = true }
+            best = max(best, score(r, a, zone: zone, book: book, evidence: evidence) ?? 0)
+        }
+        if same { return .proven }
+        if sharedRef { return .suspect(score: PROVEN) }
+        if different { return .distinct }
+        if chained { return .suspect(score: max(best, AUTO_MERGE)) }
+        return best >= ASK ? .suspect(score: best) : .distinct
     }
 
     private static func sameFeed(_ a: ParsedRecord, _ b: ParsedRecord) -> Bool {

@@ -91,6 +91,8 @@ enum Backup {
             "reconciliations": recons, "statementImports": imports,
             // On-device AI spec: hashes of AI-read records (same key on Android; absent → empty).
             "aiRecords": s.aiRecords.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] },
+            // Smarter-duplicates spec: learned merchant pairs (same key on Android; absent → empty).
+            "merchantAliases": s.merchantPairs.map { ["a": $0.a, "b": $0.b, "t": $0.createdAt, "s": $0.same ? 1 : 0, "p": $0.amountPaise, "d": $0.day] },
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -164,9 +166,15 @@ enum Backup {
                                    openingPaise: i64(o, "o"), closingPaise: i64(o, "c"), rows: Int(i64(o, "r") ?? 0), skipped: Int(i64(o, "s") ?? 0),
                                    skippedLines: lines, importedAt: i64(o, "t") ?? 0)
         }
+        let pairs = objs("merchantAliases").compactMap { o -> MerchantPair? in
+            guard let a = str(o, "a"), let b = str(o, "b") else { return nil }
+            // "s" absent: a confirmed pair.
+            return MerchantPair(a: a, b: b, createdAt: i64(o, "t") ?? 0, same: o["s"] == nil || bool(o, "s"),
+                                amountPaise: i64(o, "p") ?? 0, day: i64(o, "d") ?? 0)
+        }
         return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
                                    dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds,
-                                   reconciliations: recons, statementImports: imports, aiRecords: ai)
+                                   reconciliations: recons, statementImports: imports, aiRecords: ai, merchantPairs: pairs)
     }
 
     @MainActor
