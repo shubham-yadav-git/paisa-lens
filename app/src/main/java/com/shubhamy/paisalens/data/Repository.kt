@@ -6,27 +6,36 @@ import com.shubhamy.paisalens.core.Matcher.Decision
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Runs a block in one database transaction (Room's withTransaction; a plain call in JVM tests). */
+interface TxRunner { suspend fun <R> run(block: suspend () -> R): R }
+
 /** All writes go through here so the matcher always sees a consistent database. */
-class Repository(private val db: AppDatabase) {
-    val dao = db.txns()
+class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: () -> Long = System::currentTimeMillis) {
+    constructor(db: AppDatabase) : this(db.txns(), object : TxRunner {
+        override suspend fun <R> run(block: suspend () -> R): R = db.withTransaction { block() }
+    })
+
     private val lock = Mutex()
 
-    enum class Outcome { ADDED, MERGED, LINKED, ASKED, DUPLICATE }
+    /** [DELETED]: the user deleted this record before (tombstone), so it is not added again. */
+    enum class Outcome { ADDED, MERGED, LINKED, ASKED, DUPLICATE, DELETED }
 
     suspend fun ingest(record: ParsedRecord): Outcome = lock.withLock {
-        db.withTransaction { ingestLocked(record) }
+        tx.run { ingestLocked(record) }
     }
 
     suspend fun ingestAll(records: List<ParsedRecord>): Map<Outcome, Int> = lock.withLock {
         val counts = mutableMapOf<Outcome, Int>()
         // Oldest first so live records (SMS) come before later statement rows of the same day.
         for (chunk in records.sortedBy { it.timestamp }.chunked(200)) {
-            db.withTransaction { for (r in chunk) counts.merge(ingestLocked(r), 1, Int::plus) }
+            tx.run { for (r in chunk) counts.merge(ingestLocked(r), 1, Int::plus) }
         }
         counts
     }
 
+    /** Every ingestion path (SMS, notifications, email, statements, mbox, shared text) ends here. */
     private suspend fun ingestLocked(record: ParsedRecord): Outcome {
+        if (dao.anyDeleted(tombstoneChecks(record))) return Outcome.DELETED
         if (dao.hashExists(record.rawHash)) return Outcome.DUPLICATE
         val window = 2 * 86_400_000L
         val near = dao.near(record.amountPaise, record.timestamp - window, record.timestamp + window)
@@ -117,8 +126,8 @@ class Repository(private val db: AppDatabase) {
     // ---- user actions ----
 
     suspend fun setCategory(txnId: Long, category: Category, applyToMerchant: Boolean) = lock.withLock {
-        db.withTransaction {
-            val t = dao.get(txnId) ?: return@withTransaction
+        tx.run {
+            val t = dao.get(txnId) ?: return@run
             dao.update(t.copy(category = category, categoryLocked = true))
             val name = t.counterparty
             if (applyToMerchant && !name.isNullOrBlank()) {
@@ -137,10 +146,10 @@ class Repository(private val db: AppDatabase) {
 
     /** Take one record out of a merged transaction and make it its own transaction. */
     suspend fun unmerge(recordId: Long) = lock.withLock {
-        db.withTransaction {
-            val r = dao.record(recordId) ?: return@withTransaction
+        tx.run {
+            val r = dao.record(recordId) ?: return@run
             val oldTxn = r.txnId
-            if (dao.records(oldTxn).size < 2) return@withTransaction
+            if (dao.records(oldTxn).size < 2) return@run
             val o = overrideMap()
             val p = r.toParsed()
             val id = dao.insert(
@@ -154,7 +163,7 @@ class Repository(private val db: AppDatabase) {
     }
 
     suspend fun resolveReview(review: ReviewEntity, accept: Boolean) = lock.withLock {
-        db.withTransaction {
+        tx.run {
             if (accept) {
                 val a = dao.get(review.otherTxnId); val b = dao.get(review.txnId)
                 if (a != null && b != null) {
@@ -173,6 +182,78 @@ class Repository(private val db: AppDatabase) {
         }
     }
 
+    // ---- deleting transactions ----
+
+    /** What [delete] removed, so [undoDelete] can put it back exactly. */
+    data class Deleted(
+        val txns: List<TxnEntity>,
+        val records: List<RecordEntity>,
+        /** Other transactions that pointed at a deleted one (transfer peer / refund), as they were. */
+        val linked: List<TxnEntity>,
+        val reviews: List<ReviewEntity>,
+        val tombstones: List<String>,
+    ) {
+        val count get() = txns.size
+    }
+
+    /**
+     * Deletes the transactions and all their records, and tombstones the records so the same
+     * SMS / notification / statement row read again is skipped. Links from other transactions
+     * are cleared and review questions about them removed.
+     */
+    suspend fun delete(ids: Collection<Long>): Deleted? = lock.withLock {
+        tx.run {
+            val txns = dao.getAll(ids.distinct())
+            if (txns.isEmpty()) return@run null
+            val idList = txns.map { it.id }
+            val idSet = idList.toSet()
+            val records = dao.recordsFor(idList)
+            val linked = dao.linkedTo(idList).filter { it.id !in idSet }
+            val reviews = dao.reviewsFor(idList)
+            val now = clock()
+            val tombstones = records.flatMap { tombstonesOf(it) }.distinct()
+            dao.putDeletedHashes(tombstones.map { DeletedHashEntity(it, now) })
+            if (reviews.isNotEmpty()) dao.deleteReviews(reviews.map { it.id })
+            dao.deleteRecordsOf(idList)
+            dao.deleteTxns(idList)
+            val o = overrideMap()
+            for (l in linked) {
+                val peerGone = l.transferPeerId in idSet
+                dao.setLinks(l.id, l.transferPeerId.takeUnless { it in idSet }, l.offsetOfId.takeUnless { it in idSet })
+                // No longer a transfer: categorise it again (unless the user picked the category).
+                if (peerGone) refresh(l.id, o)
+            }
+            Deleted(txns, records, linked, reviews, tombstones)
+        }
+    }
+
+    /** Puts back what [delete] removed (same ids, records, category, note, links) and lifts the tombstones. */
+    suspend fun undoDelete(d: Deleted) = lock.withLock {
+        tx.run {
+            dao.removeDeletedHashes(d.tombstones)
+            dao.insertTxns(d.txns)
+            d.records.forEach { dao.insertRecord(it) }
+            for (l in d.linked) {
+                val cur = dao.get(l.id) ?: continue
+                dao.update(cur.copy(transferPeerId = l.transferPeerId, offsetOfId = l.offsetOfId,
+                    category = if (cur.categoryLocked) cur.category else l.category))
+            }
+            if (d.reviews.isNotEmpty()) dao.insertReviews(d.reviews)
+        }
+    }
+
+    // ---- dismissals ----
+
+    /** Stores a dismissal. "Not a regular bill" on a card bill doesn't undo "Hide this card" (same key). */
+    suspend fun dismiss(d: Dismissal) = lock.withLock {
+        tx.run {
+            val cur = dao.dismissal(d.key)?.toDismissal()
+            if (!(cur?.kind == DismissalKind.HIDE_CARD && d.kind == DismissalKind.NOT_BILL)) dao.putDismissal(DismissalEntity.from(d))
+        }
+    }
+
+    suspend fun undismiss(key: String) = lock.withLock { dao.deleteDismissal(key) }
+
     suspend fun addUnparsed(sender: String, ts: Long, body: String) {
         dao.insertUnparsed(UnparsedEntity(sender = sender, timestamp = ts, body = body, rawHash = rawHashOf(Source.SMS, sender, ts, body)))
     }
@@ -184,5 +265,24 @@ class Repository(private val db: AppDatabase) {
     suspend fun setBudget(category: Category?, paise: Long?) {
         val key = category?.name ?: "ALL"
         if (paise == null || paise <= 0) dao.deleteBudget(key) else dao.putBudget(BudgetEntity(key, paise))
+    }
+
+    companion object {
+        /**
+         * A live SMS is stamped with its receive time, the inbox copy with the SMS app's time;
+         * the two can differ a little. Besides the exact hash, a deleted SMS is remembered by
+         * sender + text + half-hour slot, the same rule [Matcher] uses for redeliveries.
+         */
+        private fun smsAlias(sender: String, raw: String, slot: Long) = "sms~" + "${sender.trim().uppercase()}|$slot|${raw.trim()}".sha256()
+        private fun slot(ts: Long) = ts / Matcher.NEAR_DUP_WINDOW_MS
+
+        /** Tombstones written for a deleted record. */
+        fun tombstonesOf(r: RecordEntity): List<String> =
+            if (r.source == Source.SMS) listOf(r.rawHash, smsAlias(r.sender, r.raw, slot(r.timestamp))) else listOf(r.rawHash)
+
+        /** Tombstones that block a new record: its hash, and for an SMS the neighbouring slots too. */
+        fun tombstoneChecks(r: ParsedRecord): List<String> =
+            if (r.source != Source.SMS) listOf(r.rawHash)
+            else listOf(r.rawHash) + (-1L..1L).map { smsAlias(r.sender, r.raw, slot(r.timestamp) + it) }
     }
 }

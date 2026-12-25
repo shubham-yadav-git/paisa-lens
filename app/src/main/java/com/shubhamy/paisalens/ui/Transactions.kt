@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -47,8 +48,25 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
     }
     val grouped = remember(list) { list.groupBy { it.date() } }
     val usedCats = remember(all) { all.map { it.category }.distinct().sortedBy { it.ordinal } }
+    // Long-press a row to start selecting; taps then add or remove rows.
+    var selected by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    val visibleSelected = remember(selected, list) { list.map { it.id }.filter { it in selected } }
+    val selecting = selected.isNotEmpty()
+    var confirmDelete by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = selecting) { selected = emptySet() }
 
-    run {
+    Column(Modifier.fillMaxSize()) {
+        if (selecting) Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Close, "Cancel selection") }
+                Text("${visibleSelected.size} selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { selected = list.map { it.id }.toSet() }) { Text("All") }
+                Button(onClick = { confirmDelete = true }, enabled = visibleSelected.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
+                    Icon(Icons.Default.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Delete ${visibleSelected.size}")
+                }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item {
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -68,20 +86,32 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
                     Text(day.format(DAY_FMT), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp))
                 }
-                items(txns, key = { it.id }) { t -> TxnRow(t) { open(t.id) } }
+                items(txns, key = { it.id }) { t ->
+                    TxnRow(t, selected = if (selecting) t.id in selected else null,
+                        onLongClick = { selected = selected + t.id }) {
+                        if (selecting) selected = if (t.id in selected) selected - t.id else selected + t.id else open(t.id)
+                    }
+                }
             }
         }
     }
+    if (confirmDelete) DeleteTxnDialog(visibleSelected.size, onConfirm = { vm.deleteTxns(visibleSelected); selected = emptySet() }) { confirmDelete = false }
     if (showImport) ImportSheet(vm) { showImport = false }
     if (showAdd) AddManualDialog(vm) { showAdd = false }
 }
 
+/** [selected] non-null while the list is in selection mode; [onLongClick] starts it. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TxnRow(t: TxnEntity, onClick: () -> Unit) {
+fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val credit = t.direction == Direction.CREDIT
     ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        leadingContent = { CategoryDot(t.category) },
+        modifier = if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
+            else Modifier.clickable(onClick = onClick),
+        colors = if (selected == true) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)) else ListItemDefaults.colors(),
+        leadingContent = {
+            if (selected != null) Checkbox(selected, onCheckedChange = null, Modifier.size(32.dp)) else CategoryDot(t.category)
+        },
         headlineContent = { Text(Categorizer.displayName(t.counterparty), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(buildString {
@@ -211,6 +241,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
     val txn = t ?: return
     var pickCategory by remember { mutableStateOf(false) }
     var note by remember(txn.id) { mutableStateOf(txn.note ?: "") }
+    var confirmDelete by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CategoryDot(txn.category)
@@ -258,9 +289,16 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
                 }
             }
         }
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))) {
+            Icon(Icons.Default.Delete, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Delete")
+        }
         Spacer(Modifier.height(32.dp))
     }
     if (pickCategory) CategoryPicker(txn, vm) { pickCategory = false }
+    if (confirmDelete) DeleteTxnDialog(1, onConfirm = { vm.deleteTxns(listOf(txn.id)); close() }) { confirmDelete = false }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)

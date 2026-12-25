@@ -32,9 +32,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
     // From the DAO, not `views` (which starts empty): a paid card must not flash as due on start.
-    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll().map { l -> l.map { it.toView() } }, dao.observeCardEvents(), dao.observeBalanceRows()) { v, events, rows ->
-        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis())
+    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll().map { l -> l.map { it.toView() } }, dao.observeCardEvents(), dao.observeBalanceRows(),
+        dao.observeDismissals()) { v, events, rows, dismissals ->
+        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
+            dismissals = dismissals.mapNotNull { it.toDismissal() })
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
+
+    init {
+        // Skipped occurrences a week past their day are no longer needed.
+        viewModelScope.launch(Dispatchers.IO) { runCatching { dao.pruneDismissals(java.time.LocalDate.now().toEpochDay()) } }
+    }
+
+    /** The last delete / dismiss, offered as "Undo" in a snackbar for a few seconds. */
+    class UndoAction(val message: String, val undo: suspend () -> Unit)
+
+    private val _undo = MutableStateFlow<UndoAction?>(null)
+    val undo: StateFlow<UndoAction?> = _undo
+
+    fun undoLast() {
+        val u = _undo.value ?: return
+        _undo.value = null
+        viewModelScope.launch(Dispatchers.IO) { u.undo() }
+    }
+
+    fun clearUndo(u: UndoAction) { _undo.compareAndSet(u, null) }
+
+    /** Deletes transactions (with their records); the same SMS or statement row won't bring them back. */
+    fun deleteTxns(ids: Collection<Long>) = viewModelScope.launch(Dispatchers.IO) {
+        val d = repo.delete(ids) ?: return@launch
+        _undo.value = UndoAction(if (d.count == 1) "Transaction deleted" else "${d.count} transactions deleted") { repo.undoDelete(d) }
+        Alerts.checkBudgets(app)
+    }
+
+    private fun dismiss(d: Dismissal, message: String) = viewModelScope.launch(Dispatchers.IO) {
+        val before = dao.dismissal(d.key)
+        repo.dismiss(d)
+        _undo.value = UndoAction(message) {
+            repo.undismiss(d.key)
+            before?.toDismissal()?.let { repo.dismiss(it) }
+        }
+        Reminders.arm(app)
+    }
+
+    fun skipOnce(u: UpcomingItem) = dismiss(Dismissals.skip(u, System.currentTimeMillis()), "Skipped ${u.title} this time")
+    fun notABill(u: UpcomingItem) = dismiss(Dismissals.notBill(u, System.currentTimeMillis()), "${u.title} won't show in Upcoming")
+    fun hideCard(last4: String) = dismiss(Dismissals.hideCard(last4, System.currentTimeMillis()), "Card ••$last4 hidden")
+    fun hideAccount(last4: String) = dismiss(Dismissals.hideAccount(last4, System.currentTimeMillis()), "Account ••$last4 hidden")
+    fun showAgain(key: String) = viewModelScope.launch(Dispatchers.IO) { repo.undismiss(key) }
 
     private val _billReminders = MutableStateFlow(app.prefs.billReminders)
     val billReminders: StateFlow<Boolean> = _billReminders
@@ -132,7 +176,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val res = repo.ingestAll(report.records)
             val added = res[Repository.Outcome.ADDED] ?: 0
             val merged = res[Repository.Outcome.MERGED] ?: 0
-            val dup = res[Repository.Outcome.DUPLICATE] ?: 0
+            // Rows the user deleted before count as "already there" (same wording as iOS).
+            val dup = (res[Repository.Outcome.DUPLICATE] ?: 0) + (res[Repository.Outcome.DELETED] ?: 0)
             val asked = res[Repository.Outcome.ASKED] ?: 0
             _status.value = "Imported ${report.records.size} rows: $added new, $merged matched existing, $dup already there" +
                 (if (asked > 0) ", $asked to review" else "") + (if (report.skippedRows > 0) " (${report.skippedRows} rows skipped)" else "")
@@ -204,7 +249,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val kept = totals.values.sum()
             val added = totals[Repository.Outcome.ADDED] ?: 0
             val matched = (totals[Repository.Outcome.MERGED] ?: 0) + (totals[Repository.Outcome.LINKED] ?: 0)
-            val dup = totals[Repository.Outcome.DUPLICATE] ?: 0
+            val dup = (totals[Repository.Outcome.DUPLICATE] ?: 0) + (totals[Repository.Outcome.DELETED] ?: 0)
             _status.value = if (read == 0) "No emails found. Pick the .mbox file (or the Takeout .zip)."
                 else "Read $read emails · $kept bank alerts and orders: $added new, $matched matched existing, $dup already there"
             Alerts.checkBudgets(app)
@@ -218,7 +263,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _status.value = if (r == null) "Couldn't find a shop name and order total in the shared text." else {
             when (repo.ingest(r)) {
                 Repository.Outcome.MERGED -> "Order linked to its payment"
-                Repository.Outcome.DUPLICATE -> "This order is already added"
+                Repository.Outcome.DUPLICATE, Repository.Outcome.DELETED -> "This order is already added"
                 Repository.Outcome.ASKED -> "Order added; please confirm which payment it belongs to"
                 else -> "Order added (${Amounts.format(r.amountPaise)} at ${r.counterparty})"
             }

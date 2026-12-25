@@ -98,14 +98,40 @@ interface TxnDao {
     fun observeBalanceRows(): Flow<List<BalanceRow>>
     @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS') ORDER BY timestamp, id")
     suspend fun balanceRows(): List<BalanceRow>
+
+    // deleting transactions
+    @Query("SELECT * FROM txn WHERE id IN (:ids)") suspend fun getAll(ids: List<Long>): List<TxnEntity>
+    @Query("SELECT * FROM txn WHERE transferPeerId IN (:ids) OR offsetOfId IN (:ids)") suspend fun linkedTo(ids: List<Long>): List<TxnEntity>
+    @Query("SELECT * FROM review WHERE txnId IN (:ids) OR otherTxnId IN (:ids)") suspend fun reviewsFor(ids: List<Long>): List<ReviewEntity>
+    @Query("DELETE FROM review WHERE id IN (:ids)") suspend fun deleteReviews(ids: List<Long>)
+    @Query("DELETE FROM record WHERE txnId IN (:txnIds)") suspend fun deleteRecordsOf(txnIds: List<Long>)
+    @Query("DELETE FROM txn WHERE id IN (:ids)") suspend fun deleteTxns(ids: List<Long>)
+    @Query("UPDATE txn SET transferPeerId = :peer, offsetOfId = :offset WHERE id = :id") suspend fun setLinks(id: Long, peer: Long?, offset: Long?)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertTxns(t: List<TxnEntity>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun insertReviews(r: List<ReviewEntity>)
+
+    // tombstones
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putDeletedHashes(h: List<DeletedHashEntity>)
+    @Query("SELECT EXISTS(SELECT 1 FROM deleted_hashes WHERE rawHash IN (:hashes))") suspend fun anyDeleted(hashes: List<String>): Boolean
+    @Query("DELETE FROM deleted_hashes WHERE rawHash IN (:hashes)") suspend fun removeDeletedHashes(hashes: List<String>)
+    @Query("SELECT * FROM deleted_hashes") suspend fun deletedHashes(): List<DeletedHashEntity>
+
+    // dismissals
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putDismissal(d: DismissalEntity)
+    @Query("DELETE FROM dismissals WHERE `key` = :key") suspend fun deleteDismissal(key: String)
+    @Query("SELECT * FROM dismissals WHERE `key` = :key") suspend fun dismissal(key: String): DismissalEntity?
+    @Query("SELECT * FROM dismissals") fun observeDismissals(): Flow<List<DismissalEntity>>
+    @Query("SELECT * FROM dismissals") suspend fun dismissals(): List<DismissalEntity>
+    /** Drops SKIP rows whose occurrence is long past. */
+    @Query("DELETE FROM dismissals WHERE untilEpochDay IS NOT NULL AND untilEpochDay < :today") suspend fun pruneDismissals(today: Long)
 }
 
 data class SourceCount(val source: Source, val n: Int)
 
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
-        CardEventEntity::class],
-    version = 2,
+        CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class],
+    version = 3,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -120,7 +146,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }
@@ -135,11 +161,24 @@ object Migrations {
             "`timestamp` INTEGER NOT NULL, `rawHash` TEXT NOT NULL)",
         "CREATE UNIQUE INDEX IF NOT EXISTS `index_card_events_rawHash` ON `card_events` (`rawHash`)",
     )
+
+    /** v3: tombstones of deleted records, and dismissed / hidden items. */
+    val V2_TO_V3 = listOf(
+        "CREATE TABLE IF NOT EXISTS `deleted_hashes` (`rawHash` TEXT NOT NULL, `deletedAt` INTEGER, PRIMARY KEY(`rawHash`))",
+        "CREATE TABLE IF NOT EXISTS `dismissals` (`key` TEXT NOT NULL, `kind` TEXT NOT NULL, `untilEpochDay` INTEGER, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
 val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V1_TO_V2.forEach(db::execSQL)
+    }
+}
+
+/** Adds the deleted_hashes and dismissals tables; existing data is untouched. */
+val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V2_TO_V3.forEach(db::execSQL)
     }
 }

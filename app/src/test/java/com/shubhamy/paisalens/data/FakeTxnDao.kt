@@ -1,0 +1,89 @@
+package com.shubhamy.paisalens.data
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
+/** In-memory [TxnDao] with the same semantics as the Room queries, so [Repository] runs on the JVM. */
+class FakeTxnDao : TxnDao {
+    val txns = sortedMapOf<Long, TxnEntity>()
+    val recs = sortedMapOf<Long, RecordEntity>()
+    val reviews = sortedMapOf<Long, ReviewEntity>()
+    val overridesMap = mutableMapOf<String, CategoryOverrideEntity>()
+    val budgetsMap = mutableMapOf<String, BudgetEntity>()
+    val unparsedRows = mutableListOf<UnparsedEntity>()
+    val cardRows = mutableListOf<CardEventEntity>()
+    val tombstones = mutableMapOf<String, DeletedHashEntity>()
+    val dismissalRows = mutableMapOf<String, DismissalEntity>()
+    // AUTOINCREMENT: ids are never reused.
+    private var txnSeq = 0L; private var recSeq = 0L; private var reviewSeq = 0L
+
+    override fun observeAll(): Flow<List<TxnEntity>> = flowOf(txns.values.sortedByDescending { it.timestamp })
+    override suspend fun all() = txns.values.sortedByDescending { it.timestamp }
+    override suspend fun get(id: Long) = txns[id]
+    override fun observe(id: Long): Flow<TxnEntity?> = flowOf(txns[id])
+    override suspend fun near(amount: Long, from: Long, to: Long) = txns.values.filter { it.amountPaise == amount && it.timestamp in from..to }
+    override suspend fun withRef(ref: String) = recs.values.filter { it.ref == ref }.mapNotNull { txns[it.txnId] }
+    override suspend fun insert(t: TxnEntity): Long {
+        val id = if (t.id == 0L) ++txnSeq else t.id.also { txnSeq = maxOf(txnSeq, it) }
+        require(id !in txns) { "txn $id exists" }
+        txns[id] = t.copy(id = id); return id
+    }
+    override suspend fun update(t: TxnEntity) { if (t.id in txns) txns[t.id] = t }
+    override suspend fun delete(id: Long) { txns.remove(id) }
+    override suspend fun records(txnId: Long) = recs.values.filter { it.txnId == txnId }.sortedBy { it.timestamp }
+    override fun observeRecords(txnId: Long): Flow<List<RecordEntity>> = flowOf(recs.values.filter { it.txnId == txnId })
+    override suspend fun recordsFor(ids: List<Long>) = recs.values.filter { it.txnId in ids }
+    override suspend fun hashExists(hash: String) = recs.values.any { it.rawHash == hash }
+    override suspend fun insertRecord(r: RecordEntity): Long {
+        if (recs.values.any { it.rawHash == r.rawHash } || r.id in recs) return -1
+        val id = if (r.id == 0L) ++recSeq else r.id.also { recSeq = maxOf(recSeq, it) }
+        recs[id] = r.copy(id = id); return id
+    }
+    override suspend fun moveRecords(from: Long, to: Long) { recs.replaceAll { _, r -> if (r.txnId == from) r.copy(txnId = to) else r } }
+    override suspend fun moveRecord(recordId: Long, to: Long) { recs[recordId]?.let { recs[recordId] = it.copy(txnId = to) } }
+    override suspend fun record(id: Long) = recs[id]
+    override fun recordCount(): Flow<Int> = flowOf(recs.size)
+    override fun countsBySource(): Flow<List<SourceCount>> = flowOf(emptyList())
+    override suspend fun insertReview(r: ReviewEntity): Long { val id = ++reviewSeq; reviews[id] = r.copy(id = id); return id }
+    override fun openReviews(): Flow<List<ReviewEntity>> = flowOf(reviews.values.filter { !it.resolved })
+    override suspend fun resolveReview(id: Long) { reviews[id]?.let { reviews[id] = it.copy(resolved = true) } }
+    override suspend fun resolveReviewsFor(txnId: Long) { reviews.replaceAll { _, r -> if (r.txnId == txnId || r.otherTxnId == txnId) r.copy(resolved = true) else r } }
+    override suspend fun putOverride(o: CategoryOverrideEntity) { overridesMap[o.merchantKey] = o }
+    override suspend fun overrides() = overridesMap.values.toList()
+    override suspend fun putBudget(b: BudgetEntity) { budgetsMap[b.key] = b }
+    override suspend fun deleteBudget(key: String) { budgetsMap.remove(key) }
+    override fun observeBudgets(): Flow<List<BudgetEntity>> = flowOf(budgetsMap.values.toList())
+    override suspend fun budgets() = budgetsMap.values.toList()
+    override suspend fun insertUnparsed(u: UnparsedEntity): Long { unparsedRows += u; return unparsedRows.size.toLong() }
+    override fun observeUnparsed(): Flow<List<UnparsedEntity>> = flowOf(unparsedRows)
+    override suspend fun dismissUnparsed(id: Long) {}
+    override suspend fun insertCardEvent(e: CardEventEntity): Long { if (cardRows.any { it.rawHash == e.rawHash }) return -1; cardRows += e; return cardRows.size.toLong() }
+    override fun observeCardEvents(): Flow<List<CardEventEntity>> = flowOf(cardRows)
+    override suspend fun cardEvents() = cardRows.toList()
+    private fun balance() = recs.values.filter { it.accountLast4 != null && (it.balancePaise != null || it.source == com.shubhamy.paisalens.core.Source.SMS) }
+        .sortedWith(compareBy({ it.timestamp }, { it.id })).map { BalanceRow(it.source, it.sender, it.accountLast4, it.balancePaise, it.timestamp) }
+    override fun observeBalanceRows(): Flow<List<BalanceRow>> = flowOf(balance())
+    override suspend fun balanceRows() = balance()
+
+    override suspend fun getAll(ids: List<Long>) = ids.mapNotNull { txns[it] }
+    override suspend fun linkedTo(ids: List<Long>) = txns.values.filter { it.transferPeerId in ids || it.offsetOfId in ids }
+    override suspend fun reviewsFor(ids: List<Long>) = reviews.values.filter { it.txnId in ids || it.otherTxnId in ids }
+    override suspend fun deleteReviews(ids: List<Long>) { ids.forEach { reviews.remove(it) } }
+    override suspend fun deleteRecordsOf(txnIds: List<Long>) { recs.values.removeIf { it.txnId in txnIds } }
+    override suspend fun deleteTxns(ids: List<Long>) { ids.forEach { txns.remove(it) } }
+    override suspend fun setLinks(id: Long, peer: Long?, offset: Long?) { txns[id]?.let { txns[id] = it.copy(transferPeerId = peer, offsetOfId = offset) } }
+    override suspend fun insertTxns(t: List<TxnEntity>) { t.forEach { txns[it.id] = it; txnSeq = maxOf(txnSeq, it.id) } }
+    override suspend fun insertReviews(r: List<ReviewEntity>) { r.forEach { reviews[it.id] = it } }
+    override suspend fun putDeletedHashes(h: List<DeletedHashEntity>) { h.forEach { tombstones[it.rawHash] = it } }
+    override suspend fun anyDeleted(hashes: List<String>) = hashes.any { it in tombstones }
+    override suspend fun removeDeletedHashes(hashes: List<String>) { hashes.forEach { tombstones.remove(it) } }
+    override suspend fun deletedHashes() = tombstones.values.toList()
+    override suspend fun putDismissal(d: DismissalEntity) { dismissalRows[d.key] = d }
+    override suspend fun deleteDismissal(key: String) { dismissalRows.remove(key) }
+    override suspend fun dismissal(key: String) = dismissalRows[key]
+    override fun observeDismissals(): Flow<List<DismissalEntity>> = flowOf(dismissalRows.values.toList())
+    override suspend fun dismissals() = dismissalRows.values.toList()
+    override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
+}
+
+object DirectTx : TxRunner { override suspend fun <R> run(block: suspend () -> R): R = block() }

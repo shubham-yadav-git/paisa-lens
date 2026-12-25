@@ -31,6 +31,7 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
     val counts by vm.sourceCounts.collectAsState()
     val txns by vm.txns.collectAsState()
     val unparsed by vm.unparsed.collectAsState()
+    val money by vm.money.collectAsState()
     val month by vm.month.collectAsState()
     var lock by remember { mutableStateOf(ctx.app.prefs.lockEnabled) }
     var passFor by remember { mutableStateOf<String?>(null) } // "export" | "restore"
@@ -73,6 +74,10 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
         if (unparsed.isNotEmpty()) ListItem(headlineContent = { Text("${unparsed.size} skipped bank messages") }, supportingContent = { Text("Not understood, not counted. Tap to see.") },
             leadingContent = { Icon(Icons.Default.HelpOutline, null) }, modifier = Modifier.padding(0.dp).let { it }, trailingContent = {
                 TextButton(onClick = { open(Overlay.Unparsed) }) { Text("View") } })
+        // Everything hidden or dismissed, in one place, so it can always be shown again.
+        val hidden = money.hiddenUpcoming.map { HiddenRow(it.dismissal.key, it.title, it.detail) } +
+            money.hiddenCards.map { HiddenRow(it.key, it.title, "Hidden card") } + money.hiddenAccounts.map { HiddenRow(it.key, it.title, "Hidden account") }
+        HiddenItemsRow("Hidden or dismissed", hidden, vm::showAgain)
 
         SectionTitle("Security")
         Row(verticalAlignment = Alignment.CenterVertically) {
