@@ -67,6 +67,15 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
                 Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = { showImport = true }) { Icon(Icons.Default.UploadFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Import statement") }
                     OutlinedButton(onClick = { showAdd = true }) { Icon(Icons.Default.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add cash") }
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        var menu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More options") }
+                        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Check for duplicates") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                onClick = { menu = false; vm.checkForDuplicates() })
+                        }
+                    }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { FilterChip(filter == null, { filter = null }, label = { Text("All") }) }

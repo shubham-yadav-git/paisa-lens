@@ -212,6 +212,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
     val money by vm.money.collectAsState()
     val noStoredAccounts by vm.noStoredAccounts.collectAsState()
 
+    val scanResult by vm.scanResult.collectAsState()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item { MonthSwitcher(vm) }
         if (views.isEmpty()) {
@@ -248,18 +249,8 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
             }
         }
         noStoredAccounts?.let { none -> item(key = "accounts") { MyAccountsCard(none) { open(Overlay.Accounts) } } }
+        item(key = "duplicates") { DuplicatesCard(reviews.size, scanResult, onReview = { open(Overlay.Review) }, onCheck = { vm.checkForDuplicates() }) }
         moneyPanels(money, open)
-        if (reviews.isNotEmpty()) item {
-            Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f))) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.HelpOutline, null)
-                    Spacer(Modifier.width(12.dp))
-                    Text("${reviews.size} possible duplicate${if (reviews.size > 1) "s" else ""} to check", Modifier.weight(1f))
-                    Icon(Icons.Default.ChevronRight, null)
-                }
-            }
-        }
         if (!smsOn || !notifOn) item {
             Card(onClick = { goTo(Tab.PRIVACY) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -334,3 +325,27 @@ private fun MyAccountsCard(noneStored: Boolean, onClick: () -> Unit) {
 
 val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)
 val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+
+/** Open "possible duplicate" questions, and the manual check, always within reach. Same card as iOS. */
+@Composable
+private fun DuplicatesCard(open: Int, lastResult: String?, onReview: () -> Unit, onCheck: () -> Unit) {
+    val tint = if (open > 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    Card(Modifier.fillMaxWidth().padding(top = 12.dp), colors = CardDefaults.cardColors(containerColor = tint)) {
+        Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.ContentCopy, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Duplicates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(if (open > 0) "$open possible duplicate${if (open > 1) "s" else ""} to check" else lastResult ?: "Look for payments counted twice",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(8.dp))
+            val padding = PaddingValues(horizontal = 12.dp)
+            if (open > 0) {
+                Button(onClick = onReview, contentPadding = padding) { Text("Review") }
+                Spacer(Modifier.width(6.dp))
+            }
+            OutlinedButton(onClick = onCheck, contentPadding = padding) { Text("Check now") }
+        }
+    }
+}
