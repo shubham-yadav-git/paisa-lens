@@ -23,10 +23,10 @@ data class MoneySnapshot(
         val EMPTY = MoneySnapshot(Balances.compute(emptyList(), 0), emptyList(), emptyList())
 
         fun of(txns: List<TxnView>, events: List<CardEvent>, balanceRows: List<BalanceObservation>, now: Long, zone: ZoneId = ZoneId.systemDefault(),
-               dismissals: List<Dismissal> = emptyList(), book: AccountBook = AccountBook.EMPTY): MoneySnapshot {
+               dismissals: List<Dismissal> = emptyList(), book: AccountBook = AccountBook.EMPTY, paysCard: Map<Long, String> = emptyMap()): MoneySnapshot {
             val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
             val active = Dismissals.Active(dismissals, today)
-            val allCards = Cards.summaries(events, txns, now, zone).map { c -> c.copy(nickname = book.find(c.last4)?.nickname) }
+            val allCards = Cards.summaries(events, txns, now, zone, paysCard).map { c -> c.copy(nickname = book.find(c.last4)?.nickname) }
             // Not-mine cards are left out like hidden ones (dues, Upcoming, reminders), but stay listed under My accounts.
             val cards = allCards.filter { !active.cardHidden(it.last4) && !book.isNotMine(it.last4) }
             val hiddenAccounts = active.list.filter { it.kind == DismissalKind.HIDE_ACCOUNT }.map { it.key.removePrefix("acct:") }

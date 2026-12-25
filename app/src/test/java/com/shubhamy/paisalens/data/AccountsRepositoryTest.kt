@@ -33,7 +33,9 @@ class AccountsRepositoryTest {
         repo.addCardEvent(CardEvent(CardEventType.STATEMENT, "5678", "HDFC", 10_000_00L, 500_00L, LocalDate.of(2026, 12, 20), ts(3)), "AD-HDFCBK", "statement 5678")
     }
 
-    private suspend fun cardsPaid() = Cards.summaries(dao.cardEvents().map { it.toEvent() }, views(), ts(25), zone).single { it.last4 == "5678" }
+    private suspend fun cardsPaid() = repo.loadBook().let { b ->
+        Cards.summaries(dao.cardEvents().map { it.toEvent() }, views(), ts(25), zone, AccountRules.cardPayments(dao.cardBillRaws().map { it.toRow() }, b))
+    }.single { it.last4 == "5678" }
 
     // ---- rule 2: ₹10,000 card spend + ₹10,000 bill payment = ₹10,000 spent ----
 
@@ -43,7 +45,42 @@ class AccountsRepositoryTest {
             sms("AD-HDFCBK", "Sent Rs.10000.00 From HDFC Bank A/C *1234 To HDFC CC XX5678 On 15/12/26 Ref 436512340001", ts(15, 9))))
         assertEquals(10_000_00L, spent())
         assertEquals(Category.CARD_BILL, dao.txns.values.single { it.accountLast4 == "1234" }.category)
-        // This SMS names no payee the card summary can tie to the card (only the narration does), so Paid needs the card's own SMS.
+        // The SMS names no payee, only the card's number: still counted toward that card's statement.
+        assertEquals(CardPayState.PAID, cardsPaid().state)
+    }
+
+    @Test fun cardPurchaseSmsNamingTheBankIsNeverABillPayment() = runBlocking {
+        cardStatement()
+        // 9999 is an HDFC debit card guessed as savings, and the user has an HDFC credit card: "HDFC Bank Card" must not make it a bill.
+        repo.ingestAll(listOf(sms("BZ-HDFCBK", "Spent Rs.500 On HDFC Bank Card 9999 At AMAZON On 2026-12-05:10:15:00 Bal Rs.40,000", ts(5, 10))))
+        assertEquals(Category.SHOPPING, dao.txns.values.single().category)
+        assertEquals(500_00L, spent())
+    }
+
+    @Test fun linkingACardAfterBothRowsAreStoredAsksToCombineThem() = runBlocking {
+        repo.ingestAll(listOf(sms("VM-HDFCBK", "Rs.1250.00 spent on your HDFC Bank Debit Card XX9999 at DMART on 05-12-26. Avl bal Rs.40,000", ts(5, 13)),
+            row("POS 409999XXXXXX9999 DMART", 1_250_00L, Direction.DEBIT, ts(5, 0), "1234")))
+        assertEquals(2, dao.txns.size)
+        repo.saveAccount(AccountSetting("acct:9999", "9999", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:1234"))
+        val q = dao.reviews.values.single { !it.resolved && !it.asTransfer }
+        repo.resolveReview(q, accept = true)
+        assertEquals(1, dao.txns.size)
+        assertEquals(1_250_00L, spent())
+    }
+
+    @Test fun reimportingAStatementWithAnAccountDoesNotDoubleRowsImportedWithout() = runBlocking {
+        repo.ingestAll(listOf(row("UPI/SWIGGY/123", 450_00L, Direction.DEBIT, ts(5, 0), acct = "").let { it.copy(accountLast4 = null,
+            rawHash = rawHashOf(Source.STATEMENT, "", it.timestamp, it.raw.lowercase())) }))
+        val again = repo.ingestAll(listOf(row("UPI/SWIGGY/123", 450_00L, Direction.DEBIT, ts(5, 0), "1234")))
+        assertEquals(1, again[Repository.Outcome.DUPLICATE])
+        assertEquals(1, dao.txns.size)
+    }
+
+    @Test fun cardLinkedToANotMineAccountIsNotMineToo() = runBlocking {
+        repo.ingestAll(listOf(sms("VM-HDFCBK", "Rs.1250.00 spent on your HDFC Bank Debit Card XX9999 at DMART on 05-12-26. Avl bal Rs.40,000", ts(5, 13))))
+        repo.saveAccount(AccountSetting("acct:9999", "9999", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:4444"))
+        repo.saveAccount(AccountSetting("acct:4444", "4444", "SBI", null, "Mom's account", mine = false))
+        assertEquals(0L, spent())
     }
 
     @Test fun cardBillNotDoubleCounted_amountAndDateMatchTheCardsPayment() = runBlocking {
@@ -229,6 +266,9 @@ class AccountsRepositoryTest {
     // ---- rule 8: recompute on a large fixture ----
 
     @Test fun recomputeOnFiveThousandTransactionsIsFastAndChangesOnlyWhatItShould() = runBlocking {
+        // A credit card and self IDs so every rule path runs.
+        cardStatement()
+        repo.addSelfId("A SHARMA", SelfIdKind.NAME); repo.addSelfId("a.sharma@okaxis", SelfIdKind.VPA)
         val rows = mutableListOf<ParsedRecord>()
         for (i in 0 until 5_000) {
             val d = 1 + i % 24

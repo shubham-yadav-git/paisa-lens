@@ -92,6 +92,12 @@ class AccountsTest {
         assertFalse(b.isSelf(listOf("shubham@okhdfcx")))
         assertFalse(b.isSelf(listOf("SWIGGY")))
         assertFalse(book(acct("1234")).isSelf(listOf("Shubham Yadav")))
+        // Short names match only at a word boundary.
+        val short = book(acct("1234"), self = listOf(SelfId("A SHARMA", SelfIdKind.NAME), SelfId("S YADAV", SelfIdKind.NAME)))
+        assertFalse(short.isSelf(listOf("NEHA SHARMA")))
+        assertFalse(short.isSelf(listOf("VIKAS YADAV")))
+        assertTrue(short.isSelf(listOf("Mr S Yadav")))
+        assertTrue(short.isSelf(listOf("A SHARMA")))
     }
 
     @Test fun selfIdSuggestionsComeFromLinkedTransfers() {
@@ -165,6 +171,9 @@ class AccountsTest {
         assertEquals(Category.OTHER, cat("Sent from A/C *1234. Not you? Call 18002586161"))
         assertEquals(Category.OTHER, cat("To dispute SMS BLOCK 9876 to 9215676766"))
         assertEquals(Category.OTHER, cat("TRANSFER TO XXXX4444"))
+        // A debit card is how money left, not where it went.
+        val withCard = book(acct("1234"), acct("9999", AccountType.DEBIT_CARD))
+        assertEquals(Category.OTHER, AccountRules.category(Facts(Direction.DEBIT, Kind.PAYMENT, "1234", "X", narration = "Debited from A/c XX1234 via Debit Card XX9999 at X"), withCard))
     }
 
     @Test fun selfNameOrVpaCounterpartyIsATransfer() {
@@ -346,6 +355,10 @@ class AccountsTest {
         assertEquals("9876", StatementAccount.last4("Statement of account XXXXXX9876 for December"))
         assertEquals("4321", StatementAccount.last4("Account Number 0012 3456 4321\nDate Narration"))
         assertNull(StatementAccount.last4("Date Narration Withdrawal Deposit Balance\n01/12/26 UPI SWIGGY 450.00"))
+        // Account numbers in transaction rows are not the statement's account.
+        assertNull(StatementAccount.last4("Date,Narration,Debit,Credit\n01/12/26,NEFT TRANSFER TO XXXX9876,100.00,"))
+        assertNull(StatementAccount.last4("01/12/2026 IMPS TO XXXXXX9876 5,000.00 12,000.00"))
+        assertEquals("1234", StatementAccount.last4("Statement period 01/12/2026 to 24/12/2026\nAccount No: XXXX1234\nDate Description Amount\n02/12/2026 TO XXXX9876 100.00"))
         val choices = listOf(acct("1234"), acct("9876", bank = "SBI"))
         assertEquals("9876", StatementAccount.preselect("Account No: XXXX9876", choices)?.last4)
         assertNull(StatementAccount.preselect("Account No: XXXX5555", choices))

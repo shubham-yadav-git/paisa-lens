@@ -149,7 +149,8 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
 
     fun byKey(key: String?): Account? = key?.let { byKey[it] }
 
-    fun isNotMine(last4: String?): Boolean = find(last4)?.mine == false
+    /** Marked "Not mine", or a card linked to a not-mine account. */
+    fun isNotMine(last4: String?): Boolean = find(last4)?.mine == false || root(last4)?.mine == false
     /** Any account number not marked "Not mine". */
     fun isMine(last4: String?): Boolean = !last4.isNullOrBlank() && !isNotMine(last4)
     fun type(last4: String?): AccountType? = find(last4)?.type
@@ -193,9 +194,25 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
                 SelfIdKind.VPA -> counterparties.any { it.trim().lowercase() == id.value } ||
                     Regex("""(?<![\w.\-])${Regex.escape(id.value)}(?![\w\-])""").containsMatchIn(lowerNarr)
                 // Names against names only: a VPA's handle ("shubham@ybl") could be anyone called Shubham.
-                SelfIdKind.NAME -> counterparties.any { '@' !in it && Similarity.merchant(it, id.value) >= 0.8 }
+                SelfIdKind.NAME -> counterparties.any { '@' !in it && nameMatches(it, id.value) }
             }
         }
+    }
+
+    /**
+     * Similarity.merchant ≥ 0.8, except that one name inside the other only counts at a word
+     * boundary: "S YADAV" is in "SHUBHAM S YADAV" but not in "VIKAS YADAV"; "A SHARMA" not in "NEHA SHARMA".
+     */
+    fun nameMatches(counterparty: String, self: String): Boolean {
+        fun words(x: String) = x.uppercase().replace(Regex("""[^A-Z]+"""), " ").trim()
+        val a = words(counterparty); val b = words(self)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val (short, long) = if (a.length <= b.length) a to b else b to a
+        if (Regex("""(?<![A-Z])${Regex.escape(short)}(?![A-Z])""").containsMatchIn(long)) return true
+        val ka = Similarity.key(counterparty); val kb = Similarity.key(self)
+        if (ka.contains(kb) || kb.contains(ka)) return false // inside, but not at a word boundary
+        return Similarity.merchant(counterparty, self) >= 0.8
     }
 
     /** One of the user's other MINE accounts named in a narration ("TRANSFER TO XXXX9876"); never the row's own account. */
@@ -205,6 +222,8 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
             val digits = m.groupValues[1]
             val a = find(digits)?.takeIf { it.mine && Matcher.sameAccount(it.last4, digits) } ?: continue
             if (ownLast4 != null && same(a.last4, ownLast4)) continue
+            // "from A/c XX1234 via Debit Card XX9999": a card is how money left, not where it went.
+            if (a.type == AccountType.DEBIT_CARD) continue
             return a
         }
         return null
@@ -264,6 +283,7 @@ object AccountRules {
         val isOffset: Boolean = false,
         val hasPeer: Boolean = false,
         val peerLast4: String? = null,
+        val channel: Channel = Channel.OTHER,
     )
 
     /** The category a transaction gets automatically (the caller leaves user-locked categories alone). */
@@ -298,7 +318,8 @@ object AccountRules {
                 else -> Category.TRANSFER
             }
         }
-        if (f.direction == Direction.DEBIT && own?.type != AccountType.CREDIT_CARD) {
+        // A card purchase SMS names the card ("HDFC Bank Card 9999", "credit card"): never a bill payment by its wording.
+        if (f.direction == Direction.DEBIT && own?.type != AccountType.CREDIT_CARD && !isCardPurchase(f)) {
             val text = (f.counterparties + f.narration).joinToString(" ")
             val cards = book.mineCreditCards
             if (cards.isNotEmpty() && base != Category.CARD_BILL) {
@@ -311,6 +332,9 @@ object AccountRules {
         return base
     }
 
+    private val PURCHASE = Regex("""\bspent\b|\bpurchase|\bused (?:at|for)\b|\bpos\b""", RegexOption.IGNORE_CASE)
+    private fun isCardPurchase(f: Facts) = f.channel == Channel.CARD || PURCHASE.containsMatchIn(f.narration)
+
     /** Both sides of a move between two of the user's accounts. */
     fun pairCategory(direction: Direction, own: AccountType?, peer: AccountType?): Category = when {
         own == AccountType.CREDIT_CARD || peer == AccountType.CREDIT_CARD -> Category.CARD_BILL
@@ -321,8 +345,12 @@ object AccountRules {
     }
 
     /** "SBI CARD", "HDFC Bank Credit Card", "ICICICARD". */
+    private val issuerCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
     private fun issuerCard(bank: String?): Regex? {
         val w = bank?.substringBefore(' ')?.takeIf { it.length >= 2 } ?: return null
+        return issuerCache.getOrPut(w) { issuerRegex(w) }
+    }
+    private fun issuerRegex(w: String): Regex {
         return Regex("""\b${Regex.escape(w)}\s*(?:bank\s*)?(?:credit\s*)?cards?\b""", RegexOption.IGNORE_CASE)
     }
 
@@ -387,6 +415,21 @@ object AccountRules {
 
     fun key(a: Long, b: Long) = minOf(a, b) to maxOf(a, b)
 
+    /** A bank debit paying a card: its transfer peer, or the card its text names ("To HDFC CC XX5678"). */
+    data class CardBillRow(val txnId: Long, val accountLast4: String?, val peerLast4: String?, val raw: String)
+
+    /** Which of the user's credit cards each bill-payment debit pays (for Paid / Partly paid), when it can be told. */
+    fun cardPayments(rows: List<CardBillRow>, book: AccountBook): Map<Long, String> {
+        val out = HashMap<Long, String>()
+        for (r in rows) {
+            if (r.txnId in out) continue
+            val peer = r.peerLast4?.let { book.find(it) }?.takeIf { it.type == AccountType.CREDIT_CARD }
+            val card = peer ?: book.namedAccount(r.raw, r.accountLast4)?.takeIf { it.type == AccountType.CREDIT_CARD }
+            if (card != null) out[r.txnId] = card.last4
+        }
+        return out
+    }
+
     private fun day(ts: Long, zone: ZoneId) = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay()
 }
 
@@ -416,8 +459,21 @@ object StatementAccount {
     private val MASKED = Regex("""(?i)[x*•]{3,}[\s-]?(\d{3,6})\b""")
 
     /** Last 4 digits (fewer if the bank prints fewer) of the account number in the header of [text], or null. */
+    private val COLUMN_HEADER = Regex("""(?i)\b(narration|description|particulars|transaction details|remarks)\b""")
+    private val DATED_ROW = Regex("""^\W*\d{1,2}[/\-. ](?:\d{1,2}|[A-Za-z]{3})[/\-. ]\d{2,4}\b.*\d+\.\d{2}""")
+
+    /** The statement's header: everything before the column header or the first dated row with an amount. */
+    fun header(text: String): String {
+        val out = StringBuilder()
+        for (line in text.take(6000).lineSequence()) {
+            if (COLUMN_HEADER.containsMatchIn(line) || DATED_ROW.containsMatchIn(line)) break
+            out.append(line).append('\n')
+        }
+        return out.toString()
+    }
+
     fun last4(text: String): String? {
-        val head = text.take(4000)
+        val head = header(text)
         LABELLED.findAll(head).forEach { m ->
             val digits = m.groupValues[1].filter { it.isDigit() }
             val tail = Regex("""(\d{3,})$""").find(m.groupValues[1].replace(Regex("""[\s-]"""), ""))?.groupValues?.get(1)

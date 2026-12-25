@@ -270,6 +270,7 @@ fun CardDetailScreen(vm: AppViewModel, last4: String, open: (Overlay) -> Unit, c
         item {
             Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp)) {
+                    if (c.nickname != null) Text(c.fullTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Latest statement", style = MaterialTheme.typography.labelLarge)
                     val st = c.statement
                     if (st == null) {

@@ -43,9 +43,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
     // From the DAO, not `views` (which starts empty): a paid card must not flash as due on start.
     val money: StateFlow<MoneySnapshot> = combine(dao.observeAll(), dao.observeCardEvents(), dao.observeBalanceRows(),
-        dao.observeDismissals(), bookFlow) { t, events, rows, dismissals, b ->
+        dao.observeDismissals(), combine(bookFlow, dao.observeCardBillRaws()) { b, raws -> b to raws }) { t, events, rows, dismissals, (b, raws) ->
         MoneySnapshot.of(t.map { it.toView(b) }, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
-            dismissals = dismissals.mapNotNull { it.toDismissal() }, book = b)
+            dismissals = dismissals.mapNotNull { it.toDismissal() }, book = b, paysCard = AccountRules.cardPayments(raws.map { it.toRow() }, b))
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
 
     init {
@@ -64,7 +64,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Names / UPI IDs seen on transfers between the user's own accounts, not saved yet. */
     val selfIdSuggestions: StateFlow<List<SelfId>> = combine(txns, selfIds) { t, saved ->
-        SelfIdSuggestions.suggest(t.map { SelfIdSuggestions.Side(it.id, it.direction, listOfNotNull(it.counterparty), it.transferPeerId) }, saved)
+        SelfIdSuggestions.suggest(t.filter { it.category == Category.TRANSFER }.map { SelfIdSuggestions.Side(it.id, it.direction, listOfNotNull(it.counterparty), it.transferPeerId) }, saved)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private fun updated(n: Int) = if (n == 0) "Saved" else "Updated $n transaction${if (n == 1) "" else "s"}"
@@ -201,7 +201,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelStatementPick() { _statementPick.value = null }
 
     private suspend fun askAccount(uri: Uri, password: String?, text: String) {
-        val choices = repo.loadBook().accounts.filter { it.mine && it.type != AccountType.CREDIT_CARD }
+        val choices = repo.loadBook().accounts.filter { it.mine && it.type != AccountType.CREDIT_CARD && it.type != AccountType.DEBIT_CARD }
             .sortedWith(compareByDescending<Account> { it.stored }.thenByDescending { it.txnCount })
         _statementPick.value = StatementPick(uri, password, StatementAccount.last4(text), choices, StatementAccount.preselect(text, choices))
     }
@@ -214,7 +214,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         try {
             val name = displayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
             // Manual accounts may have 3 to 6 digits; matching uses the last 4.
-            val acct = accountLast4?.filter { it.isDigit() }?.takeIf { it.length in 3..6 }
+            val acct = accountLast4?.filter { it.isDigit() }?.takeIf { it.length in 3..6 }?.takeLast(4)
             val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: run { _status.value = "Couldn't read that file."; return@launch }
             val head = bytes.copyOf(minOf(8, bytes.size))
             val type = app.contentResolver.getType(uri).orEmpty()

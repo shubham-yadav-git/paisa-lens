@@ -37,14 +37,16 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     private fun invalidateBook() { bookCache = null }
 
     suspend fun ingest(record: ParsedRecord): Outcome = lock.withLock {
-        tx.run { ingestLocked(record, bookFor(record)) }
-    }
-
-    /** A record on an account the cached book hasn't seen yet rebuilds it, so the new account is known next time. */
-    private suspend fun bookFor(record: ParsedRecord): AccountBook {
-        val b = loadBook()
-        if (record.accountLast4 != null && b.find(record.accountLast4) == null) invalidateBook()
-        return b
+        tx.run {
+            val book = loadBook()
+            val out = ingestLocked(record, book)
+            // First record on an account the book didn't know: rebuild it and re-derive, so the new account's type applies.
+            if (record.accountLast4 != null && book.find(record.accountLast4) == null) {
+                invalidateBook()
+                if (out != Outcome.DUPLICATE && out != Outcome.DELETED) recomputeLocked()
+            }
+            out
+        }
     }
 
     suspend fun ingestAll(records: List<ParsedRecord>): Map<Outcome, Int> = lock.withLock {
@@ -67,6 +69,9 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     private suspend fun ingestLocked(record: ParsedRecord, book: AccountBook = AccountBook.EMPTY): Outcome {
         if (dao.anyDeleted(tombstoneChecks(record))) return Outcome.DELETED
         if (dao.hashExists(record.rawHash)) return Outcome.DUPLICATE
+        // The same statement row imported before without an account (its hash has a blank account).
+        if (record.source == Source.STATEMENT && record.accountLast4 != null &&
+            dao.hashExists(rawHashOf(Source.STATEMENT, "", record.timestamp, record.raw.lowercase()))) return Outcome.DUPLICATE
         // A copy of a deleted payment from another source (statement row, email receipt).
         val (lo, hi) = DeletedPayments.range(record.amountPaise)
         val ghosts = dao.deletedKeysBetween(lo, hi).mapIndexedNotNull { i, k -> DeletedPayments.decode(k, -(i + 1L)) }
@@ -117,7 +122,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     }
 
     private suspend fun newTxn(r: ParsedRecord, overrides: Map<String, Category>, book: AccountBook = AccountBook.EMPTY): Long {
-        val facts = AccountRules.Facts(r.direction, r.kind, r.accountLast4, r.counterparty, listOfNotNull(r.counterparty), r.raw)
+        val facts = AccountRules.Facts(r.direction, r.kind, r.accountLast4, r.counterparty, listOfNotNull(r.counterparty), r.raw, channel = r.channel)
         val id = dao.insert(
             TxnEntity(
                 amountPaise = r.amountPaise, direction = r.direction, kind = r.kind, channel = r.channel, timestamp = r.timestamp,
@@ -138,6 +143,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     private fun factsOf(t: TxnEntity, recs: List<RecordSlim>, peer: TxnEntity?) = AccountRules.Facts(
         t.direction, t.kind, t.accountLast4, t.counterparty, (listOfNotNull(t.counterparty) + recs.mapNotNull { it.counterparty }).distinct(),
         recs.joinToString("\n") { it.raw }, isOffset = t.offsetOfId != null, hasPeer = t.transferPeerId != null, peerLast4 = peer?.accountLast4,
+        channel = t.channel,
     )
 
     /** Recompute a transaction's best fields from all its records. */
@@ -202,7 +208,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             val p = r.toParsed()
             val id = dao.insert(
                 TxnEntity(amountPaise = p.amountPaise, direction = p.direction, kind = p.kind, channel = p.channel, timestamp = p.timestamp,
-                    counterparty = p.counterparty, category = AccountRules.category(AccountRules.Facts(p.direction, p.kind, p.accountLast4, p.counterparty, listOfNotNull(p.counterparty), p.raw), book, o),
+                    counterparty = p.counterparty, category = AccountRules.category(AccountRules.Facts(p.direction, p.kind, p.accountLast4, p.counterparty, listOfNotNull(p.counterparty), p.raw, channel = p.channel), book, o),
                     accountLast4 = p.accountLast4, ref = p.ref, timeKnown = p.source != Source.STATEMENT)
             )
             dao.moveRecord(recordId, id)
@@ -441,6 +447,24 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         val asked = open.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
         for ((a, b) in reask) if (AccountRules.key(a, b) !in asked && peer[a] == null && peer[b] == null)
             dao.insertReview(ReviewEntity(txnId = maxOf(a, b), otherTxnId = minOf(a, b), asTransfer = true, score = Matcher.ASK))
+
+        // 2b. A debit-card SMS and its account's statement row for one payment, stored before the card was linked: ask to combine them.
+        val allReviewKeys = dao.allReviews().mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
+        val byAmount = txns.groupBy { it.amountPaise }
+        for (t in txns) {
+            val l = t.accountLast4 ?: continue
+            val root = book.rootLast4(l) ?: continue
+            if (Matcher.sameAccount(root, l)) continue
+            val zone = java.time.ZoneId.systemDefault()
+            fun day(ts: Long) = java.time.Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay()
+            val u = byAmount[t.amountPaise].orEmpty().firstOrNull { u ->
+                u.id != t.id && u.direction == t.direction && u.accountLast4 != null && Matcher.sameAccount(u.accountLast4, root) &&
+                    kotlin.math.abs(day(u.timestamp) - day(t.timestamp)) <= 1 && peer[u.id] == null && peer[t.id] == null
+            } ?: continue
+            if (AccountRules.key(t.id, u.id) in allReviewKeys) continue
+            dao.insertReview(ReviewEntity(txnId = t.id, otherTxnId = u.id, asTransfer = false, score = Matcher.ASK))
+            allReviewKeys += AccountRules.key(t.id, u.id)
+        }
 
         // 3. Categories, and write what changed.
         val changed = HashSet<Long>()

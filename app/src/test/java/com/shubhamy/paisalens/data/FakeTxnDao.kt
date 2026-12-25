@@ -105,6 +105,13 @@ class FakeTxnDao : TxnDao {
     override fun observeAccountTxnCounts(): Flow<List<AccountTxnCount>> = flowOf(counts())
     override suspend fun allRecordsSlim() = recs.values.map { RecordSlim(it.txnId, it.source, it.accountLast4, it.counterparty, it.ref, it.raw) }
     override suspend fun allReviews() = reviews.values.toList()
+    private fun cardBills() = recs.values.mapNotNull { r ->
+        val t = txns[r.txnId] ?: return@mapNotNull null
+        if (t.direction != com.shubhamy.paisalens.core.Direction.DEBIT || (t.category != com.shubhamy.paisalens.core.Category.CARD_BILL && t.kind != com.shubhamy.paisalens.core.Kind.BILL_PAYMENT)) null
+        else CardBillRaw(t.id, t.accountLast4, t.transferPeerId?.let { txns[it]?.accountLast4 }, r.raw)
+    }
+    override fun observeCardBillRaws(): Flow<List<CardBillRaw>> = flowOf(cardBills())
+    override suspend fun cardBillRaws() = cardBills()
     override suspend fun txnCount() = txns.size
     override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
 }

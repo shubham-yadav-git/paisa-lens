@@ -46,17 +46,18 @@ object Cards {
     private const val DAY = 86_400_000L
     private val CRED = Regex("""\bcred\b""", RegexOption.IGNORE_CASE)
 
-    fun summaries(events: List<CardEvent>, txns: List<TxnView>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<CardSummary> {
+    /** [paysCard]: bank debit id → the card it pays, when known ([AccountRules.cardPayments]). */
+    fun summaries(events: List<CardEvent>, txns: List<TxnView>, now: Long, zone: ZoneId = ZoneId.systemDefault(), paysCard: Map<Long, String> = emptyMap()): List<CardSummary> {
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        return events.groupBy { it.cardLast4 }.map { (last4, list) -> summary(last4, list, txns, now, today) }
+        return events.groupBy { it.cardLast4 }.map { (last4, list) -> summary(last4, list, txns, now, today, paysCard) }
             .sortedWith(compareBy<CardSummary> { it.state !in setOf(CardPayState.DUE, CardPayState.OVERDUE, CardPayState.PARTLY_PAID) }
                 .thenBy { it.statement?.dueDate ?: LocalDate.MAX }.thenBy { it.issuer })
     }
 
-    fun summary(last4: String, events: List<CardEvent>, txns: List<TxnView>, now: Long, today: LocalDate): CardSummary {
+    fun summary(last4: String, events: List<CardEvent>, txns: List<TxnView>, now: Long, today: LocalDate, paysCard: Map<Long, String> = emptyMap()): CardSummary {
         val issuer = events.maxBy { it.timestamp }.issuer
         val st = latestStatement(events)
-        val payments = st?.let { paymentsSince(last4, issuer, it.timestamp, txns) } ?: emptyList()
+        val payments = st?.let { paymentsSince(last4, issuer, it.timestamp, txns, paysCard) } ?: emptyList()
         val paid = payments.sumOf { it.amountPaise }
         val since = st?.timestamp ?: (now - 30 * DAY)
         val title = "$issuer ••$last4"
@@ -92,12 +93,14 @@ object Cards {
     fun paidSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): Long = paymentsSince(last4, issuer, since, txns).sumOf { it.amountPaise }
 
     /** The payments [paidSince] adds up. */
-    fun paymentsSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): List<TxnView> {
+    fun paymentsSince(last4: String, issuer: String, since: Long, txns: List<TxnView>, paysCard: Map<Long, String> = emptyMap()): List<TxnView> {
         val after = txns.filter { it.counts && (it.kind == Kind.BILL_PAYMENT || it.category == Category.CARD_BILL) && it.timestamp > since }
         val onCard = after.filter { it.direction == Direction.CREDIT && it.accountLast4 == last4 }
         if (onCard.isNotEmpty()) return onCard
         val issuerWord = issuer.substringBefore(' ').lowercase()
         return after.filter { t ->
+            // A debit known to pay a card counts for that card only.
+            paysCard[t.id]?.let { return@filter t.direction == Direction.DEBIT && Matcher.sameAccount(it, last4) }
             t.direction == Direction.DEBIT && t.accountLast4 != last4 &&
                 (t.counterparty ?: t.merchant).let { cp -> CRED.containsMatchIn(cp) || (issuerWord.length >= 2 && cp.lowercase().contains(issuerWord)) || cp.contains(last4) }
         }

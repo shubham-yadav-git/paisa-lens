@@ -179,5 +179,10 @@ data class AccountUsageRow(val last4: String, val sender: String, val source: So
 /** Transactions per account. */
 data class AccountTxnCount(val last4: String, val n: Int, val lastSeen: Long)
 
+/** A bill-payment debit's text and transfer peer, for telling which card it pays. */
+data class CardBillRaw(val txnId: Long, val accountLast4: String?, val peerLast4: String?, val raw: String) {
+    fun toRow() = AccountRules.CardBillRow(txnId, accountLast4, peerLast4, raw)
+}
+
 /** The parts of a record the account rules read. */
 data class RecordSlim(val txnId: Long, val source: Source, val accountLast4: String?, val counterparty: String?, val ref: String?, val raw: String)

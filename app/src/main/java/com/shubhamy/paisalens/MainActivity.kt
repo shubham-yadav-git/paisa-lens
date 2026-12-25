@@ -69,6 +69,8 @@ class MainActivity : FragmentActivity() {
     /** Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002|accounts|account:1234|drill:<key>` (keys in demoDrill) on the demo launch. */
     private fun demoOverlays(): List<Overlay> {
         if (!BuildConfig.DEBUG || !app.demoMode) return emptyList()
+        // `-e PLImport file:///…` imports a statement into the demo database (the account picker shows).
+        intent?.getStringExtra("PLImport")?.let { vm.importStatement(Uri.parse(it), null) }
         val open = intent?.getStringExtra("PLOpen") ?: return emptyList()
         return when {
             open == "balances" -> listOf(Overlay.Balances)
