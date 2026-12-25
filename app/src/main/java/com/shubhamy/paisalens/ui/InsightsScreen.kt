@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -32,8 +33,18 @@ fun InsightsScreen(vm: AppViewModel, openBudgets: () -> Unit) {
     val hours = remember(inMonth) { ins.byHour(inMonth) }
     val recurring = remember(views) { ins.recurring(views) }
     val summary = remember(views, month) { ins.summary(views, month) }
+    var overview by rememberSaveable { mutableStateOf(true) }
+    var period by rememberSaveable { mutableStateOf<Int?>(6) }
+    val patterns = remember(views, period) { Patterns().overview(views, java.time.YearMonth.now(), period) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        item {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(overview, { overview = true }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Overview") }
+                SegmentedButton(!overview, { overview = false }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("By month") }
+            }
+        }
+        if (overview) { patternsOverview(patterns, period) { period = it }; return@LazyColumn }
         item { MonthSwitcher(vm) }
         item {
             Card(onClick = openBudgets, modifier = Modifier.fillMaxWidth()) {
