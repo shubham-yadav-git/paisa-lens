@@ -12,6 +12,9 @@ struct Spool {
         var sender: String?
         var text: String
         var timestamp: Int64
+        /// Set for items from the "Log email" Shortcut (absent in older spool files).
+        var subject: String? = nil
+        var isEmail: Bool? = nil
     }
 
     let dir: URL
@@ -60,6 +63,11 @@ enum MessageIngest {
     /// Shortcut path: real receive time, optional sender.
     @MainActor
     static func logLive(_ item: Spool.Item, into repo: Repository) -> Result {
+        if item.isEmail == true {
+            // Emails never go to review: anything not clearly a transaction is dropped.
+            guard let r = EmailParser.parse(sender: item.sender, subject: item.subject, body: item.text, timestamp: item.timestamp) else { return .ignored }
+            return .added(r, repo.ingest(r))
+        }
         switch SmsParser.parseUnattributed(sender: item.sender, body: item.text, timestamp: item.timestamp) {
         case .parsed(let r): return .added(r, repo.ingest(r))
         case .unparsed:

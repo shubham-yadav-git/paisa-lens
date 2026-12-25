@@ -74,7 +74,7 @@ struct TransactionsView: View {
             Button { showImporter = true } label: { Label("Import statement (CSV / PDF)", systemImage: "doc.text") }
             Button { showManual = true } label: { Label("Add cash / manual entry", systemImage: "banknote") }
             Divider()
-            Button { model.showShortcutGuide = true } label: { Label("Set up Shortcuts automation", systemImage: "bolt.badge.automatic") }
+            Button { model.showShortcutGuide = true } label: { Label("Connect SMS & email", systemImage: "bolt.badge.automatic") }
         } label: {
             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Brand.primary)
         }

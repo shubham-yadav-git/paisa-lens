@@ -134,57 +134,98 @@ struct ImportFileSheet: View {
 struct ShortcutGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
+    @State private var refresh = 0
+    @State private var copied: Connections.Kind?
+
+    private struct Item {
+        let kind: Connections.Kind
+        let title: String
+        let icon: String
+        let trigger: String
+        let filter: String
+        let action: String
+        let copy: String?
+    }
+
+    private let items: [Item] = [
+        Item(kind: .debited, title: "Bank SMS · money spent", icon: "arrow.up.right.circle",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "debited"),
+        Item(kind: .credited, title: "Bank SMS · money received", icon: "arrow.down.left.circle",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "credited"),
+        Item(kind: .email, title: "Bank & order emails", icon: "envelope",
+             trigger: "Email", filter: "Account → pick your mail account", action: "Log email", copy: nil),
+    ]
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Capture bank SMS automatically").font(.title2.bold())
-                Text("iPhone apps can't read your messages. But the Shortcuts app can pass a message to Paisa Lens the moment it arrives, on this iPhone, with no internet involved.")
+                Text("Connect your bank messages").font(.title2.bold())
+                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type.")
                     .font(.subheadline).foregroundStyle(Brand.muted)
 
-                step(1, "Open the Shortcuts app", "Tap the Automation tab at the bottom, then + (or New Automation).")
-                step(2, "Choose Message", "Under \"When\", pick Message. Tap Message Contains and type debited. Leave Sender empty so it covers all your banks.")
-                step(3, "Run Immediately", "Select Run Immediately (not Run After Confirmation) and turn off Notify When Run if you like. Tap Next.")
-                step(4, "Add the Paisa Lens action", "Tap New Blank Automation, then Add Action. Search for Paisa Lens and pick Log bank message.")
-                step(5, "Pass the message", "Tap the Message field in the action and choose Shortcut Input. Optional: tap the arrow, set Sender to Shortcut Input → Sender. Tap Done.")
-                step(6, "Repeat for credits", "Make a second automation with Message Contains credited. Add more for spent or Rs if your bank uses other words. If one SMS triggers two automations, Paisa Lens counts it once.")
+                ForEach(items, id: \.kind) { connectCard($0) }
 
                 Card(color: Brand.secondaryContainer) {
                     Label("What gets saved", systemImage: "lock.shield").font(.subheadline.weight(.semibold))
-                    Text("The message is checked in memory first. OTPs, promotions, payment requests and messages from phone numbers are dropped without being saved. If your iPhone is locked, the message waits in a protected folder until you unlock.")
+                    Text("Each message or email is checked in memory on this iPhone. OTPs, promotions, newsletters and personal messages are dropped without being saved. Only a bank transaction or an order confirmation is kept. Nothing goes over the internet.")
+                        .font(.footnote)
+                }
+                Card {
+                    Label("Emails need Apple Mail", systemImage: "info.circle").font(.subheadline.weight(.semibold))
+                    Text("The Email automation sees mail in Apple's Mail app. If you use the Gmail app, add the same Gmail account in Settings → Apps → Mail → Mail Accounts (you can turn off its notifications).")
                         .font(.footnote)
                 }
                 Card {
                     Label("Check it works", systemImage: "checkmark.circle").font(.subheadline.weight(.semibold))
-                    Text("In Shortcuts, run Log bank message by hand with this text:").font(.footnote)
+                    Text("Each row turns green after its first message. To test now, run Log bank message in Shortcuts with:").font(.footnote)
                     Text("Sent Rs.1.00 From HDFC Bank A/C *1234 To TEST SHOP On 24/12/26 Ref 436512345678")
                         .font(.caption.monospaced()).textSelection(.enabled)
-                    Text("It should say \"Spent ₹1 · Test Shop. Logged in Paisa Lens.\" Then open the entry and turn on Exclude from totals.").font(.footnote)
+                    Text("Then open the entry and turn on Exclude from totals.").font(.footnote)
                 }
                 Card {
                     Label("Missed some?", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold))
-                    Text("Messages that arrived before you set this up (or while the free-signing app had expired) can be copied from Messages and pasted in Transactions → + → Paste messages, or covered by importing a statement.")
+                    Text("Older messages can be pasted in Transactions → + → Paste messages, or covered by importing a statement.")
                         .font(.footnote)
                 }
-                Button { if let u = URL(string: "shortcuts://") { openURL(u) } } label: {
-                    Label("Open Shortcuts", systemImage: "arrow.up.forward.app").frame(maxWidth: .infinity)
-                }.brandButton().controlSize(.large)
             }
             .padding(20)
+            .id(refresh)
         }
         .background(Brand.background)
-        .navigationTitle("Shortcuts setup").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Connect").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        .onChange(of: phase) { _, p in if p == .active { refresh += 1; copied = nil } }
     }
 
-    private func step(_ n: Int, _ title: String, _ body: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text("\(n)").font(.subheadline.bold()).foregroundStyle(.white)
-                .frame(width: 28, height: 28).background(Brand.teal, in: Circle())
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(body).font(.footnote).foregroundStyle(Brand.muted)
+    private func connectCard(_ it: Item) -> some View {
+        let last = Connections.lastRun(it.kind)
+        return Card {
+            HStack(spacing: 10) {
+                Image(systemName: it.icon).font(.title3).foregroundStyle(Brand.teal)
+                Text(it.title).font(.subheadline.weight(.semibold))
+                Spacer()
+                if let last {
+                    Label(last.formatted(.relative(presentation: .named)), systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.green)
+                } else {
+                    Text("Not connected").font(.caption).foregroundStyle(Brand.muted)
+                }
             }
+            Text(path(it)).font(.footnote).foregroundStyle(Brand.muted)
+            Button {
+                if let c = it.copy { UIPasteboard.general.string = c; copied = it.kind }
+                if let u = URL(string: "shortcuts://") { openURL(u) }
+            } label: {
+                Label(it.copy.map { "Copy \u{201C}\($0)\u{201D} & open Shortcuts" } ?? "Open Shortcuts",
+                      systemImage: "arrow.up.forward.app").frame(maxWidth: .infinity)
+            }
+            .brandButton(filled: last == nil).controlSize(.regular)
+            if copied == it.kind { Text("Copied. Paste it at Message Contains.").font(.caption).foregroundStyle(Brand.teal) }
         }
+    }
+
+    private func path(_ it: Item) -> String {
+        "Automation → + → \(it.trigger) → \(it.filter) → Run Immediately → Next → search Paisa Lens → \(it.action) → Done"
     }
 }

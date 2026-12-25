@@ -202,6 +202,7 @@ final class AppModel: ObservableObject {
     func wipeAll() {
         try? repo.wipe()
         (try? Spool.default())?.clear()
+        Connections.reset()
         if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
             try? FileManager.default.removeItem(at: docs.appendingPathComponent("Inbox"))
         }

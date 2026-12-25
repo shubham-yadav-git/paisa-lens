@@ -22,8 +22,8 @@ struct OverviewView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         MonthSwitcher()
                         if views.isEmpty {
-                            EmptyState(title: "No transactions yet", message: "Set up the Shortcuts automation, paste a few bank messages or import a statement. Everything is read on this iPhone.") {
-                                Button("Set up Shortcuts") { model.showShortcutGuide = true }.brandButton()
+                            EmptyState(title: "No transactions yet", message: "Connect bank SMS and email, paste a few bank messages or import a statement. Everything is read on this iPhone.") {
+                                Button("Connect SMS & email") { model.showShortcutGuide = true }.brandButton()
                                 Button("Add transactions") { model.tab = .transactions }.buttonStyle(.bordered)
                             }
                         } else {

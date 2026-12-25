@@ -136,8 +136,10 @@ struct EmptyState<Actions: View>: View {
 }
 
 extension View {
-    func brandButton() -> some View {
-        self.buttonStyle(.borderedProminent).tint(Brand.teal)
+    @ViewBuilder
+    func brandButton(filled: Bool = true) -> some View {
+        if filled { self.buttonStyle(.borderedProminent).tint(Brand.teal) }
+        else { self.buttonStyle(.bordered).tint(Brand.teal) }
     }
 }
 

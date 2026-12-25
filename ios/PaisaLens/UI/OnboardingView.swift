@@ -93,12 +93,12 @@ struct ChooseSources: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         Text("How Paisa Lens gets your transactions").font(.title2.bold())
-        Text("iPhone doesn't let any app read your SMS. These four sources work instead. All run on this phone and nothing is uploaded.")
+        Text("iPhone doesn't let any app read your SMS or email. These sources work instead. All run on this phone and nothing is uploaded.")
             .font(.subheadline).foregroundStyle(Brand.muted).padding(.bottom, 10)
-        SourceCard(icon: "bolt.badge.automatic", title: "Bank SMS via Shortcuts", badge: "Automatic",
-                   reads: "Messages that a Shortcuts automation you create hands over, e.g. ones containing \"debited\" or \"credited\".",
-                   never: "Any other message. OTPs, promotions and personal texts are dropped before anything is saved.") {
-            Button("Set up the automation") { model.showShortcutGuide = true }.buttonStyle(.bordered)
+        SourceCard(icon: "bolt.badge.automatic", title: "Bank SMS & email via Shortcuts", badge: "Automatic",
+                   reads: "Bank SMS and bank or order emails that a Shortcuts automation hands over. You save each automation once.",
+                   never: "Any other message or email. OTPs, promotions, newsletters and personal texts are dropped before anything is saved.") {
+            Button("Connect SMS & email") { model.showShortcutGuide = true }.buttonStyle(.bordered)
         }
         SourceCard(icon: "doc.on.clipboard", title: "Paste messages", badge: "Quick",
                    reads: "Bank SMS you copy from Messages and paste in, one or many at a time.",

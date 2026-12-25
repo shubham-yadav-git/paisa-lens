@@ -24,6 +24,7 @@ iOS doesn't let any app read SMS or other apps' notifications. Paisa Lens uses f
 | Source | How |
 |---|---|
 | **Bank SMS via Shortcuts** (automatic) | You create a Shortcuts automation that runs Paisa Lens's **Log bank message** action whenever a matching SMS arrives. It runs on the iPhone. |
+| **Bank & order emails via Shortcuts** (automatic) | An Email automation on your mail account runs **Log email** for each new email. Bank alerts and order confirmations (Amazon, Flipkart, Swiggy, Zomato and others) are kept; every other email is dropped in memory without being saved. Works with accounts in Apple's Mail app. |
 | **Paste messages** | Copy one or many bank SMS in Messages, then go to Transactions → + → Paste messages. The date is read from each message, and pasting the same message twice only adds it once. |
 | **Statements** | CSV or TSV files (columns found by header, same as Android) and PDF text (via PDFKit; password-protected PDFs are supported). Open them from Files, or use **Share → Paisa Lens** from any app. |
 | **Manual / cash** | Transactions → + → Add cash / manual entry. |
@@ -31,7 +32,7 @@ iOS doesn't let any app read SMS or other apps' notifications. Paisa Lens uses f
 Every source goes through the same matcher. It merges by reference number, scores fuzzy matches, links transfers and reversals, and drops raw-hash duplicates. So an SMS, a pasted copy and a statement row for the same payment count once.
 
 ### Setting up the Shortcuts automation
-The app has the same guide (Transactions → + → Set up Shortcuts automation).
+The app has a Connect screen (Transactions → + → Connect SMS & email) with one button per automation: it copies the keyword and opens Shortcuts, and each row turns green after its first message. iOS doesn't let apps create automations, so you save each one yourself, once. The Paisa Lens actions connect to *Shortcut Input* by themselves.
 
 1. Open **Shortcuts** → **Automation** tab → **+** / **New Automation**.
 2. Choose **Message**. Tap **Message Contains** and type `debited`. Leave Sender empty.
@@ -39,6 +40,8 @@ The app has the same guide (Transactions → + → Set up Shortcuts automation).
 4. **New Blank Automation** → **Add Action** → search **Paisa Lens** → **Log bank message**.
 5. Tap the *Message* field and choose **Shortcut Input**. Optionally, under the arrow, set *Sender* to Shortcut Input → Sender. Messages from phone numbers are then ignored. Tap **Done**.
 6. Repeat with `credited`, and add `spent` or `Rs` if your bank uses those words. "Message Contains" takes one phrase per automation, as far as we know. If one SMS triggers two automations, Paisa Lens still counts it once (this is covered by a unit test).
+
+**Emails:** Automation → **+** → **Email** → **Account** → pick your mail account → **Run Immediately** → **Next** → search **Paisa Lens** → **Log email** → **Done**. Bank alert emails become a second source of the same payment as the SMS (merged by reference number or amount and time); order emails are linked to their payment.
 
 To test it, run *Log bank message* by hand in Shortcuts with
 `Sent Rs.1.00 From HDFC Bank A/C *1234 To TEST SHOP On 24/12/26 Ref 436512345678`.
@@ -93,7 +96,7 @@ ios/
                                 StatementImporter, PdfStatementParser, MessageText, Matcher,
                                 Similarity, Categorizer, Insights, Amounts, models
   PaisaLens/Data/               SQLiteStore (file protection), Repository, Spool, Backup
-  PaisaLens/Intents/            "Log bank message" App Intent + App Shortcut
+  PaisaLens/Intents/            "Log bank message" and "Log email" App Intents + App Shortcuts
   PaisaLens/App/                app entry, AppModel (lock, imports), PDF text, demo data (Debug)
   PaisaLens/UI/                 Onboarding, Overview, Transactions, Insights, Privacy, sheets
   PaisaLens/Assets.xcassets     1024 px icon from branding/icon-512.png, brand colours

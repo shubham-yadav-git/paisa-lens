@@ -45,7 +45,7 @@ struct PrivacyView: View {
 
                     Section("Sources") {
                         Button { model.showShortcutGuide = true } label: {
-                            row("bolt.badge.automatic", "Bank SMS via Shortcuts", "Automation hands new bank messages to the app. Tap for setup.")
+                            row("bolt.badge.automatic", "Bank SMS & email via Shortcuts", "Automations hand new bank messages and order emails to the app. Tap to connect.")
                         }
                         row("doc.on.clipboard", "Pasted messages", "Only what you paste. Transactions → +")
                         row("doc.text", "Statements", "Only CSV / PDF files you pick or share to the app.")

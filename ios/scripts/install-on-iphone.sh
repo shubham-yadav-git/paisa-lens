@@ -59,7 +59,7 @@ xcodebuild \
   build
 
 APP="$BUILD_DIR/Build/Products/Debug-iphoneos/PaisaLens.app"
-echo "→ Installing $APP…"
+echo "→ Installing ${APP}…"
 # Installing over the existing app keeps your data. Never delete the app: that deletes the data.
 xcrun devicectl device install app --device "$DEVICE" "$APP"
 
