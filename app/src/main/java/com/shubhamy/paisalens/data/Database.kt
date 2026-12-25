@@ -180,6 +180,13 @@ interface TxnDao {
     // smarter duplicates: learned merchant pairs, the scan and the balance chain (only live records have a timed balance)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putMerchantPair(p: MerchantAliasEntity)
     @Query("SELECT * FROM merchant_aliases ORDER BY a, b") suspend fun merchantPairs(): List<MerchantAliasEntity>
+    @Query("DELETE FROM merchant_aliases WHERE a = :a AND b = :b") suspend fun deleteMerchantPair(a: String, b: String)
+
+    // why records were combined (explain-transaction spec)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putMergeReason(r: MergeReasonEntity)
+    @Query("SELECT * FROM merge_reasons ORDER BY rawHash") suspend fun mergeReasons(): List<MergeReasonEntity>
+    @Query("SELECT * FROM merge_reasons") fun observeMergeReasons(): Flow<List<MergeReasonEntity>>
+    @Query("DELETE FROM merge_reasons WHERE rawHash = :hash") suspend fun deleteMergeReason(hash: String)
     @Query("SELECT * FROM record ORDER BY timestamp, id") suspend fun allRecords(): List<RecordEntity>
     @Query("SELECT * FROM txn WHERE timestamp BETWEEN :from AND :to") suspend fun txnsBetween(from: Long, to: Long): List<TxnEntity>
     @Query("SELECT DISTINCT accountLast4 FROM record WHERE balancePaise IS NOT NULL AND accountLast4 IS NOT NULL AND accountLast4 != '' AND source != 'STATEMENT'")
@@ -200,8 +207,9 @@ data class SourceCount(val source: Source, val n: Int)
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
         CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class,
-        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class, MerchantAliasEntity::class],
-    version = 7,
+        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class, MerchantAliasEntity::class,
+        MergeReasonEntity::class],
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -216,7 +224,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
         }
     }
@@ -262,6 +270,11 @@ object Migrations {
         "CREATE TABLE IF NOT EXISTS `merchant_aliases` (`a` TEXT NOT NULL, `b` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, " +
             "`same` INTEGER NOT NULL DEFAULT 1, `amountPaise` INTEGER NOT NULL DEFAULT 0, `day` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`a`, `b`))",
     )
+
+    /** v8: why records were combined ("Why this?"). Same table on iOS. */
+    val V7_TO_V8 = listOf(
+        "CREATE TABLE IF NOT EXISTS `merge_reasons` (`rawHash` TEXT NOT NULL, `withHash` TEXT, `code` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`rawHash`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
@@ -303,5 +316,12 @@ val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
 val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V6_TO_V7.forEach(db::execSQL)
+    }
+}
+
+/** Adds the merge_reasons table; existing data is untouched. */
+val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V7_TO_V8.forEach(db::execSQL)
     }
 }

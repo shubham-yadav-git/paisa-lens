@@ -258,3 +258,11 @@ data class MerchantAliasEntity(
         fun from(p: MerchantPair) = MerchantAliasEntity(p.a, p.b, p.createdAt, p.same, p.amountPaise, p.day)
     }
 }
+
+/**
+ * Why a record joined the others of its transaction, recorded at merge time (docs/specs/explain-transaction.md).
+ * One row per joined record; [withHash] is the record that showed it was the same payment. Same table on iOS.
+ * [code] is a [Matcher.MergeCode] value, kept as text so a code from a newer version is skipped, not fatal.
+ */
+@Entity(tableName = "merge_reasons")
+data class MergeReasonEntity(@PrimaryKey val rawHash: String, val withHash: String?, val code: String, val createdAt: Long)

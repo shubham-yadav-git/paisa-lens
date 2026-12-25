@@ -67,6 +67,15 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
                 Row(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(onClick = { showImport = true }) { Icon(Icons.Default.UploadFile, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Import statement") }
                     OutlinedButton(onClick = { showAdd = true }) { Icon(Icons.Default.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Add cash") }
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        var menu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More options") }
+                        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Check for duplicates") }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                                onClick = { menu = false; vm.checkForDuplicates() })
+                        }
+                    }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { FilterChip(filter == null, { filter = null }, label = { Text("All") }) }
@@ -261,7 +270,7 @@ private fun AddManualDialog(vm: AppViewModel, onDismiss: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
+fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: () -> Unit) {
     val t by vm.observeTxn(id).collectAsState(initial = null)
     val records by vm.observeRecords(id).collectAsState(initial = emptyList())
     val txn = t ?: return
@@ -291,6 +300,8 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
             if (txn.transferPeerId != null && txn.category != Category.TRANSFER) AssistChip(onClick = {}, label = { Text("Own-account transfer") })
         }
         if (txn.ref != null) Text("Reference ${txn.ref}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        WhyThisSection(vm, txn, records, open) { pickCategory = true }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

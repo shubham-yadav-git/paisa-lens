@@ -86,5 +86,7 @@ class Prefs(context: Context) {
     var clearedMarks: Set<String> get() = p.getStringSet("clearedMarks", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("clearedMarks", v).apply() }
     /** "On-device AI" switch (Privacy); on by default, used only when the OS says the model is available. */
     var aiEnabled: Boolean get() = p.getBoolean("aiEnabled", true); set(v) { p.edit().putBoolean("aiEnabled", v).apply() }
+    /** "Why this?" on a transaction stays open or closed as last left. */
+    var whyExpanded: Boolean get() = p.getBoolean("whyExpanded", false); set(v) { p.edit().putBoolean("whyExpanded", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

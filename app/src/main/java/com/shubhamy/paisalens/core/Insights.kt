@@ -32,6 +32,28 @@ data class TxnView(
     val accountName: String? = null,
 ) {
     val counts get() = !excluded && !notMine && kind != Kind.FAILED
+
+    /** How summaries treat this row, with the reason when it is in no total. */
+    sealed interface Counting {
+        data object Spending : Counting
+        data object Income : Counting
+        data object Refund : Counting
+        data object Failed : Counting
+        data object NotMine : Counting
+        data object Excluded : Counting
+        /** Counted, but its category is neither spending, income nor a refund (transfer, card bill, …). */
+        data class Outside(val category: Category) : Counting
+    }
+    val counting: Counting get() = when {
+        // Failed first: "Mark as failed" also excludes.
+        kind == Kind.FAILED -> Counting.Failed
+        notMine -> Counting.NotMine
+        excluded -> Counting.Excluded
+        isSpend -> Counting.Spending
+        isRefund -> Counting.Refund
+        isIncome -> Counting.Income
+        else -> Counting.Outside(category)
+    }
     val isSpend get() = counts && direction == Direction.DEBIT && category.isSpending
     val isRefund get() = counts && direction == Direction.CREDIT && category == Category.REFUND
     val isIncome get() = counts && direction == Direction.CREDIT && category == Category.INCOME

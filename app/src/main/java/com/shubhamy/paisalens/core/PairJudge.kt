@@ -185,6 +185,22 @@ class AiPairQueue(private val scope: CoroutineScope, private val aliases: () -> 
         return true
     }
 
+    /** Asks about one pair that has no question yet. Answered pairs aren't asked again. */
+    suspend fun ask(q: PairQuestion, reader: MessageReader) {
+        val g = synchronized(this) { if (q.key in asked) return else { asked += q.key; generation } }
+        try {
+            if (!reader.isAvailable()) { synchronized(this) { asked -= q.key }; return }
+            val o = reader.compare(q.a, q.b)
+            synchronized(this) { if (g == generation && o != null) _hints.update { it + (q.key to AiPairHint.of(o, q.a, q.b, aliases())) } }
+        } catch (e: CancellationException) {
+            // The sheet closed mid-request: ask again next time.
+            synchronized(this) { asked -= q.key }
+            throw e
+        } catch (_: Throwable) {
+            // The error may quote the prompt: nothing is logged.
+        }
+    }
+
     /** Tests: waits for the run to finish. */
     suspend fun await() { synchronized(this) { job }?.join() }
 

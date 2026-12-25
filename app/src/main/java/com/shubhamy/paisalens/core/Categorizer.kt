@@ -51,28 +51,51 @@ object Categorizer {
     private val PERSONAL_VPA = Regex("""^(?:\d{10}|[a-z]+(?:[._][a-z]+)*\d{0,4})@(?:ybl|ibl|axl|okaxis|okhdfcbank|okicici|oksbi|paytm|apl|upi|yapl|ptyes|ptsbi|ptaxis|pthdfc)$""", RegexOption.IGNORE_CASE)
     private val PERSON_NAME = Regex("""^[A-Z][a-z]+(?: [A-Z][a-z]*\.?){1,3}$""")
 
+    /** Where a category came from (the "Why this?" category line). */
+    enum class Why {
+        /** The message's own kind: refund, card bill, wallet top-up, cash withdrawal. */
+        KIND, TRANSFER,
+        /** The user set every payment of this merchant. */
+        OVERRIDE,
+        /** Money in. */
+        CREDIT,
+        NO_NAME,
+        /** The merchant name matched a rule. */
+        RULE, PERSON, UNKNOWN,
+    }
+
+    private val BUSINESS_WORD = Regex("""\b(store|mart|shop|traders|enterprises|services|foods|ltd|pvt)\b""", RegexOption.IGNORE_CASE)
+
     fun categorize(
         counterparty: String?,
         direction: Direction,
         kind: Kind,
         isTransfer: Boolean = false,
         overrides: Map<String, Category> = emptyMap(),
-    ): Category {
-        if (isTransfer) return Category.TRANSFER
+    ): Category = explain(counterparty, direction, kind, isTransfer, overrides).first
+
+    fun explain(
+        counterparty: String?,
+        direction: Direction,
+        kind: Kind,
+        isTransfer: Boolean = false,
+        overrides: Map<String, Category> = emptyMap(),
+    ): Pair<Category, Why> {
+        if (isTransfer) return Category.TRANSFER to Why.TRANSFER
         when (kind) {
-            Kind.REFUND, Kind.REVERSAL, Kind.CASHBACK -> return Category.REFUND
-            Kind.BILL_PAYMENT -> return Category.CARD_BILL
-            Kind.WALLET_TOPUP -> return Category.WALLET
-            Kind.CASH_WITHDRAWAL -> return Category.CASH
+            Kind.REFUND, Kind.REVERSAL, Kind.CASHBACK -> return Category.REFUND to Why.KIND
+            Kind.BILL_PAYMENT -> return Category.CARD_BILL to Why.KIND
+            Kind.WALLET_TOPUP -> return Category.WALLET to Why.KIND
+            Kind.CASH_WITHDRAWAL -> return Category.CASH to Why.KIND
             else -> {}
         }
         val name = counterparty?.trim().orEmpty()
-        if (name.isNotEmpty()) overrides[Similarity.key(name)]?.let { return it }
-        if (direction == Direction.CREDIT) return Category.INCOME
-        if (name.isEmpty()) return Category.OTHER
-        RULES.firstOrNull { (_, r) -> r.containsMatchIn(name) }?.let { return it.first }
-        if (PERSONAL_VPA.matches(name) || PERSON_NAME.matches(name) && !Regex("""\b(store|mart|shop|traders|enterprises|services|foods|ltd|pvt)\b""", RegexOption.IGNORE_CASE).containsMatchIn(name)) return Category.PEOPLE
-        return Category.OTHER
+        if (name.isNotEmpty()) overrides[Similarity.key(name)]?.let { return it to Why.OVERRIDE }
+        if (direction == Direction.CREDIT) return Category.INCOME to Why.CREDIT
+        if (name.isEmpty()) return Category.OTHER to Why.NO_NAME
+        RULES.firstOrNull { (_, r) -> r.containsMatchIn(name) }?.let { return it.first to Why.RULE }
+        if (PERSONAL_VPA.matches(name) || PERSON_NAME.matches(name) && !BUSINESS_WORD.containsMatchIn(name)) return Category.PEOPLE to Why.PERSON
+        return Category.OTHER to Why.UNKNOWN
     }
 
     /** Human-friendly merchant label: "swiggy8@ybl" -> "Swiggy", "AMAZON PAY INDIA" -> "Amazon Pay India". */

@@ -54,6 +54,8 @@ sealed interface Overlay {
     data class Reconcile(val accountKey: String, val fromDay: Long, val toDay: Long, val importId: Long? = null) : Overlay
     /** Debug demo only: the report of the newest statement import for `-e PLOpen reconcile:<last4>`. */
     data class DemoReconcile(val last4: String) : Overlay
+    /** Debug demo only: a transaction's "Why this?" or duplicate check for `-e PLOpen why:<which>` / `dup:<which>`. */
+    data class DemoExplain(val key: String) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +83,15 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         LaunchedEffect(d, imports) {
             val i = imports.firstOrNull { it.accountKey == "acct:${d.last4}" && it.fromDay != null && it.toDay != null } ?: return@LaunchedEffect
             stack = stack.dropLast(1) + Overlay.Reconcile(i.accountKey!!, i.fromDay!!, i.toDay!!, i.id)
+        }
+    }
+    (overlay as? Overlay.DemoExplain)?.let { d ->
+        val txns by vm.txns.collectAsState()
+        LaunchedEffect(d, txns) {
+            val id = vm.demoSubject(d.key.substringAfter(':')) ?: return@LaunchedEffect
+            vm.setWhyExpanded(true)
+            if (d.key.startsWith("dup:")) vm.demoCheckSheet.value = true
+            stack = stack.dropLast(1) + Overlay.Txn(id)
         }
     }
     val snackbar = remember { SnackbarHostState() }
@@ -124,6 +135,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                             Overlay.Accounts -> "My accounts"
                             is Overlay.AccountEdit -> if (overlay.key == null) "Add account" else "Edit account"
                             is Overlay.Reconcile, is Overlay.DemoReconcile -> "Reconcile"
+                            is Overlay.DemoExplain -> "Transaction"
                             null -> "Paisa Lens"
                         },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
@@ -145,7 +157,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         Box(Modifier.padding(pad).fillMaxSize()) { CompositionLocalProvider(LocalAccountBook provides book, LocalAiTxnIds provides aiTxnIds) {
             saved.SaveableStateProvider(if (overlay != null) "o${stack.lastIndex}" else "tab:${tab.name}") {
                 when (val o = overlay) {
-                    is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
+                    is Overlay.Txn -> TxnDetailScreen(vm, o.id, open, back)
                     Overlay.Review -> ReviewScreen(vm)
                     Overlay.Unparsed -> UnparsedScreen(vm)
                     Overlay.Budgets -> BudgetsScreen(vm)
@@ -159,6 +171,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                     is Overlay.AccountEdit -> AccountEditScreen(vm, o.key, open, back)
                     is Overlay.Reconcile -> ReconcileScreen(vm, o, open)
                     is Overlay.DemoReconcile -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    is Overlay.DemoExplain -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     null -> when (tab) {
                         Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
                         Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })
@@ -199,6 +212,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
     val money by vm.money.collectAsState()
     val noStoredAccounts by vm.noStoredAccounts.collectAsState()
 
+    val scanResult by vm.scanResult.collectAsState()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item { MonthSwitcher(vm) }
         if (views.isEmpty()) {
@@ -235,18 +249,8 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
             }
         }
         noStoredAccounts?.let { none -> item(key = "accounts") { MyAccountsCard(none) { open(Overlay.Accounts) } } }
+        item(key = "duplicates") { DuplicatesCard(reviews.size, scanResult, onReview = { open(Overlay.Review) }, onCheck = { vm.checkForDuplicates() }) }
         moneyPanels(money, open)
-        if (reviews.isNotEmpty()) item {
-            Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f))) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.HelpOutline, null)
-                    Spacer(Modifier.width(12.dp))
-                    Text("${reviews.size} possible duplicate${if (reviews.size > 1) "s" else ""} to check", Modifier.weight(1f))
-                    Icon(Icons.Default.ChevronRight, null)
-                }
-            }
-        }
         if (!smsOn || !notifOn) item {
             Card(onClick = { goTo(Tab.PRIVACY) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -321,3 +325,27 @@ private fun MyAccountsCard(noneStored: Boolean, onClick: () -> Unit) {
 
 val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.ENGLISH)
 val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+
+/** Open "possible duplicate" questions, and the manual check, always within reach. Same card as iOS. */
+@Composable
+private fun DuplicatesCard(open: Int, lastResult: String?, onReview: () -> Unit, onCheck: () -> Unit) {
+    val tint = if (open > 0) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    Card(Modifier.fillMaxWidth().padding(top = 12.dp), colors = CardDefaults.cardColors(containerColor = tint)) {
+        Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.ContentCopy, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Duplicates", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(if (open > 0) "$open possible duplicate${if (open > 1) "s" else ""} to check" else lastResult ?: "Look for payments counted twice",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(8.dp))
+            val padding = PaddingValues(horizontal = 12.dp)
+            if (open > 0) {
+                Button(onClick = onReview, contentPadding = padding) { Text("Review") }
+                Spacer(Modifier.width(6.dp))
+            }
+            OutlinedButton(onClick = onCheck, contentPadding = padding) { Text("Check now") }
+        }
+    }
+}

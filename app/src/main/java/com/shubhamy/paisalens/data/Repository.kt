@@ -103,6 +103,10 @@ class Repository(
             Decision.New -> { clearMarks(listOfNotNull(dao.get(newTxn(record, overrides, book))), book); Outcome.ADDED }
             is Decision.Merge -> {
                 val before = dao.get(d.txnId)
+                candidates.firstOrNull { it.txnId == d.txnId }?.let { c ->
+                    val (code, with) = Matcher.mergeReason(record, c, book, evidence)
+                    dao.putMergeReason(MergeReasonEntity(record.rawHash, with?.rawHash, code.code, clock()))
+                }
                 dao.insertRecord(RecordEntity.from(d.txnId, record))
                 refresh(d.txnId, overrides, book)
                 val after = dao.get(d.txnId)
@@ -233,6 +237,15 @@ class Repository(
                     accountLast4 = p.accountLast4, ref = p.ref, timeKnown = p.source != Source.STATEMENT)
             )
             val before = dao.get(oldTxn)
+            // The moved record's reason goes. If it had none, it was the one the others joined: one of them takes that place.
+            val reasons = reasonMap()
+            if (r.rawHash in reasons) dao.deleteMergeReason(r.rawHash)
+            else {
+                val rest = dao.records(oldTxn).filter { it.id != recordId }
+                val next = rest.firstOrNull { reasons[it.rawHash]?.withHash == r.rawHash }
+                    ?: rest.firstOrNull().takeIf { rest.all { it.rawHash in reasons } }
+                if (next != null) dao.deleteMergeReason(next.rawHash)
+            }
             dao.moveRecord(recordId, id)
             refresh(oldTxn, o, book)
             // The user split these: never ask (or merge) them again.
@@ -252,7 +265,7 @@ class Repository(
                     dao.update(b2.copy(category = if (b2.categoryLocked) b2.category else autoCategory(b2, dao.records(b2.id), o, book, a2)))
                 } else {
                     learn(a, b, same = true)
-                    mergeLocked(a.id, b.id, o, book)
+                    mergeLocked(a.id, b.id, o, book, Matcher.MergeCode.CONFIRMED)
                 }
             } else if (!accept && !review.asTransfer && a != null && b != null) {
                 learn(a, b, same = false)
@@ -280,12 +293,12 @@ class Repository(
      * need the database, so they are looked up here, only where the matcher will ask.
      */
     private suspend fun evidenceFor(pairs: List<Pair<ParsedRecord, Matcher.Candidate>>, learned: DuplicateEvidence, book: AccountBook,
-                                    normRef: (ParsedRecord) -> String?): DuplicateEvidence {
+                                    everyPair: Boolean = false, normRef: (ParsedRecord) -> String?): DuplicateEvidence {
         val chains = HashMap<Pair<String, Long>, BalanceVerdict>()
         val reversed = HashSet<Pair<String, Long>>()
         var accounts: List<String>? = null
         for ((r, c) in pairs) {
-            if (!Matcher.mayBeSame(r, c, normRef(r), zone, book)) continue
+            if (!everyPair && !Matcher.mayBeSame(r, c, normRef(r), zone, book)) continue
             var direct = BalanceEvidence.direct(r, c, book)
             if (direct == BalanceVerdict.SAME && reversedBetween(r, c, book)) { reversed += r.rawHash to c.txnId; direct = BalanceVerdict.UNKNOWN }
             if (direct == BalanceVerdict.UNKNOWN && r.accountLast4 != null) {
@@ -370,10 +383,11 @@ class Repository(
     }
 
     /** One payment: [gone]'s records move to [keep], with the note, category, exclusion and links that only [gone] had. */
-    private suspend fun mergeLocked(keep: Long, gone: Long, overrides: Map<String, Category>, book: AccountBook) {
+    private suspend fun mergeLocked(keep: Long, gone: Long, overrides: Map<String, Category>, book: AccountBook, why: Matcher.MergeCode? = null) {
         if (keep == gone) return
         val k = dao.get(keep) ?: return
         val g = dao.get(gone) ?: return
+        recordMerge(k, gone, why, book)
         dao.moveRecords(gone, keep)
         var next = k.copy(note = k.note ?: g.note, excluded = k.excluded || g.excluded)
         if (g.categoryLocked && !k.categoryLocked) next = next.copy(category = g.category, categoryLocked = true)
@@ -401,6 +415,30 @@ class Repository(
         }
     }
 
+    private suspend fun reasonMap() = dao.mergeReasons().associateBy { it.rawHash }
+
+    /**
+     * The reason for two transactions becoming one, on the record of [gone] that has none yet (the
+     * others there already say why they joined). [why] null: from the matcher's rules.
+     */
+    private suspend fun recordMerge(keep: TxnEntity, gone: Long, why: Matcher.MergeCode?, book: AccountBook) {
+        val reasons = reasonMap()
+        val moved = dao.records(gone)
+        val r = (moved.firstOrNull { it.rawHash !in reasons } ?: moved.firstOrNull())?.toParsed() ?: return
+        val c = candidate(keep)
+        if (c.records.isEmpty()) return
+        val evidence = evidenceFor(moved.map { it.toParsed() to c }, pairEvidence(), book) { Matcher.usableRef(it) }
+        var found = Matcher.mergeReason(r, c, book, evidence)
+        // A reference or balance may sit on any of the moved records.
+        val proofs = setOf(Matcher.MergeCode.REF, Matcher.MergeCode.BALANCE, Matcher.MergeCode.BALANCE_CHAIN)
+        for (m in moved) {
+            if (m.rawHash == r.rawHash) continue
+            val other = Matcher.mergeReason(m.toParsed(), c, book, evidence)
+            if (other.first in proofs && other.first < found.first) found = other
+        }
+        dao.putMergeReason(MergeReasonEntity(r.rawHash, found.second?.rawHash, (why ?: found.first).code, clock()))
+    }
+
     /** [found]: new questions. [merged]: merged because the balances prove it. */
     data class ScanResult(val found: Int, val merged: Int, val undo: MergeUndo?)
 
@@ -411,7 +449,39 @@ class Repository(
         internal val records: List<RecordEntity>,
         internal val reviews: List<ReviewEntity>,
         internal val pairs: List<Pair<Long, Long>>,
+        /** Merge reasons (by record hash) and learned merchant pairs as they were (null: there was none). */
+        internal val reasons: Map<String, MergeReasonEntity?> = emptyMap(),
+        internal val learned: Map<Pair<String, String>, MerchantAliasEntity?> = emptyMap(),
+        /** The scan's pairs are not asked about again after Undo; the user's own "combine" leaves everything exactly as it was. */
+        internal val keepSeparate: Boolean = true,
     )
+
+    /** The records a merge moves, and their reasons, as they are. */
+    private suspend fun beforeMerge(keep: Long, gone: Long): Pair<List<RecordEntity>, Map<String, MergeReasonEntity?>> {
+        val recs = dao.records(keep) + dao.records(gone)
+        val reasons = reasonMap()
+        return recs to recs.associate { it.rawHash to reasons[it.rawHash] }
+    }
+
+    /**
+     * The old values of everything changed or removed since the copies were taken, including what
+     * the account rules did after a merge (a transfer that became unambiguous gets linked).
+     */
+    private suspend fun changedSince(oldTxns: List<TxnEntity>, oldReviews: List<ReviewEntity>): Pair<List<TxnEntity>, List<ReviewEntity>> {
+        val txns = dao.all().associateBy { it.id }
+        val reviews = dao.allReviews().associateBy { it.id }
+        return oldTxns.filter { txns[it.id] != it }.sortedBy { it.id } to oldReviews.filter { reviews[it.id] != it }.sortedBy { it.id }
+    }
+
+    /** Pairs the duplicate logic leaves alone whatever the records say. */
+    private fun neverPaired(old: TxnEntity, new: TxnEntity, c: Matcher.Candidate, d: Matcher.Candidate): Matcher.RuledOut? = when {
+        old.direction != new.direction -> Matcher.RuledOut.DIRECTION
+        // Two sides of a transfer or a refund pair are already explained.
+        old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id -> Matcher.RuledOut.LINKED
+        // Reconciliation adjustments are never matched.
+        (c.records + d.records).any { it.source == Source.MANUAL && it.sender == Reconcile.ADJUSTMENT_SENDER } -> Matcher.RuledOut.ADJUSTMENT
+        else -> null
+    }
 
     /** Bumped when all data is replaced (restore): an undo from before is void. */
     private var generation = 0
@@ -447,12 +517,9 @@ class Repository(
                     if (y.timestamp - x.timestamp > 3 * 86_400_000L) break
                     val old = if (x.id < y.id) x else y
                     val new = if (x.id < y.id) y else x
-                    if (old.direction != new.direction || AccountRules.key(old.id, new.id) in asked) continue
-                    // Two sides of a transfer or a refund pair are already explained.
-                    if (old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id) continue
+                    if (AccountRules.key(old.id, new.id) in asked) continue
                     val c = cand(old); val d = cand(new)
-                    // Reconciliation adjustments are never matched.
-                    if ((c.records + d.records).any { it.source == Source.MANUAL && it.sender == Reconcile.ADJUSTMENT_SENDER }) continue
+                    if (neverPaired(old, new, c, d) != null) continue
                     val evidence = evidenceFor(d.records.map { it to c }, learned, book) { r -> r.ref?.let(Matcher::normRef)?.takeIf { it.length >= 6 } }
                     when (val v = Matcher.compare(c, d, zone, book, evidence)) {
                         Matcher.PairVerdict.Distinct -> {}
@@ -466,9 +533,8 @@ class Repository(
             fun edited(t: TxnEntity) = t.categoryLocked || t.note != null || t.excluded || t.transferPeerId != null || t.offsetOfId != null
             var asks = 0
             val merges = mutableListOf<Pair<Long, Long>>()
-            val beforeTxns = mutableListOf<TxnEntity>()
             val beforeRecs = mutableListOf<RecordEntity>()
-            val beforeReviews = mutableListOf<ReviewEntity>()
+            val beforeReasons = HashMap<String, MergeReasonEntity?>()
             // Best first, closest in time first: one-to-one.
             val order = compareBy<Found> { if (it.proven) 0 else 1 }.thenByDescending { it.score }.thenBy { it.gap }.thenBy { it.a }.thenBy { it.b }
             for (f in found.sortedWith(order)) {
@@ -479,10 +545,9 @@ class Repository(
                 if (f.proven && partners[f.a] == 1 && partners[f.b] == 1 && !(edited(x) && edited(y))) {
                     val keep = if (edited(y)) y else x
                     val gone = if (keep === y) x else y
-                    val touched = (listOfNotNull(keep.id, gone.id, gone.transferPeerId) + dao.linkedTo(listOf(gone.id)).filter { it.offsetOfId == gone.id }.map { it.id }).distinct()
-                    beforeTxns += dao.getAll(touched)
-                    beforeRecs += dao.records(keep.id) + dao.records(gone.id)
-                    beforeReviews += dao.reviewsFor(listOf(keep.id, gone.id))
+                    val (recsBefore, reasonsBefore) = beforeMerge(keep.id, gone.id)
+                    beforeRecs += recsBefore
+                    beforeReasons.putAll(reasonsBefore)
                     merges += keep.id to gone.id
                     mergeLocked(keep.id, gone.id, overrideMap(), book)
                 } else {
@@ -491,7 +556,8 @@ class Repository(
                 }
             }
             if (merges.isNotEmpty()) recomputeLocked()
-            val undo = if (merges.isEmpty()) null else MergeUndo(generation, beforeTxns, beforeRecs, beforeReviews, merges)
+            // [txns] and [reviews] were read before anything was written.
+            val undo = if (merges.isEmpty()) null else changedSince(txns, reviews).let { (t, r) -> MergeUndo(generation, t, beforeRecs, r, merges, beforeReasons) }
             ScanResult(asks, merges.size, undo)
         }
     }
@@ -504,11 +570,139 @@ class Repository(
             dao.insertTxns(u.txns)
             for (r in u.records) dao.moveRecord(r.id, r.txnId)
             dao.insertReviews(u.reviews)
-            for ((keep, gone) in u.pairs) putResolvedReview(keep, gone)
+            for ((hash, x) in u.reasons) if (x == null) dao.deleteMergeReason(hash) else dao.putMergeReason(x)
+            for ((key, x) in u.learned) if (x == null) dao.deleteMerchantPair(key.first, key.second) else dao.putMerchantPair(x)
+            if (u.keepSeparate) for ((keep, gone) in u.pairs) putResolvedReview(keep, gone)
             clearMarks(changed + u.txns, loadBook())
             true
         }
     }
+
+    // ---- "Why this?" and the check of one transaction (docs/specs/explain-transaction.md) ----
+
+    /** The lines of [txnId]'s "Why this?" section; empty when it's gone. */
+    suspend fun explain(txnId: Long, now: Long = clock()): List<ExplainLine> = lock.withLock {
+        tx.run {
+            val t = dao.get(txnId) ?: return@run emptyList()
+            // Fresh: the cached book may predate the first message naming an account's bank.
+            val book = buildBook()
+            val records = dao.records(txnId).sortedWith(compareBy({ it.timestamp }, { it.id }))
+            val overrides = overrideMap()
+            val peer = t.transferPeerId?.let { dao.get(it) }
+            val slim = records.map { RecordSlim(it.txnId, it.source, it.accountLast4, it.counterparty, it.ref, it.raw) }
+            val reasons = dao.mergeReasons().mapNotNull { e -> Matcher.MergeCode.of(e.code)?.let { e.rawHash to MergeReason(e.withHash, it) } }.toMap()
+            Explain.transaction(Explain.State(
+                t, records, dao.all(), book, AccountRules.decide(factsOf(t, slim, peer), book, overrides), overrides,
+                dao.cardEvents().map { it.toEvent() }, AccountRules.cardPayments(dao.cardBillRaws().map { it.toRow() }, book), reasons,
+                dao.aiRecords().mapTo(HashSet()) { it.rawHash }, dao.reconciliations().map { Explain.Mark(it.accountKey, it.throughDay) },
+                dao.statementImports().mapNotNull { it.toMeta() }, dao.allReviews().filter { !it.resolved },
+            ), zone, now)
+        }
+    }
+
+    /**
+     * The "Check for duplicates" logic for one transaction. Changes nothing: proven pairs are
+     * only labelled, the user decides.
+     */
+    suspend fun checkDuplicates(txnId: Long, now: Long = clock()): DuplicateCheck = lock.withLock {
+        tx.run {
+            val t = dao.get(txnId) ?: return@run DuplicateCheck()
+            val mine = candidate(t)
+            val words = ExplainWords(zone, now)
+            val learned = pairEvidence()
+            val book = buildBook()
+            val day = dayOf(t.timestamp)
+            // ±3 days is the pool to explain; the matcher's own windows still decide.
+            val others = dao.near(t.amountPaise, startOfDay(day - 3), startOfDay(day + 4) - 1)
+                .filter { it.id != txnId && it.direction == t.direction }
+                .sortedWith(compareBy({ kotlin.math.abs(it.timestamp - t.timestamp) }, { it.id }))
+            val reviews = dao.allReviews()
+            val suspects = mutableListOf<DuplicateCheck.Suspect>()
+            val ruledOut = mutableListOf<DuplicateCheck.RuledOut>()
+            for (o in others) {
+                val theirs = candidate(o)
+                // The scan's order: the older transaction first.
+                val older = t.id < o.id
+                val old = if (older) t else o
+                val new = if (older) o else t
+                val c = if (older) mine else theirs
+                val d = if (older) theirs else mine
+                fun out(why: List<Matcher.RuledOut>) { ruledOut += DuplicateCheck.RuledOut(o.id, Explain.ruledOutText(why, t, o, words)) }
+                // Every record is asked about, also ones the hard rules refuse: the reason may be the balance.
+                val evidence = evidenceFor(d.records.map { it to c }, learned, book, everyPair = true) { Matcher.usableRef(it) }
+                val (verdict, why) = Matcher.compareExplained(c, d, zone, book, evidence)
+                val proven = verdict == Matcher.PairVerdict.Proven
+                fun suspect(reviewId: Long?) {
+                    val (pro, con) = Explain.evidence(c, d, proven, book, evidence, zone)
+                    suspects += DuplicateCheck.Suspect(o.id, proven, pro, con, reviewId)
+                }
+                val pair = AccountRules.key(t.id, o.id)
+                val asked = reviews.filter { AccountRules.key(it.txnId, it.otherTxnId) == pair }
+                val open = asked.firstOrNull { !it.resolved && !it.asTransfer }
+                if (open != null) { suspect(open.id); continue }
+                val never = neverPaired(old, new, c, d)
+                if (never != null) { out(listOf(never)); continue }
+                if (asked.isNotEmpty()) {
+                    // A resolved question doesn't say who resolved it (a merge closes questions too):
+                    // only a learned "different" is the user's word.
+                    out(if (d.records.any { Matcher.knownDifferent(it, c, zone, evidence) }) listOf(Matcher.RuledOut.SAID_DIFFERENT)
+                        else if (verdict == Matcher.PairVerdict.Distinct) why else listOf(Matcher.RuledOut.ANSWERED))
+                    continue
+                }
+                if (verdict == Matcher.PairVerdict.Distinct) out(why) else suspect(null)
+            }
+            DuplicateCheck(suspects, ruledOut)
+        }
+    }
+
+    /** "Same payment — combine": learns the merchants and keeps [keep] (the one on screen). */
+    suspend fun combine(keep: Long, other: Long): MergeUndo? = lock.withLock {
+        tx.run {
+            val k = dao.get(keep) ?: return@run null
+            val o = dao.get(other) ?: return@run null
+            if (keep == other || k.direction != o.direction) return@run null
+            val (recs, reasons) = beforeMerge(keep, other)
+            val txns = dao.all()
+            val reviews = dao.allReviews()
+            val pairs = dao.merchantPairs().associateBy { it.a to it.b }
+            learn(k, o, same = true)
+            val now = dao.merchantPairs().associateBy { it.a to it.b }
+            val learned = (pairs.keys + now.keys).filter { pairs[it] != now[it] }.associateWith { pairs[it] }
+            // Answered, for a pair that had been asked.
+            val pair = AccountRules.key(keep, other)
+            for (rv in reviews) if (!rv.resolved && AccountRules.key(rv.txnId, rv.otherTxnId) == pair) dao.resolveReview(rv.id)
+            mergeLocked(keep, other, overrideMap(), loadBook(), Matcher.MergeCode.CONFIRMED)
+            recomputeLocked()
+            val (changedTxns, changedReviews) = changedSince(txns, reviews)
+            MergeUndo(generation, changedTxns, recs, changedReviews, listOf(keep to other), reasons, learned, keepSeparate = false)
+        }
+    }
+
+    /** "Different payments": remembered, and the pair isn't asked about again. */
+    suspend fun keepSeparate(a: Long, b: Long) = lock.withLock {
+        tx.run {
+            val x = dao.get(minOf(a, b)) ?: return@run
+            val y = dao.get(maxOf(a, b)) ?: return@run
+            if (a == b) return@run
+            learn(x, y, same = false)
+            val pair = AccountRules.key(a, b)
+            val asked = dao.allReviews().filter { AccountRules.key(it.txnId, it.otherTxnId) == pair }
+            if (asked.isEmpty()) putResolvedReview(x.id, y.id)
+            for (rv in asked) if (!rv.resolved) dao.resolveReview(rv.id)
+        }
+    }
+
+    /** Any two transactions as the on-device model is asked about them (null when one is gone). */
+    suspend fun pairQuestion(a: Long, b: Long): PairQuestion? = lock.withLock {
+        val x = dao.get(a) ?: return@withLock null
+        val y = dao.get(b) ?: return@withLock null
+        val rx = dao.records(a); val ry = dao.records(b)
+        PairQuestion(0, pairKey(rx, ry), side(x, rx) ?: return@withLock null, side(y, ry) ?: return@withLock null)
+    }
+
+    /** The model's hint for each of the pairs ([txnId], other) that has one. */
+    suspend fun pairHints(txnId: Long, others: List<Long>, hints: Map<String, AiPairHint>): Map<Long, AiPairHint> =
+        if (hints.isEmpty()) emptyMap() else others.mapNotNull { o -> hints[pairKey(dao.records(txnId), dao.records(o))]?.let { o to it } }.toMap()
 
     // ---- on-device AI second opinion ----
 
@@ -547,6 +741,8 @@ class Repository(
         val linked: List<TxnEntity>,
         val reviews: List<ReviewEntity>,
         val tombstones: List<String>,
+        /** The deleted records' merge reasons. */
+        val reasons: List<MergeReasonEntity> = emptyList(),
     ) {
         val count get() = txns.size
     }
@@ -573,6 +769,8 @@ class Repository(
             val tombstones = (records.flatMap { tombstonesOf(it) } + payments).distinct()
             dao.putDeletedHashes(tombstones.map { DeletedHashEntity(it, now) })
             if (reviews.isNotEmpty()) dao.deleteReviews(reviews.map { it.id })
+            val why = reasonMap().let { all -> records.mapNotNull { all[it.rawHash] } }
+            why.forEach { dao.deleteMergeReason(it.rawHash) }
             dao.deleteRecordsOf(idList)
             dao.deleteTxns(idList)
             val o = overrideMap()
@@ -584,7 +782,7 @@ class Repository(
                 if (peerGone) refresh(l.id, o, book)
             }
             clearMarks(txns, book)
-            Deleted(txns, records, linked, reviews, tombstones)
+            Deleted(txns, records, linked, reviews, tombstones, why)
         }
     }
 
@@ -594,6 +792,7 @@ class Repository(
             dao.removeDeletedHashes(d.tombstones)
             dao.insertTxns(d.txns)
             d.records.forEach { dao.insertRecord(it) }
+            d.reasons.forEach { dao.putMergeReason(it) }
             for (l in d.linked) {
                 val cur = dao.get(l.id) ?: continue
                 dao.update(cur.copy(transferPeerId = l.transferPeerId, offsetOfId = l.offsetOfId,

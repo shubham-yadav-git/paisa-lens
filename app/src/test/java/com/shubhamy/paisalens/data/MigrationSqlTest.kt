@@ -418,4 +418,46 @@ class MigrationSqlTest {
         c.createStatement().use { it.execute("INSERT INTO merchant_aliases (a, b, createdAt) VALUES ('x', 'y', 5)") }
         assertEquals(1, count(c, "SELECT COUNT(*) FROM merchant_aliases WHERE same = 1 AND amountPaise = 0 AND day = 0"))
     }
+
+    private fun seedTxn(c: Connection) = exec(c, listOf("INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, category, categoryLocked, timeKnown, excluded) " +
+        "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'OTHER', 0, 1, 0)"))
+
+    @Test fun migration7to8MatchesFreshV8AndKeepsData() {
+        assertEquals(8, schema(8).getInt("version"))
+        mem().use { migrated ->
+            create(migrated, schema(7))
+            seedTxn(migrated)
+            exec(migrated, listOf("INSERT INTO merchant_aliases (a, b, createdAt) VALUES ('x', 'y', 5)"))
+            exec(migrated, Migrations.V7_TO_V8)
+            mem().use { fresh -> create(fresh, schema(8)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM merchant_aliases"))
+            assertV8Works(migrated)
+        }
+    }
+
+    @Test fun migration1to8ChainMatchesFreshV8AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(1))
+            seedTxn(migrated)
+            exec(migrated, Migrations.V1_TO_V2 + Migrations.V2_TO_V3 + Migrations.V3_TO_V4 + Migrations.V4_TO_V5 + Migrations.V5_TO_V6 +
+                Migrations.V6_TO_V7 + Migrations.V7_TO_V8)
+            mem().use { fresh -> create(fresh, schema(8)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertV8Works(migrated)
+        }
+    }
+
+    @Test fun v7TablesUnchangedInV8AndSqlMatches() {
+        fun tables(db: JSONObject) = db.getJSONArray("entities").let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("tableName") to a.getJSONObject(it) } }
+        val t7 = tables(schema(7)); val t8 = tables(schema(8))
+        for ((name, json) in t7) assertEquals("table $name changed between v7 and v8", json.toString(), t8[name].toString())
+        assertEquals(t7.keys + "merge_reasons", t8.keys)
+        assertEquals(t8.getValue("merge_reasons").getString("createSql").replace("\${TABLE_NAME}", "merge_reasons"), Migrations.V7_TO_V8.single())
+    }
+
+    private fun assertV8Works(c: Connection) {
+        exec(c, listOf("INSERT INTO merge_reasons (rawHash, code, createdAt) VALUES ('h', 'ref', 1)"))
+        assertEquals(1, count(c, "SELECT COUNT(*) FROM merge_reasons WHERE withHash IS NULL"))
+    }
 }
