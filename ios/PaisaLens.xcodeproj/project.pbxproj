@@ -14,11 +14,19 @@
 			remoteGlobalIDString = A1000000000000000000B001;
 			remoteInfo = PaisaLens;
 		};
+		A1000000000000000000D003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000F001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1000000000000000000B001;
+			remoteInfo = PaisaLens;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		A1000000000000000000C001 /* PaisaLens.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PaisaLens.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000C002 /* PaisaLensTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaisaLensTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000000000000000000C004 /* PaisaLensUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PaisaLensUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000000000000000000C003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -31,6 +39,11 @@
 		A1000000000000000000E002 /* PaisaLensTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = PaisaLensTests;
+			sourceTree = "<group>";
+		};
+		A1000000000000000000E003 /* PaisaLensUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PaisaLensUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -50,6 +63,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000000A031 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -58,6 +78,7 @@
 			children = (
 				A1000000000000000000E001 /* PaisaLens */,
 				A1000000000000000000E002 /* PaisaLensTests */,
+				A1000000000000000000E003 /* PaisaLensUITests */,
 				A10000000000000000009003 /* Config */,
 				A10000000000000000009002 /* Products */,
 			);
@@ -68,6 +89,7 @@
 			children = (
 				A1000000000000000000C001 /* PaisaLens.app */,
 				A1000000000000000000C002 /* PaisaLensTests.xctest */,
+				A1000000000000000000C004 /* PaisaLensUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -124,6 +146,27 @@
 			productReference = A1000000000000000000C002 /* PaisaLensTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		A1000000000000000000B003 /* PaisaLensUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000007004 /* Build configuration list for PBXNativeTarget "PaisaLensUITests" */;
+			buildPhases = (
+				A1000000000000000000A030 /* Sources */,
+				A1000000000000000000A031 /* Frameworks */,
+				A1000000000000000000A032 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1000000000000000000D004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A1000000000000000000E003 /* PaisaLensUITests */,
+			);
+			name = PaisaLensUITests;
+			productName = PaisaLensUITests;
+			productReference = A1000000000000000000C004 /* PaisaLensUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -138,6 +181,10 @@
 						CreatedOnToolsVersion = 27.0;
 					};
 					A1000000000000000000B002 = {
+						CreatedOnToolsVersion = 27.0;
+						TestTargetID = A1000000000000000000B001;
+					};
+					A1000000000000000000B003 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = A1000000000000000000B001;
 					};
@@ -159,6 +206,7 @@
 			targets = (
 				A1000000000000000000B001 /* PaisaLens */,
 				A1000000000000000000B002 /* PaisaLensTests */,
+				A1000000000000000000B003 /* PaisaLensUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -172,6 +220,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A1000000000000000000A022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000A032 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -195,6 +250,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000000A030 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -202,6 +264,11 @@
 			isa = PBXTargetDependency;
 			target = A1000000000000000000B001 /* PaisaLens */;
 			targetProxy = A1000000000000000000D001 /* PBXContainerItemProxy */;
+		};
+		A1000000000000000000D004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1000000000000000000B001 /* PaisaLens */;
+			targetProxy = A1000000000000000000D003 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -263,6 +330,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
+				ENABLE_DEBUG_DYLIB = NO;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -289,6 +357,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
+				ENABLE_DEBUG_DYLIB = NO;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
@@ -345,6 +414,40 @@
 			};
 			name = Release;
 		};
+		A10000000000000000008007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shubhamy.paisalens.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = PaisaLens;
+			};
+			name = Debug;
+		};
+		A10000000000000000008008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shubhamy.paisalens.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = PaisaLens;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -371,6 +474,15 @@
 			buildConfigurations = (
 				A10000000000000000008005 /* Debug */,
 				A10000000000000000008006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000000000000000007004 /* Build configuration list for PBXNativeTarget "PaisaLensUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000008007 /* Debug */,
+				A10000000000000000008008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
