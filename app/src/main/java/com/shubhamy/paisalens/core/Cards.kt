@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-enum class CardPayState { NO_STATEMENT, NOTHING_DUE, PAID, PARTLY_PAID, DUE, OVERDUE }
+enum class CardPayState { NO_STATEMENT, PAID, PARTLY_PAID, DUE, OVERDUE }
 
 data class CardSummary(
     val last4: String,
@@ -64,8 +64,9 @@ object Cards {
     fun latestStatement(events: List<CardEvent>): CardEvent? {
         val statements = events.filter { it.type == CardEventType.STATEMENT }
         val newest = statements.maxByOrNull { it.timestamp } ?: return null
-        if (newest.dueDate == null) return newest
-        return statements.filter { it.dueDate == newest.dueDate }.minBy { it.timestamp }
+        // Same card, total and due date within 45 days = the same statement.
+        return statements.filter { it.dueDate == newest.dueDate && it.amountPaise == newest.amountPaise && newest.timestamp - it.timestamp <= 45 * DAY }
+            .minBy { it.timestamp }
     }
 
     /**
@@ -85,7 +86,7 @@ object Cards {
 
     fun state(statement: CardEvent?, paidPaise: Long, today: LocalDate): CardPayState = when {
         statement == null -> CardPayState.NO_STATEMENT
-        statement.amountPaise <= 0 -> CardPayState.NOTHING_DUE
+        // A nil statement counts as paid.
         paidPaise >= statement.amountPaise -> CardPayState.PAID
         paidPaise > 0 -> CardPayState.PARTLY_PAID
         statement.dueDate != null && statement.dueDate < today -> CardPayState.OVERDUE

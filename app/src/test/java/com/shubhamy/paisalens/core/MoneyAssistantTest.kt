@@ -34,8 +34,22 @@ class MoneyAssistantTest {
         assertEquals("Amex", Banks.name("AD-AMEXIN"))
         assertEquals("JKBANK", Banks.name("JD-JKBANK"))
         assertEquals("HDFC", Banks.name("ADHDFCBK"))
+        assertEquals("Zeta", Banks.name("AD-ZETAAP"))
         assertTrue(Banks.isMealCard("Zeta"))
         assertFalse(Banks.isMealCard("HDFC"))
+    }
+
+    // ---- card parser extras (not in the shared corpus) ----
+
+    @Test fun statementWithLinkParsesMandateAndPromoDont() {
+        val st = CardAlerts.parse("AD-HDFCBK", "HDFC Bank Credit Card XX5678 Statement: Total Due Rs.2,000.00, Min Due Rs.100.00, Due Date 05/01/2027. Pay now: https://hdfc.bank/pay", 1L)!!
+        assertEquals(CardEventType.STATEMENT, st.type)
+        assertEquals(LocalDate.of(2027, 1, 5), st.dueDate)
+        val noMin = CardAlerts.parse("AD-AXISBK", "Axis Bank Credit Card XX5566 statement: Total amount due INR 3,000.00. Payment due date 08-01-2027.", 1L)!!
+        assertNull(noMin.minDuePaise)
+        assertNull(CardAlerts.parse("VM-HDFCBK", "Rs.649 for NETFLIX is due on 30-12-26 on your Credit Card XX5678 via e-mandate.", 1L))
+        assertNull(CardAlerts.parse("VM-HDFCBK", "Your OTP for Credit Card XX5678 is 123456. Avl Lmt Rs.5,000", 1L))
+        assertNull(CardAlerts.parse("VM-HDFCBK", "Pre-approved! Credit Card XX5678 limit has been increased to Rs.5,00,000. Apply now", 1L))
     }
 
     // ---- balances ----
@@ -109,7 +123,7 @@ class MoneyAssistantTest {
         assertEquals(CardPayState.OVERDUE, late.state)
 
         val nil = Cards.summary("5678", listOf(statement("5678", 0, null, daysAgo(2))), emptyList(), now, today)
-        assertEquals(CardPayState.NOTHING_DUE, nil.state)
+        assertEquals(CardPayState.PAID, nil.state)        // a ₹0 statement counts as paid
     }
 
     @Test fun credDebitPaysWhenCardSmsMissing_noDoubleCount() {
@@ -180,6 +194,7 @@ class MoneyAssistantTest {
         assertFalse(Upcoming.inWindow(today.plusDays(36), today))
         assertTrue(Upcoming.inWindow(today.plusDays(35), today))
         assertEquals("2 bills due this week · ₹2,649", Upcoming.headline(items))
+        assertEquals("1 bill in the next 35 days · ₹1,499", Upcoming.headline(items.filter { it.title == "Airtel" }))
     }
 
     @Test fun priceRiseAboveTenPercentIsFound() {

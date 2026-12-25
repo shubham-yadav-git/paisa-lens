@@ -29,7 +29,11 @@ object CardAlerts {
     private const val NUM = """(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""
     private const val CUR = """(?:rs\.?|inr|₹)\s*[:.]?\s*"""
 
-    private val PROMO = Regex("""\botp\b|apply now|pre-?approved|bit\.ly|https?://|get a credit card|upgrade to|lifetime free""", I)
+    private val OTP = Regex("""\botp\b|one[ -]time password|verification code""", I)
+    /** Offers ("get a credit card with limit up to…") are never limit events. Links alone are fine: real statements carry them. */
+    private val PROMO = Regex("""apply now|pre-?approved|get a credit card|upgrade to|lifetime free|limit up ?to""", I)
+    /** Subscription / e-mandate "is due" notices are not card statements. */
+    private val MANDATE = Regex("""e-?mandate|mandate|subscription|auto-?debit|autopay|standing instruction""", I)
     private val CARD_LAST4 = Regex("""\bcard\s*(?:no\.?)?\s*(?:ending|ending with|ending in)?\s*[:\-]?\s*[x*]*\s*(\d{4})\b""", I)
     private val CREDIT_CARD = Regex("""credit\s*card|\bcc\b""", I)
     private val DEBIT_CARD = Regex("""debit\s*card|\bdc\b""", I)
@@ -41,8 +45,8 @@ object CardAlerts {
         Regex("""$CUR$NUM\s*(?:is\s*)?due\b""", I),
     )
     private val MIN = Regex("""min(?:imum)?\.?\s*(?:amount|amt)?\.?\s*(?:due|of)\s*(?:is)?\s*[:\-]?\s*$CUR$NUM""", I)
-    /** Where the due date is written: "due by", "Due Date", "due on", "by". */
-    private val DUE_ANCHOR = Regex("""\bdue\b|\bby\b""", I)
+    /** The due date is the first full date after the word "due". */
+    private val DUE_ANCHOR = Regex("""\bdue\b""", I)
 
     private val AVAILABLE = Regex("""(?:avl|avbl|available|aval)\.?\s*(?:credit\s*)?(?:lmt|limit)\s*(?:is)?\s*[:\-]?\s*(?:$CUR)?$NUM""", I)
     private val NEW_LIMIT = Regex("""limit\s*(?:has been|is)?\s*(?:increased|enhanced|revised)\s*to\s*$CUR$NUM""", I)
@@ -53,7 +57,7 @@ object CardAlerts {
     fun parse(sender: String, body: String, timestamp: Long): CardEvent? {
         if (!SmsParser.isBusinessSender(sender)) return null
         val text = body.replace(Regex("""\s+"""), " ").trim()
-        if (PROMO.containsMatchIn(text)) return null
+        if (OTP.containsMatchIn(text)) return null
         val card = CARD_LAST4.find(text)?.groupValues?.get(1) ?: return null
         val credit = CREDIT_CARD.containsMatchIn(text)
         // Debit-card and bank-account alerts carry balances, not limits.
@@ -61,13 +65,15 @@ object CardAlerts {
         val issuer = Banks.name(sender)
 
         // Debit cards have no statements, so any other card statement is a credit card's ("SBI Card ending 1234").
-        if (STATEMENT_TRIGGER.containsMatchIn(text)) {
+        if (STATEMENT_TRIGGER.containsMatchIn(text) && !MANDATE.containsMatchIn(text)) {
             val total = TOTAL.firstNotNullOfOrNull { it.find(text)?.groupValues?.get(1)?.let(Amounts::toPaise) }
             if (total != null) {
-                val min = MIN.find(text)?.groupValues?.get(1)?.let(Amounts::toPaise) ?: 0L
+                // A nil statement has nothing minimum to pay; otherwise unknown stays unknown.
+                val min = MIN.find(text)?.groupValues?.get(1)?.let(Amounts::toPaise) ?: if (total == 0L) 0L else null
                 return CardEvent(CardEventType.STATEMENT, card, issuer, total, min, dueDate(text), timestamp)
             }
         }
+        if (PROMO.containsMatchIn(text)) return null
         NEW_LIMIT.find(text)?.let { m ->
             Amounts.toPaise(m.groupValues[1])?.let { return CardEvent(CardEventType.CREDIT_LIMIT, card, issuer, it, timestamp = timestamp) }
         }
@@ -77,13 +83,13 @@ object CardAlerts {
         return null
     }
 
-    /** First date written after "due"/"by", so "statement for Dec-26" is never taken as the due date. */
+    /** First full date after "due", so "statement for Dec-26" is never taken as the due date. */
     internal fun dueDate(text: String): LocalDate? {
         var from = 0
         while (true) {
             val anchor = DUE_ANCHOR.find(text, from) ?: return null
             val rest = text.substring(anchor.range.last + 1)
-            date(rest)?.let { (at, d) -> if (at < 40) return d }
+            date(rest)?.let { return it.second }
             from = anchor.range.last + 1
         }
     }

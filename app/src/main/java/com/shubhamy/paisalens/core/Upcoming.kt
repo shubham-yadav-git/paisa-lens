@@ -92,11 +92,14 @@ object Upcoming {
         return Triple(latest, prev, anchor)
     }
 
-    /** "3 bills due this week · ₹2,348"; null when nothing is due this week. */
+    /** "3 bills due this week · ₹2,348", else "5 bills in the next 35 days · ₹X"; null when nothing is coming. */
     fun headline(items: List<UpcomingItem>): String? {
+        if (items.isEmpty()) return null
         val week = items.filter { it.group == UpcomingGroup.THIS_WEEK }
-        if (week.isEmpty()) return null
-        return "${week.size} bill${if (week.size > 1) "s" else ""} due this week · ${Amounts.format(week.sumOf { it.amountPaise } / 100 * 100)}"
+        fun bills(n: Int) = "$n bill${if (n > 1) "s" else ""}"
+        fun total(l: List<UpcomingItem>) = Amounts.format(l.sumOf { it.amountPaise } / 100 * 100)
+        return if (week.isNotEmpty()) "${bills(week.size)} due this week · ${total(week)}"
+            else "${bills(items.size)} in the next $WINDOW_DAYS days · ${total(items)}"
     }
 }
 

@@ -94,9 +94,9 @@ interface TxnDao {
     @Query("SELECT * FROM card_events ORDER BY timestamp") suspend fun cardEvents(): List<CardEventEntity>
 
     // balances: every record that names an account (the newest with a balance wins, see Balances)
-    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS')")
+    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS') ORDER BY timestamp, id")
     fun observeBalanceRows(): Flow<List<BalanceRow>>
-    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS')")
+    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS') ORDER BY timestamp, id")
     suspend fun balanceRows(): List<BalanceRow>
 }
 

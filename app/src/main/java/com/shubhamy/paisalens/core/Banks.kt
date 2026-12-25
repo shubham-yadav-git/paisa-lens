@@ -39,7 +39,11 @@ object Banks {
     fun name(sender: String): String {
         val c = clean(sender)
         // Some phones store the header without the dash: "ADHDFCBK".
-        return NAMES[c] ?: c.takeIf { it.length == 8 }?.let { NAMES[it.drop(2)] } ?: c
+        return NAMES[c]
+            // Longest known code the sender starts with: "ZETAAP" -> Zeta.
+            ?: NAMES.keys.filter { c.startsWith(it) }.maxByOrNull { it.length }?.let { NAMES[it] }
+            ?: c.takeIf { it.length == 8 }?.let { NAMES[it.drop(2)] }
+            ?: c
     }
 
     /** Meal-card wallets (Pluxee/Sodexo, Zeta) are listed apart from bank accounts. */

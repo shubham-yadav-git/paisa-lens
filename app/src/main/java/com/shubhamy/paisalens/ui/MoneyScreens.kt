@@ -29,7 +29,7 @@ fun rupees(paise: Long): String = Amounts.format(paise / 100 * 100)
 
 @Composable
 fun CardSummary.statusColor(): Color = when (state) {
-    CardPayState.PAID, CardPayState.NOTHING_DUE -> MaterialTheme.colorScheme.secondary
+    CardPayState.PAID -> MaterialTheme.colorScheme.secondary
     CardPayState.OVERDUE -> MaterialTheme.colorScheme.error
     CardPayState.DUE -> if ((daysLeft ?: 99) <= 3) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
     CardPayState.PARTLY_PAID -> MaterialTheme.colorScheme.tertiary
@@ -38,7 +38,6 @@ fun CardSummary.statusColor(): Color = when (state) {
 
 fun CardSummary.statusText(): String = when (state) {
     CardPayState.PAID -> "Paid"
-    CardPayState.NOTHING_DUE -> "Nothing due"
     CardPayState.PARTLY_PAID -> "Partly paid ${rupees(paidPaise)}"
     CardPayState.NO_STATEMENT -> "No statement yet"
     CardPayState.OVERDUE -> "Overdue by ${-(daysLeft ?: 0)} day${if (daysLeft == -1L) "" else "s"}"

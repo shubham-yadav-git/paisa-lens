@@ -63,6 +63,10 @@ object Reminders {
         val app = context.app
         if (!app.prefs.billReminders || app.demoMode) return
         val today = LocalDate.now()
+        // Marked first: a failure below must not make arm() retry every minute.
+        app.prefs.reminderCheckDay = today.toEpochDay()
+        // Without permission nothing can show; keep the keys unsent so they show once it's granted.
+        if (!Alerts.canNotify(context)) return
         val dao = app.repo.dao
         val snap = MoneySnapshot.of(dao.all().map { it.toView() }, dao.cardEvents().map { it.toEvent() },
             dao.balanceRows().map { it.toObservation() }, System.currentTimeMillis())
@@ -74,7 +78,6 @@ object Reminders {
             Regex("""\d{4}-\d{2}-\d{2}""").find(k)?.value?.let { runCatching { LocalDate.parse(it) >= today.minusDays(10) }.getOrDefault(false) } ?: false
         }.toSet()
         app.prefs.remindersSent = keep
-        app.prefs.reminderCheckDay = today.toEpochDay()
     }
 }
 

@@ -145,7 +145,7 @@ private fun BillRemindersRow(vm: AppViewModel) {
     val ctx = LocalContext.current
     val on by vm.billReminders.collectAsState()
     var allowed by remember { mutableStateOf(Alerts.canNotify(ctx)) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it; if (it) vm.notificationsAllowed() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.NotificationsActive, null); Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {

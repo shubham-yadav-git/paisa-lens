@@ -40,10 +40,10 @@ object SmsScanner {
     suspend fun handle(context: Context, sender: String, body: String, ts: Long): Boolean {
         val repo = context.app.repo
         // Card statements and limits are read from every bank SMS, whatever SmsParser makes of it.
-        val card = CardAlerts.parse(sender, body, ts)?.also { repo.addCardEvent(it, sender, body) }
+        CardAlerts.parse(sender, body, ts)?.let { repo.addCardEvent(it, sender, body) }
         return when (val r = SmsParser.parse(sender, body, ts)) {
             is SmsParser.Result.Parsed -> { repo.ingest(r.record); true }
-            is SmsParser.Result.Unparsed -> { if (card == null) repo.addUnparsed(sender, ts, body); false }
+            is SmsParser.Result.Unparsed -> { repo.addUnparsed(sender, ts, body); false }
             SmsParser.Result.Ignored -> false
         }
     }
@@ -85,12 +85,12 @@ object SmsScanner {
                     val addr = c.getString(0) ?: continue
                     val body = c.getString(1) ?: continue
                     val ts = c.getLong(2)
-                    val card = CardAlerts.parse(addr, body, ts)?.also { repo.addCardEvent(it, addr, body) }
+                    CardAlerts.parse(addr, body, ts)?.let { repo.addCardEvent(it, addr, body) }
                     if (ts < since) continue // older than the normal scan: card events only
                     scanned++
                     when (val r = SmsParser.parse(addr, body, ts)) {
                         is SmsParser.Result.Parsed -> parsed += r.record
-                        is SmsParser.Result.Unparsed -> if (card == null) repo.addUnparsed(addr, ts, body)
+                        is SmsParser.Result.Unparsed -> repo.addUnparsed(addr, ts, body)
                         SmsParser.Result.Ignored -> {}
                     }
                     if (scanned % 100 == 0) onProgress(Progress(scanned, parsed.size))

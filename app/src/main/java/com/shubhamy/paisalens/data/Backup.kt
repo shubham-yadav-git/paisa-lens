@@ -85,10 +85,10 @@ object Backup {
         .put("ac", accountLast4 ?: JSONObject.NULL).put("cp", counterparty ?: JSONObject.NULL).put("b", balancePaise ?: JSONObject.NULL)
         .put("h", rawHash).put("raw", raw)
 
-    internal fun CardEventEntity.toJson() = JSONObject().put("id", id).put("c", cardLast4).put("i", issuer).put("ty", type.name)
+    internal fun CardEventEntity.toJson() = JSONObject().put("id", id).put("c", cardLast4).put("is", issuer).put("ty", type.name)
         .put("a", amountPaise).put("m", minDuePaise ?: JSONObject.NULL).put("dd", dueDate ?: JSONObject.NULL).put("t", timestamp).put("h", rawHash)
 
-    internal fun cardEventFrom(o: JSONObject) = CardEventEntity(o.getLong("id"), o.getString("c"), o.getString("i"), CardEventType.valueOf(o.getString("ty")),
+    internal fun cardEventFrom(o: JSONObject) = CardEventEntity(o.getLong("id"), o.getString("c"), o.getString("is"), CardEventType.valueOf(o.getString("ty")),
         o.getLong("a"), o.optLongOrNull("m"), o.optLongOrNull("dd"), o.getLong("t"), o.getString("h"))
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),

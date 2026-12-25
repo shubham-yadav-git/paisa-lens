@@ -38,7 +38,8 @@ object Balances {
     fun compute(observations: List<BalanceObservation>, now: Long, creditCards: Set<String> = emptySet(), cardDuesPaise: Long = 0): BalancesView {
         val byAccount = observations.filter { it.accountLast4 != null && it.accountLast4 !in creditCards }.groupBy { it.accountLast4!! }
         val all = byAccount.mapNotNull { (last4, list) ->
-            val newest = list.filter { it.balancePaise != null }.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+            // Stable sort: among same-time rows (statement rows of one day) the last stored wins.
+            val newest = list.filter { it.balancePaise != null }.sortedBy { it.timestamp }.lastOrNull() ?: return@mapNotNull null
             // Name the bank from an SMS sender; statement rows carry a file name instead.
             val sms = list.filter { it.source == Source.SMS }.maxByOrNull { it.timestamp }
             val bank = sms?.let { Banks.name(it.sender) } ?: "Account"
