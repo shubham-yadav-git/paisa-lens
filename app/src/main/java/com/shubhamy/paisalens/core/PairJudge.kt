@@ -145,11 +145,15 @@ class AiPairQueue(private val scope: CoroutineScope, private val aliases: () -> 
         again = false
         val g = generation
         job = scope.launch {
+            // Set once [done] gave up the slot: a later run may own the flags by the time this one ends.
+            var finished = false
             try {
                 if (!reader.isAvailable()) return@launch
                 while (current(g)) {
-                    val n = claim(g, pending()) ?: if (done(g)) break else continue
-                    _running.value = true
+                    val n = claim(g, pending())
+                    if (n == null) {
+                        if (done(g)) { finished = true; break } else continue
+                    }
                     val o = try {
                         reader.compare(n.a, n.b)
                     } catch (e: CancellationException) {
@@ -162,7 +166,7 @@ class AiPairQueue(private val scope: CoroutineScope, private val aliases: () -> 
                     }
                 }
             } finally {
-                synchronized(this@AiPairQueue) { if (g == generation) { working = false; _running.value = false } }
+                synchronized(this@AiPairQueue) { if (!finished && g == generation) { working = false; _running.value = false } }
             }
         }
     }
@@ -170,7 +174,7 @@ class AiPairQueue(private val scope: CoroutineScope, private val aliases: () -> 
     @Synchronized private fun current(g: Int) = g == generation
 
     @Synchronized private fun claim(g: Int, list: List<PairQuestion>): PairQuestion? =
-        if (g != generation) null else list.firstOrNull { it.key !in asked }?.also { asked += it.key }
+        if (g != generation) null else list.firstOrNull { it.key !in asked }?.also { asked += it.key; _running.value = true }
 
     /** Nothing left to ask: true to stop, false when [run] was called meanwhile. */
     @Synchronized private fun done(g: Int): Boolean {

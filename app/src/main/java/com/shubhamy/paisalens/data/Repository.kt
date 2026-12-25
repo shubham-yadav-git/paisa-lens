@@ -744,7 +744,7 @@ class Repository(
         val rejected = confirmed.filterTo(HashSet()) { (a, b) -> peer[a] != b }
         val free = txns.filter { peer[it.id] == null }.map(::side)
         val linkedNow = HashSet<Pair<Long, Long>>()
-        for ((a, b) in AccountRules.pairs(free, book, rejected)) { peer[a] = b; peer[b] = a; linkedNow += AccountRules.key(a, b) }
+        for ((a, b) in AccountRules.pairs(free, book, rejected, zone)) { peer[a] = b; peer[b] = a; linkedNow += AccountRules.key(a, b) }
         open.filter { AccountRules.key(it.txnId, it.otherTxnId) in linkedNow }.takeIf { it.isNotEmpty() }?.let { dao.deleteReviews(it.map { r -> r.id }) }
         val asked = open.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
         for ((a, b) in reask) if (AccountRules.key(a, b) !in asked && peer[a] == null && peer[b] == null)
