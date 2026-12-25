@@ -365,16 +365,40 @@ enum AccountRules {
         return nil
     }
 
+    /// What the account rules decided, and why.
+    struct Decision: Equatable {
+        enum Why: Equatable {
+            /// The categorizer's answer stood.
+            case categorizer(Categorizer.Why)
+            /// Linked to the payment it refunds / reverses.
+            case offset
+            /// A linked transfer, another of your accounts named in it, or one of your names / UPI IDs.
+            case linked, namedAccount, selfId
+            /// The other account's (or its own account's) type decides: card, loan, wallet.
+            case accountType, cardBillWords, mealCard
+        }
+        let category: Category
+        let why: Why
+        /// The other account of yours involved, when the rules know it.
+        var target: Account? = nil
+    }
+
+    static func category(_ t: TxnEntity, records: [ParsedRecord], peer: TxnEntity?, book: AccountBook,
+                         overrides: [String: Category]) -> Category {
+        decide(t, records: records, peer: peer, book: book, overrides: overrides).category
+    }
+
     /// Category of an unlocked transaction: the categorizer, then what your accounts say.
     /// Precedence: card bill > loan EMI > wallet / meal card > own transfer / self ID > categorizer.
     /// `peer`: the other side of its transfer link, if any.
-    static func category(_ t: TxnEntity, records: [ParsedRecord], peer: TxnEntity?, book: AccountBook,
-                         overrides: [String: Category]) -> Category {
-        let base = Categorizer.categorize(t.counterparty, t.direction, t.kind, isTransfer: false, overrides: overrides)
-        if t.offsetOfId != nil { return .REFUND }
-        if OFFSET_KINDS.contains(t.kind) { return base }
+    static func decide(_ t: TxnEntity, records: [ParsedRecord], peer: TxnEntity?, book: AccountBook,
+                       overrides: [String: Category]) -> Decision {
+        let (base, baseWhy) = Categorizer.explain(t.counterparty, t.direction, t.kind, isTransfer: false, overrides: overrides)
+        let plain = Decision(category: base, why: .categorizer(baseWhy))
+        if t.offsetOfId != nil { return Decision(category: .REFUND, why: .offset) }
+        if OFFSET_KINDS.contains(t.kind) { return plain }
         let linked = t.transferPeerId != nil
-        if book.isEmpty { return linked ? .TRANSFER : base }
+        if book.isEmpty { return linked ? Decision(category: .TRANSFER, why: .linked) : plain }
 
         let ownMine = book.isMine(t.accountLast4) || t.accountLast4 == nil
         let ownType = book.rootType(t.accountLast4)
@@ -390,7 +414,10 @@ enum AccountRules {
         }
         let isSelf = PAIR_KINDS.contains(t.kind) && ownMine &&
             (records.contains { book.isSelf($0.counterparty) } || book.isSelf(t.counterparty))
-        if peerIsSomeoneElse { return base }
+        if peerIsSomeoneElse { return plain }
+        // Why `target` is known.
+        let via: Decision.Why = peer != nil ? .linked : .namedAccount
+        func said(_ c: Category, _ why: Decision.Why, _ other: Account? = nil) -> Decision { Decision(category: c, why: why, target: other) }
 
         switch t.direction {
         case .DEBIT:
@@ -402,38 +429,39 @@ enum AccountRules {
             // "Rs.5000 debited from A/c XX1234 towards Credit Card XX4002": parsers read the card's
             // digits, but the money left your bank account.
             if ownType == .CREDIT_CARD && peer == nil && PAIR_KINDS.contains(t.kind) &&
-                namedBankAccount(records.map(\.raw), own: t.accountLast4, book: book) != nil { return .CARD_BILL }
+                namedBankAccount(records.map(\.raw), own: t.accountLast4, book: book) != nil { return said(.CARD_BILL, .namedAccount, book.root(t.accountLast4)) }
             if let tt = target?.type, !fromCard {
                 switch tt {
-                case .CREDIT_CARD: return .CARD_BILL
-                case .LOAN: return .EMI
-                case .WALLET, .MEAL_CARD: return .WALLET
-                default: return .TRANSFER
+                case .CREDIT_CARD: return said(.CARD_BILL, via, target)
+                case .LOAN: return said(.EMI, via, target)
+                case .WALLET, .MEAL_CARD: return said(.WALLET, via, target)
+                default: return said(.TRANSFER, via, target)
                 }
             }
-            if linked { return .TRANSFER }
+            if linked { return said(.TRANSFER, .linked, target) }
             if ownType != .CREDIT_CARD && peer == nil && ownMine && ownHoldsMoney && t.kind == .PAYMENT && !book.mineCreditCards.isEmpty &&
                 ((t.channel != .CARD && looksLikeCardBill(t, records: records, book: book)) ||
-                 records.contains { $0.source != .STATEMENT && TO_CARD_BILL.contains($0.raw) }) { return .CARD_BILL }
-            if isSelf && !fromCard { return .TRANSFER }
-            if ownType == .MEAL_CARD && base == .OTHER { return .FOOD }
-            return base
+                 records.contains { $0.source != .STATEMENT && TO_CARD_BILL.contains($0.raw) }) { return said(.CARD_BILL, .cardBillWords) }
+            if isSelf && !fromCard { return said(.TRANSFER, .selfId) }
+            if ownType == .MEAL_CARD && base == .OTHER { return said(.FOOD, .mealCard) }
+            return plain
         case .CREDIT:
             switch ownType {
             case .CREDIT_CARD?:
                 // The card's own "payment received" is not income. A guessed card type (a bank
                 // account may share the last four digits) only converts card-like credits.
                 let sure = book.root(t.accountLast4)?.typeSetByUser == true || t.channel == .CARD || t.kind == .BILL_PAYMENT
-                if (base == .INCOME && sure) || linked || target != nil { return .CARD_BILL }
+                if (base == .INCOME && sure) || linked || target != nil { return said(.CARD_BILL, target != nil ? via : .accountType, target) }
             case .LOAN?:
-                if base == .INCOME || linked || target != nil { return .EMI }
+                if base == .INCOME || linked || target != nil { return said(.EMI, .accountType, target) }
             case .MEAL_CARD?:
                 // Employer loads are a benefit, not income.
-                if base == .INCOME { return linked || target != nil ? .TRANSFER : .WALLET }
+                if base == .INCOME { return said(linked || target != nil ? .TRANSFER : .WALLET, .accountType, target) }
             default: break
             }
-            if linked || target != nil || isSelf { return .TRANSFER }
-            return base
+            if linked || target != nil { return said(.TRANSFER, linked ? .linked : .namedAccount, target) }
+            if isSelf { return said(.TRANSFER, .selfId) }
+            return plain
         }
     }
 

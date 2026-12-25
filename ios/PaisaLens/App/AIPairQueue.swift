@@ -12,8 +12,10 @@ final class AIPairQueue: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation = 0
 
-    static func key(_ review: ReviewEntity, _ repo: Repository) -> String {
-        [review.otherTxnId, review.txnId].map { repo.records(of: $0).map(\.p.rawHash).sorted().joined(separator: "+") }.sorted().joined(separator: "|")
+    static func key(_ review: ReviewEntity, _ repo: Repository) -> String { key(review.otherTxnId, review.txnId, repo) }
+
+    static func key(_ a: Int64, _ b: Int64, _ repo: Repository) -> String {
+        [a, b].map { repo.records(of: $0).map(\.p.rawHash).sorted().joined(separator: "+") }.sorted().joined(separator: "|")
     }
 
     static func side(_ txnId: Int64, _ repo: Repository) -> PairSide? {
@@ -26,6 +28,22 @@ final class AIPairQueue: ObservableObject {
 
     func hint(_ review: ReviewEntity, _ repo: Repository) -> AIPairHint? {
         hints.isEmpty ? nil : hints[Self.key(review, repo)]
+    }
+
+    /// The hint for any two transactions (the per-transaction check).
+    func hint(_ a: Int64, _ b: Int64, _ repo: Repository) -> AIPairHint? {
+        hints.isEmpty ? nil : hints[Self.key(a, b, repo)]
+    }
+
+    /// Asks about one pair that has no question yet. Answered pairs aren't asked again.
+    func ask(_ a: Int64, _ b: Int64, _ repo: Repository, reader: MessageReader) async {
+        let key = Self.key(a, b, repo)
+        guard reader.isAvailable(), !asked.contains(key), let x = Self.side(a, repo), let y = Self.side(b, repo) else { return }
+        asked.insert(key)
+        let g = generation
+        // The error may quote the prompt: nothing is logged.
+        let answer = try? await reader.compare(x, y)
+        if generation == g, let o = answer ?? nil { hints[key] = AIPairHint(o, x, y) }
     }
 
     /// Starts on the questions not asked yet; a run in progress picks up new ones itself.

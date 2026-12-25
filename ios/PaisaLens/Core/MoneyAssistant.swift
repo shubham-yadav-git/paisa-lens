@@ -159,8 +159,7 @@ enum Cards {
             let sorted = list.sorted { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
             // A later "is due" reminder for the same due date is the same bill: keep the first one,
             // so payments made between the two still count.
-            let latest = sorted.last { $0.type == .STATEMENT }
-            let statement = latest.flatMap { l in l.dueDate == nil ? l : sorted.first { $0.type == .STATEMENT && $0.dueDate == l.dueDate } }
+            let statement = billStatement(sorted)
             let issuer = sorted.last { $0.issuer != CardAlerts.UNKNOWN_ISSUER }?.issuer ?? CardAlerts.UNKNOWN_ISSUER
             let credit = sorted.last { $0.type == .CREDIT_LIMIT }?.amountPaise
             let avail = sorted.last { $0.type == .LIMIT }?.amountPaise
@@ -189,6 +188,13 @@ enum Cards {
     private static func sortKey(_ c: CardSummary) -> Int {
         if c.status != .paid, c.remainingPaise > 0, let d = c.daysLeft { return d }
         return Int.max
+    }
+
+    /// The current bill among one card's events: the latest statement, or the first one for its due date.
+    static func billStatement(_ events: [CardEvent]) -> CardEvent? {
+        let sorted = events.sorted { $0.timestamp != $1.timestamp ? $0.timestamp < $1.timestamp : $0.id < $1.id }
+        guard let latest = sorted.last(where: { $0.type == .STATEMENT }) else { return nil }
+        return latest.dueDate == nil ? latest : sorted.first { $0.type == .STATEMENT && $0.dueDate == latest.dueDate }
     }
 
     /// Paid ≥ total → Paid (a ₹0 statement is Paid); some payment → Partly paid; else Due.

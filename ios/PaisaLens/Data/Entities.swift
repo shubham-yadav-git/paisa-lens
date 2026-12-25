@@ -46,6 +46,17 @@ struct RecordEntity: Codable, Equatable, Identifiable {
     }
 }
 
+/// Why a record joined the others of its transaction, recorded at merge time (table `merge_reasons`,
+/// backup key "mergeReasons"; docs/specs/explain-transaction.md). One row per joined record.
+struct MergeReason: Codable, Equatable {
+    /// The joined record's rawHash.
+    var recordHash: String
+    /// The rawHash of the record that showed it was the same payment.
+    var withHash: String?
+    var code: Matcher.MergeCode
+    var createdAt: Int64
+}
+
 /// "Are these the same payment?" / "Is this a transfer between your accounts?"
 struct ReviewEntity: Codable, Equatable, Identifiable {
     var id: Int64

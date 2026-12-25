@@ -15,15 +15,15 @@ final class SQLiteStore {
 
     /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
     static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                         "reconciliations", "statement_imports", "ai_records", "merchant_aliases"]
+                         "reconciliations", "statement_imports", "ai_records", "merchant_aliases", "merge_reasons"]
     private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                                                    "reconciliations", "statement_imports", "ai_records", "merchant_aliases"]
+                                                    "reconciliations", "statement_imports", "ai_records", "merchant_aliases", "merge_reasons"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
     /// 2: + dismissals, deleted_hashes (dismiss-delete spec). 3: + accounts, self_ids (my-accounts spec).
     /// 4: + reconciliations, statement_imports (reconciliation spec). 5: + ai_records (on-device AI spec).
-    /// 6: + merchant_aliases (smarter-duplicates spec).
-    static let schemaVersion: Int32 = 6
+    /// 6: + merchant_aliases (smarter-duplicates spec). 7: + merge_reasons (explain-transaction spec).
+    static let schemaVersion: Int32 = 7
 
     init(url: URL) throws {
         self.url = url
@@ -125,6 +125,15 @@ final class SQLiteStore {
                         amountPaise INTEGER NOT NULL DEFAULT 0,
                         day INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY(a, b))
+                    """)
+            }
+            if v < 7 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS merge_reasons (
+                        rawHash TEXT PRIMARY KEY NOT NULL,
+                        withHash TEXT,
+                        code TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL)
                     """)
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
@@ -479,6 +488,46 @@ final class SQLiteStore {
         sqlite3_bind_int(st, 4, p.same ? 1 : 0)
         sqlite3_bind_int64(st, 5, p.amountPaise)
         sqlite3_bind_int64(st, 6, p.day)
+        try step(st)
+    }
+
+    // MARK: merge_reasons
+
+    func putMergeReason(_ r: MergeReason) throws {
+        let st = try prepare("INSERT OR REPLACE INTO merge_reasons (rawHash, withHash, code, createdAt) VALUES (?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, r.recordHash)
+        bindText(st, 2, r.withHash)
+        bindText(st, 3, r.code.rawValue)
+        sqlite3_bind_int64(st, 4, r.createdAt)
+        try step(st)
+    }
+
+    func deleteMergeReason(_ hash: String) throws {
+        let st = try prepare("DELETE FROM merge_reasons WHERE rawHash = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, hash)
+        try step(st)
+    }
+
+    func allMergeReasons() throws -> [MergeReason] {
+        let st = try prepare("SELECT rawHash, withHash, code, createdAt FROM merge_reasons ORDER BY rawHash")
+        defer { sqlite3_finalize(st) }
+        func text(_ i: Int32) -> String? { sqlite3_column_type(st, i) == SQLITE_NULL ? nil : sqlite3_column_text(st, i).map { String(cString: $0) } }
+        var out: [MergeReason] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            // A code from a newer app version is skipped, not fatal (the reason is worked out again).
+            guard let h = text(0), let code = text(2).flatMap(Matcher.MergeCode.init(rawValue:)) else { continue }
+            out.append(MergeReason(recordHash: h, withHash: text(1), code: code, createdAt: sqlite3_column_int64(st, 3)))
+        }
+        return out
+    }
+
+    func deleteMerchantPair(_ k: MerchantPair.Key) throws {
+        let st = try prepare("DELETE FROM merchant_aliases WHERE a = ? AND b = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, k.a)
+        bindText(st, 2, k.b)
         try step(st)
     }
 

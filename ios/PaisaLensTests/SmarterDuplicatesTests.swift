@@ -306,7 +306,7 @@ final class SmarterDuplicatesTests: XCTestCase {
         }
         do {
             let s = try SQLiteStore(url: url)
-            XCTAssertEqual(try s.userVersion(), 6)
+            XCTAssertEqual(try s.userVersion(), 7)
             let repo = try Repository(store: s, zone: zone)
             repo.ingest(sms("SHARMA STORES"))
             repo.ingest(row("UPI-SS RETAIL-PAYMENT"))

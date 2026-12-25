@@ -280,8 +280,8 @@ final class OnDeviceAITests: XCTestCase {
             sqlite3_close(db)
 
             let store = try SQLiteStore(url: dbURL)
-            XCTAssertEqual(try store.userVersion(), 6)
-            XCTAssertEqual(SQLiteStore.schemaVersion, 6)
+            XCTAssertEqual(try store.userVersion(), 7)
+            XCTAssertEqual(SQLiteStore.schemaVersion, 7)
             let repo = try Repository(store: store, zone: zone)
             XCTAssertEqual(repo.txns.count, 1, "from \(from)")
             if from == 4 { XCTAssertNotNil(repo.reconciled("acct:1234")) }

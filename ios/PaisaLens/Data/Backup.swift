@@ -93,6 +93,8 @@ enum Backup {
             "aiRecords": s.aiRecords.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] },
             // Smarter-duplicates spec: learned merchant pairs (same key on Android; absent → empty).
             "merchantAliases": s.merchantPairs.map { ["a": $0.a, "b": $0.b, "t": $0.createdAt, "s": $0.same ? 1 : 0, "p": $0.amountPaise, "d": $0.day] },
+            // Explain-transaction spec: why records were combined (same key on Android; absent → empty).
+            "mergeReasons": s.mergeReasons.map { ["h": $0.recordHash, "w": n($0.withHash), "c": $0.code.rawValue, "t": $0.createdAt] },
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -172,9 +174,14 @@ enum Backup {
             return MerchantPair(a: a, b: b, createdAt: i64(o, "t") ?? 0, same: o["s"] == nil || bool(o, "s"),
                                 amountPaise: i64(o, "p") ?? 0, day: i64(o, "d") ?? 0)
         }
+        let reasons = objs("mergeReasons").compactMap { o -> MergeReason? in
+            guard let h = str(o, "h"), let code = str(o, "c").flatMap(Matcher.MergeCode.init(rawValue:)) else { return nil }
+            return MergeReason(recordHash: h, withHash: str(o, "w"), code: code, createdAt: i64(o, "t") ?? 0)
+        }
         return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
                                    dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds,
-                                   reconciliations: recons, statementImports: imports, aiRecords: ai, merchantPairs: pairs)
+                                   reconciliations: recons, statementImports: imports, aiRecords: ai, merchantPairs: pairs,
+                                   mergeReasons: reasons)
     }
 
     @MainActor

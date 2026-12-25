@@ -38,6 +38,8 @@ final class Repository: ObservableObject {
     private(set) var aiRecords: [String: Int64] = [:]
     /// Merchant pairs the user's answers taught (same or different), by sorted keys.
     private(set) var merchantPairs: [MerchantPair.Key: MerchantPair] = [:]
+    /// Why records were combined, by the joined record's rawHash.
+    private(set) var mergeReasons: [String: MergeReason] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -70,6 +72,7 @@ final class Repository: ObservableObject {
         reconCleared = try s.value(Self.RECON_CLEARED_KEY, as: [String: Int64].self) ?? [:]
         aiRecords = try s.allAIRecords()
         merchantPairs = Dictionary(try s.allMerchantPairs().map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        mergeReasons = Dictionary(try s.allMergeReasons().map { ($0.recordHash, $0) }, uniquingKeysWith: { a, _ in a })
         bookCache = nil
         let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
         dismissals = [:]
@@ -106,6 +109,7 @@ final class Repository: ObservableObject {
     private var dirtyRecon: [String: Reconciliation] = [:], dirtyStmt = Set<Int64>(), dirtyReconKV = false
     private var dirtyAI = Set<String>()
     private var dirtyPairs = Set<MerchantPair.Key>()
+    private var dirtyReasons = Set<String>()
     /// (last4, day) of transactions whose money changed while marks exist: cleared at the end of the write.
     private var reconTouched: [(String, Int64)] = []
     /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
@@ -244,6 +248,9 @@ final class Repository: ObservableObject {
     }
 
     #if DEBUG
+    /// Tests: a database from before merge reasons were recorded.
+    func forgetMergeReasons() { write { for h in Array(mergeReasons.keys) { removeReason(h) } } }
+
     /// Tests: the indexes agree with a full scan.
     func indexesConsistent() -> Bool {
         var byTxn: [Int64: Set<Int64>] = [:], hashes: [String: Int] = [:], byAmount: [Int64: Set<Int64>] = [:]
@@ -286,7 +293,8 @@ final class Repository: ObservableObject {
                     }
                     for id in dirtyStmt { if let x = statementImports[id] { try s.putStatementImport(x) } else { try s.deleteStatementImport(id) } }
                     for h in dirtyAI { if let t = aiRecords[h] { try s.putAIRecord(h, createdAt: t) } else { try s.deleteAIRecord(h) } }
-                    for k in dirtyPairs { if let p = merchantPairs[k] { try s.putMerchantPair(p) } }
+                    for k in dirtyPairs { if let p = merchantPairs[k] { try s.putMerchantPair(p) } else { try s.deleteMerchantPair(k) } }
+                    for h in dirtyReasons { if let x = mergeReasons[h] { try s.putMergeReason(x) } else { try s.deleteMergeReason(h) } }
                     if dirtyReconKV { try s.setValue(Self.RECON_KEPT_KEY, reconKept.sorted()); try s.setValue(Self.RECON_CLEARED_KEY, reconCleared) }
                 }
             } catch {
@@ -295,7 +303,7 @@ final class Repository: ObservableObject {
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
         dirtyDismissal = []; dirtyDeletedHash = []; dirtyAccount = []; dirtySelfId = []; dirtyRulesVersion = false
-        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []; dirtyPairs = []
+        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []; dirtyPairs = []; dirtyReasons = []
         // Names (most frequent bank) may have changed; the book is rebuilt on next use.
         bookCache = nil
         version += 1
@@ -401,6 +409,10 @@ final class Repository: ObservableObject {
         case .duplicate: return .DUPLICATE
         case .new: _ = newTxn(record); return .ADDED
         case .merge(let txnId, _):
+            if let c = cands.first(where: { $0.txnId == txnId }) {
+                let why = Matcher.mergeReason(record, c, book: book, evidence: evidence)
+                putReason(MergeReason(recordHash: record.rawHash, withHash: why.with?.rawHash, code: why.code, createdAt: Clock.nowMs()))
+            }
             putRec(.from(id: max(maxRecId, recFloor) + 1, txnId: txnId, record))
             refresh(txnId)
             return .MERGED
@@ -660,6 +672,10 @@ final class Repository: ObservableObject {
             let old = r.txnId
             if records(of: old).count < 2 { return }
             let p = r.p
+            // The moved record's reason goes. If it had none, it was the one the others joined:
+            // one of them takes that place.
+            if mergeReasons[p.rawHash] != nil { removeReason(p.rawHash) }
+            else if let next = records(of: old).first(where: { mergeReasons[$0.p.rawHash]?.withHash == p.rawHash }) { removeReason(next.p.rawHash) }
             let id = max(maxTxnId, txnFloor) + 1
             var nt = TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
                                timestamp: p.timestamp, counterparty: p.counterparty, category: .OTHER,
@@ -684,7 +700,7 @@ final class Repository: ObservableObject {
                     for id in [a.id, b.id] { if var t = txns[id] { t.category = autoCategory(t); putTxn(t) } }
                 } else {
                     learn(a, b, same: true)
-                    mergeLocked(keep: a.id, gone: b.id)
+                    mergeLocked(keep: a.id, gone: b.id, why: .confirmed)
                 }
             } else if !accept && !review.asTransfer, let a = txns[review.otherTxnId], let b = txns[review.txnId] {
                 learn(a, b, same: false)
@@ -790,8 +806,9 @@ final class Repository: ObservableObject {
 
     /// One payment: `gone`'s records move to `keep`, with the user's note, category, exclusion and
     /// links that only `gone` had.
-    private func mergeLocked(keep: Int64, gone: Int64) {
+    private func mergeLocked(keep: Int64, gone: Int64, why: Matcher.MergeCode? = nil) {
         guard keep != gone, var k = txns[keep], let g = txns[gone] else { return }
+        recordMerge(keep: keep, gone: gone, why: why)
         for var r in records(of: gone) { r.txnId = keep; putRec(r) }
         k.note = k.note ?? g.note
         if g.categoryLocked && !k.categoryLocked { k.category = g.category; k.categoryLocked = true }
@@ -820,6 +837,18 @@ final class Repository: ObservableObject {
         }
     }
 
+    private func putReason(_ r: MergeReason) { mergeReasons[r.recordHash] = r; dirtyReasons.insert(r.recordHash) }
+    private func removeReason(_ hash: String) { if mergeReasons[hash] != nil { mergeReasons[hash] = nil; dirtyReasons.insert(hash) } }
+
+    /// The reason for two transactions becoming one, on the record of `gone` that has none yet (the
+    /// others there already say why they joined). `why` nil: from the matcher's rules.
+    private func recordMerge(keep: Int64, gone: Int64, why: Matcher.MergeCode?) {
+        let moved = records(of: gone)
+        guard let r = (moved.first { mergeReasons[$0.p.rawHash] == nil } ?? moved.first)?.p, let c = candidate(keep), !c.records.isEmpty else { return }
+        let found = Matcher.mergeReason(r, c, book: book, evidence: duplicateEvidence)
+        putReason(MergeReason(recordHash: r.rawHash, withHash: found.with?.rawHash, code: why ?? found.code, createdAt: Clock.nowMs()))
+    }
+
     struct ScanResult {
         /// New questions.
         let found: Int
@@ -835,6 +864,12 @@ final class Repository: ObservableObject {
         fileprivate let records: [RecordEntity]
         fileprivate let reviews: [ReviewEntity]
         fileprivate let pairs: [(keep: Int64, gone: Int64)]
+        /// Merge reasons and learned merchant pairs as they were (nil: there was none).
+        fileprivate var reasons: [String: MergeReason?] = [:]
+        fileprivate var learned: [MerchantPair.Key: MerchantPair?] = [:]
+        /// The scan's pairs are not asked about again after Undo; the user's own "combine" leaves
+        /// everything exactly as it was.
+        fileprivate var keepSeparate = true
     }
 
     /// "Check for duplicates": the rules run again across stored transactions (same account, ±1 day,
@@ -861,12 +896,8 @@ final class Repository: ObservableObject {
                     for y in list.dropFirst(i + 1) {
                         if y.timestamp - x.timestamp > 3 * 86_400_000 { break }
                         let (old, new) = x.id < y.id ? (x, y) : (y, x)
-                        if old.direction != new.direction || asked.contains(AccountRules.PairKey(old.id, new.id)) { continue }
-                        // Two sides of a transfer or a refund pair are already explained.
-                        if old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id { continue }
-                        guard let c = cand(old.id), let d = cand(new.id) else { continue }
-                        // Reconciliation adjustments are never matched.
-                        if (c.records + d.records).contains(where: { $0.source == .MANUAL && $0.raw == Reconcile.ADJUSTMENT_NOTE }) { continue }
+                        if asked.contains(AccountRules.PairKey(old.id, new.id)) { continue }
+                        guard let c = cand(old.id), let d = cand(new.id), neverPaired(old, new, c, d) == nil else { continue }
                         switch Matcher.compare(c, d, zone: zone, book: b, evidence: evidence) {
                         case .distinct: continue
                         case .proven: found.append((old.id, new.id, true, Matcher.PROVEN, y.timestamp - x.timestamp))
@@ -882,17 +913,18 @@ final class Repository: ObservableObject {
             var asks = 0
             var merges: [(keep: Int64, gone: Int64)] = []
             var before: [TxnEntity] = [], beforeRecs: [RecordEntity] = [], beforeRevs: [ReviewEntity] = []
+            var beforeReasons: [String: MergeReason?] = [:]
             // Best first, closest in time first: one-to-one.
             for f in found.sorted(by: { ($0.proven ? 0 : 1, -$0.score, $0.gap, $0.a, $0.b) < ($1.proven ? 0 : 1, -$1.score, $1.gap, $1.a, $1.b) }) {
                 guard !used.contains(f.a), !used.contains(f.b), let x = txns[f.a], let y = txns[f.b] else { continue }
                 used.insert(f.a); used.insert(f.b)
                 if f.proven && partners[f.a] == 1 && partners[f.b] == 1 && !(edited(x) && edited(y)) {
                     let (keep, gone) = edited(y) ? (y, x) : (x, y)
-                    let touched = Set([keep.id, gone.id, gone.transferPeerId].compactMap { $0 })
-                        .union(txns.values.filter { $0.offsetOfId == gone.id }.map(\.id))
-                    before += touched.sorted().compactMap { txns[$0] }
-                    beforeRecs += records(of: keep.id) + records(of: gone.id)
-                    beforeRevs += reviews.values.filter { [keep.id, gone.id].contains($0.txnId) || [keep.id, gone.id].contains($0.otherTxnId) }
+                    let was = beforeMerge(keep: keep.id, gone: gone.id)
+                    before += was.txns
+                    beforeRecs += was.records
+                    beforeRevs += was.reviews
+                    beforeReasons.merge(was.reasons) { a, _ in a }
                     merges.append((keep.id, gone.id))
                     mergeLocked(keep: keep.id, gone: gone.id)
                 } else {
@@ -901,7 +933,8 @@ final class Repository: ObservableObject {
                 }
             }
             if !merges.isEmpty { _ = applyRulesLocked(scope: merges.map(\.keep)) }
-            let undo = merges.isEmpty ? nil : MergeUndo(generation: generation, txns: before, records: beforeRecs, reviews: beforeRevs, pairs: merges)
+            let undo = merges.isEmpty ? nil : MergeUndo(generation: generation, txns: before, records: beforeRecs, reviews: beforeRevs, pairs: merges,
+                                                        reasons: beforeReasons)
             return ScanResult(found: asks, merged: merges.count, undo: undo)
         }
     }
@@ -914,9 +947,109 @@ final class Repository: ObservableObject {
             for t in u.txns { putTxn(t) }
             for r in u.records { putRec(r) }
             for rv in u.reviews { putRev(rv) }
-            for p in u.pairs { putResolvedReview(p.keep, p.gone) }
+            for (h, x) in u.reasons { mergeReasons[h] = x; dirtyReasons.insert(h) }
+            for (k, x) in u.learned { merchantPairs[k] = x; dirtyPairs.insert(k) }
+            if u.keepSeparate { for p in u.pairs { putResolvedReview(p.keep, p.gone) } }
         }
         return true
+    }
+
+    /// Pairs the duplicate logic leaves alone whatever the records say.
+    private func neverPaired(_ old: TxnEntity, _ new: TxnEntity, _ c: Matcher.Candidate, _ d: Matcher.Candidate) -> Matcher.RuledOut? {
+        if old.direction != new.direction { return .direction }
+        // Two sides of a transfer or a refund pair are already explained.
+        if old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id { return .linked }
+        // Reconciliation adjustments are never matched.
+        if (c.records + d.records).contains(where: { $0.source == .MANUAL && $0.raw == Reconcile.ADJUSTMENT_NOTE }) { return .adjustment }
+        return nil
+    }
+
+    private func beforeMerge(keep: Int64, gone: Int64) -> (txns: [TxnEntity], records: [RecordEntity], reviews: [ReviewEntity], reasons: [String: MergeReason?]) {
+        let peers = [txns[keep]?.transferPeerId, txns[gone]?.transferPeerId]
+        let touched = Set(([keep, gone] + peers).compactMap { $0 })
+            .union(txns.values.filter { $0.offsetOfId == gone }.map(\.id))
+        let recs = records(of: keep) + records(of: gone)
+        let revs = reviews.values.filter { [keep, gone].contains($0.txnId) || [keep, gone].contains($0.otherTxnId) }
+        let reasons = Dictionary(recs.map { ($0.p.rawHash, mergeReasons[$0.p.rawHash]) }, uniquingKeysWith: { a, _ in a })
+        return (touched.sorted().compactMap { txns[$0] }, recs, Array(revs), reasons)
+    }
+
+    // MARK: check one transaction (docs/specs/explain-transaction.md §2)
+
+    /// The "Check for duplicates" logic for one transaction. Changes nothing: proven pairs are
+    /// only labelled, the user decides.
+    func checkDuplicates(_ txnId: Int64, now: Int64 = Clock.nowMs()) -> DuplicateCheck {
+        var out = DuplicateCheck()
+        guard let t = txns[txnId], let mine = candidate(txnId) else { return out }
+        let words = ExplainWords(zone: zone, now: now)
+        let evidence = duplicateEvidence
+        let b = book
+        let day = Matcher.dayOf(t.timestamp, zone)
+        // ±3 days is the pool to explain; the matcher's own windows still decide.
+        let others = (txnIdsByAmount[t.amountPaise] ?? []).compactMap { txns[$0] }
+            .filter { $0.id != txnId && $0.direction == t.direction && abs(Matcher.dayOf($0.timestamp, zone) - day) <= 3 }
+            .sorted { (abs($0.timestamp - t.timestamp), $0.id) < (abs($1.timestamp - t.timestamp), $1.id) }
+        for o in others {
+            guard let theirs = candidate(o.id) else { continue }
+            // The scan's order: the older transaction first.
+            let (old, new, c, d) = t.id < o.id ? (t, o, mine, theirs) : (o, t, theirs, mine)
+            func ruledOut(_ why: [Matcher.RuledOut]) {
+                out.ruledOut.append(.init(otherId: o.id, text: Explain.ruledOutText(why, t, o, words: words)))
+            }
+            let pair = AccountRules.PairKey(t.id, o.id)
+            let asked = reviews.values.filter { AccountRules.PairKey($0.txnId, $0.otherTxnId) == pair }
+            if let open = asked.first(where: { !$0.resolved && !$0.asTransfer }) {
+                let e = Explain.evidence(c, d, proven: false, repo: self)
+                out.suspects.append(.init(otherId: o.id, proven: false, evidenceFor: e.pro, evidenceAgainst: e.con, reviewId: open.id))
+                continue
+            }
+            if let why = neverPaired(old, new, c, d) { ruledOut([why]); continue }
+            if !asked.isEmpty {
+                let said = d.records.contains { Matcher.knownDifferent($0, c, zone: zone, evidence: evidence) }
+                ruledOut([said ? .saidDifferent : .answered]); continue
+            }
+            let result = Matcher.compareExplained(c, d, zone: zone, book: b, evidence: evidence)
+            switch result.verdict {
+            case .distinct: ruledOut(result.why)
+            case .proven, .suspect:
+                let proven = result.verdict == .proven
+                let e = Explain.evidence(c, d, proven: proven, repo: self)
+                out.suspects.append(.init(otherId: o.id, proven: proven, evidenceFor: e.pro, evidenceAgainst: e.con))
+            }
+        }
+        return out
+    }
+
+    /// "Same payment — combine": learns the merchants and keeps `keep` (the one on screen).
+    func combine(keep: Int64, other: Int64) -> MergeUndo? {
+        guard keep != other, let k = txns[keep], let o = txns[other], k.direction == o.direction else { return nil }
+        return write {
+            let was = beforeMerge(keep: keep, gone: other)
+            let pairs = merchantPairs
+            learn(k, o, same: true)
+            var learned: [MerchantPair.Key: MerchantPair?] = [:]
+            for key in Set(pairs.keys).union(merchantPairs.keys) where pairs[key] != merchantPairs[key] { learned[key] = pairs[key] }
+            // Answered, for a pair that had been asked.
+            for var rv in reviews.values where !rv.resolved && AccountRules.PairKey(rv.txnId, rv.otherTxnId) == AccountRules.PairKey(keep, other) {
+                rv.resolved = true; putRev(rv)
+            }
+            mergeLocked(keep: keep, gone: other, why: .confirmed)
+            _ = applyRulesLocked(scope: [keep])
+            return MergeUndo(generation: generation, txns: was.txns, records: was.records, reviews: was.reviews, pairs: [(keep, other)],
+                             reasons: was.reasons, learned: learned, keepSeparate: false)
+        }
+    }
+
+    /// "Different payments": remembered, and the pair isn't asked about again.
+    func keepSeparate(_ a: Int64, _ b: Int64) {
+        guard a != b, let x = txns[min(a, b)], let y = txns[max(a, b)] else { return }
+        write {
+            learn(x, y, same: false)
+            let pair = AccountRules.PairKey(a, b)
+            let asked = reviews.values.filter { AccountRules.PairKey($0.txnId, $0.otherTxnId) == pair }
+            if asked.isEmpty { putResolvedReview(x.id, y.id) }
+            for var rv in asked where !rv.resolved { rv.resolved = true; putRev(rv) }
+        }
     }
 
     // MARK: card events
@@ -1008,6 +1141,8 @@ final class Repository: ObservableObject {
         let links: [LinkPatch]
         /// Tombstones this delete added (not ones that were already there).
         let hashes: [String]
+        /// The deleted records' merge reasons.
+        let reasons: [MergeReason]
         var count: Int { txns.count }
     }
 
@@ -1056,6 +1191,8 @@ final class Repository: ObservableObject {
                 }
                 removeRec(r.id)
             }
+            let why = recs.compactMap { mergeReasons[$0.p.rawHash] }
+            for x in why { removeReason(x.recordHash) }
             for t in gone {
                 let ps = recs.filter { $0.txnId == t.id }.map(\.p)
                 if let k = DeletedPayments.encode(amountPaise: t.amountPaise, direction: t.direction, kind: t.kind, timestamp: t.timestamp, records: ps),
@@ -1068,7 +1205,7 @@ final class Repository: ObservableObject {
             txnFloor = max(txnFloor, gone.map(\.id).max() ?? 0)
             recFloor = max(recFloor, recs.map(\.id).max() ?? 0)
             revFloor = max(revFloor, revs.map(\.id).max() ?? 0)
-            return DeletedTxns(generation: generation, txns: gone, records: recs, reviews: revs, links: links, hashes: added)
+            return DeletedTxns(generation: generation, txns: gone, records: recs, reviews: revs, links: links, hashes: added, reasons: why)
         }
     }
 
@@ -1089,6 +1226,7 @@ final class Repository: ObservableObject {
                 putTxn(t)
             }
             for h in d.hashes { deletedHashes[h] = nil; dirtyDeletedHash.insert(h) }
+            for x in d.reasons { putReason(x) }
         }
         return true
     }
@@ -1280,6 +1418,7 @@ final class Repository: ObservableObject {
         var statementImports: [StatementImport] = []
         var aiRecords: [String: Int64] = [:]
         var merchantPairs: [MerchantPair] = []
+        var mergeReasons: [MergeReason] = []
     }
 
     var snapshot: Snapshot {
@@ -1289,7 +1428,8 @@ final class Repository: ObservableObject {
                  accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value },
                  reconciliations: reconciliations.values.sorted { ($0.accountKey, $0.throughDay) < ($1.accountKey, $1.throughDay) },
                  statementImports: statementImports.values.sorted { $0.id < $1.id }, aiRecords: aiRecords,
-                 merchantPairs: merchantPairs.values.sorted { ($0.a, $0.b) < ($1.a, $1.b) })
+                 merchantPairs: merchantPairs.values.sorted { ($0.a, $0.b) < ($1.a, $1.b) },
+                 mergeReasons: mergeReasons.values.sorted { $0.recordHash < $1.recordHash })
     }
 
     /// Replaces all data (backup restore).
@@ -1297,12 +1437,13 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
         accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]; mergeReasons = [:]
         rebuildIndexes()
         resetSession()
         write {
             for p in s.merchantPairs { merchantPairs[p.key] = p; dirtyPairs.insert(p.key) }
             for (h, t) in s.aiRecords { aiRecords[h] = t; dirtyAI.insert(h) }
+            for x in s.mergeReasons { putReason(x) }
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
             for e in s.cardEvents { cardEvents[e.id] = e; dirtyCard.insert(e.id) }
@@ -1326,7 +1467,7 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         dismissals = [:]; deletedHashes = [:]; accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]; merchantPairs = [:]; mergeReasons = [:]
         rebuildIndexes()
         resetSession()
         version += 1

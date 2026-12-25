@@ -48,6 +48,23 @@ struct AppleMessageReader: MessageReader {
         return nil
     }
 
+    func summarize(lines: [String]) async throws -> String? {
+        #if canImport(FoundationModels)
+        if #available(iOS 26, *) {
+            guard case .available = SystemLanguageModel.default.availability else { return nil }
+            let session = LanguageModelSession(model: SystemLanguageModel.default, instructions: Self.summaryInstructions)
+            return try await session.respond(to: lines.map { "- \($0)" }.joined(separator: "\n")).content
+        }
+        #endif
+        return nil
+    }
+
+    static let summaryInstructions = """
+    You get facts about one transaction in a money app. Say in one or two short, plain sentences \
+    how the app treats it and why. Use only these facts. Copy amounts, dates and names exactly; \
+    never add, compute or round a number.
+    """
+
     static func describe(_ s: PairSide, _ name: String) -> String {
         let when = Clock.date(s.timestamp).formatted(date: .abbreviated, time: s.timeKnown ? .shortened : .omitted)
         return "Record \(name): \(Amounts.format(s.amountPaise)), \(when)\n\(s.text)"

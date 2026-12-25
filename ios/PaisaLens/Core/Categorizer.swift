@@ -92,23 +92,42 @@ enum Categorizer {
     private static let PERSON_NAME = Rx(#"^[A-Z][a-z]+(?: [A-Z][a-z]*\.?){1,3}$"#)
     private static let BUSINESS_WORD = Rx(#"\b(store|mart|shop|traders|enterprises|services|foods|ltd|pvt)\b"#, ignoreCase: true)
 
+    /// Where a category came from (the "Why this?" category line).
+    enum Why: Equatable {
+        /// The message's own kind: refund, card bill, wallet top-up, cash withdrawal.
+        case kind, transfer
+        /// The user set every payment of this merchant.
+        case override
+        /// Money in.
+        case credit
+        case noName
+        /// The merchant name matched a rule.
+        case rule
+        case person, unknown
+    }
+
     static func categorize(_ counterparty: String?, _ direction: Direction, _ kind: Kind, isTransfer: Bool = false,
                            overrides: [String: Category] = [:]) -> Category {
-        if isTransfer { return .TRANSFER }
+        explain(counterparty, direction, kind, isTransfer: isTransfer, overrides: overrides).category
+    }
+
+    static func explain(_ counterparty: String?, _ direction: Direction, _ kind: Kind, isTransfer: Bool = false,
+                        overrides: [String: Category] = [:]) -> (category: Category, why: Why) {
+        if isTransfer { return (.TRANSFER, .transfer) }
         switch kind {
-        case .REFUND, .REVERSAL, .CASHBACK: return .REFUND
-        case .BILL_PAYMENT: return .CARD_BILL
-        case .WALLET_TOPUP: return .WALLET
-        case .CASH_WITHDRAWAL: return .CASH
+        case .REFUND, .REVERSAL, .CASHBACK: return (.REFUND, .kind)
+        case .BILL_PAYMENT: return (.CARD_BILL, .kind)
+        case .WALLET_TOPUP: return (.WALLET, .kind)
+        case .CASH_WITHDRAWAL: return (.CASH, .kind)
         default: break
         }
         let name = counterparty?.trimmed ?? ""
-        if !name.isEmpty, let o = overrides[Similarity.key(name)] { return o }
-        if direction == .CREDIT { return .INCOME }
-        if name.isEmpty { return .OTHER }
-        if let r = RULES.first(where: { $0.1.contains(name) }) { return r.0 }
-        if PERSONAL_VPA.matches(name) || (PERSON_NAME.matches(name) && !BUSINESS_WORD.contains(name)) { return .PEOPLE }
-        return .OTHER
+        if !name.isEmpty, let o = overrides[Similarity.key(name)] { return (o, .override) }
+        if direction == .CREDIT { return (.INCOME, .credit) }
+        if name.isEmpty { return (.OTHER, .noName) }
+        if let r = RULES.first(where: { $0.1.contains(name) }) { return (r.0, .rule) }
+        if PERSONAL_VPA.matches(name) || (PERSON_NAME.matches(name) && !BUSINESS_WORD.contains(name)) { return (.PEOPLE, .person) }
+        return (.OTHER, .unknown)
     }
 
     private static let TRAILING_DIGITS = Rx(#"\d+$"#)

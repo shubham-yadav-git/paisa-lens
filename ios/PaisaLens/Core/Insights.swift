@@ -20,6 +20,24 @@ struct TxnView: Equatable {
     var accountName: String? = nil
 
     var counts: Bool { !excluded && !notMine && kind != .FAILED }
+
+    /// How summaries treat this row, with the reason when it is in no total.
+    enum Counting: Equatable {
+        case spending, income, refund
+        case failed, notMine, excluded
+        /// Counted, but its category is neither spending, income nor a refund (transfer, card bill, …).
+        case outside(Category)
+    }
+    var counting: Counting {
+        // Failed first: "Mark as failed" also excludes.
+        if kind == .FAILED { return .failed }
+        if notMine { return .notMine }
+        if excluded { return .excluded }
+        if isSpend { return .spending }
+        if isRefund { return .refund }
+        if isIncome { return .income }
+        return .outside(category)
+    }
     var isSpend: Bool { counts && direction == .DEBIT && category.isSpending }
     var isRefund: Bool { counts && direction == .CREDIT && category == .REFUND }
     var isIncome: Bool { counts && direction == .CREDIT && category == .INCOME }
