@@ -88,4 +88,42 @@ class PdfTextTest {
         assertEquals(text, listOf(450_00L, 85_000_00L, 1_550_00L), rep.records.map { it.amountPaise })
         assertEquals(text, listOf(Direction.DEBIT, Direction.CREDIT, Direction.DEBIT), rep.records.map { it.direction })
     }
+
+    /** Every bank layout in testdata/pdf-statements.json, drawn column by column into a real PDF and read back. */
+    @Test fun everyBankLayoutAsColumnWisePdf() {
+        var dir: java.io.File? = java.io.File("").absoluteFile
+        while (dir != null && !java.io.File(dir, "testdata/pdf-statements.json").exists()) dir = dir.parentFile
+        val cases = org.json.JSONObject(java.io.File(dir!!, "testdata/pdf-statements.json").readText()).getJSONArray("cases")
+        val zone = ZoneId.of("Asia/Kolkata")
+        val failures = mutableListOf<String>()
+        val font = PDType1Font.HELVETICA
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val rows = c.getString("text").split("\n").map { r -> r.split("  ").filter { it.isNotEmpty() } }
+            val cols = rows.maxOf { it.size }
+            val size = 5.5f
+            val xs = mutableListOf(20f)
+            for (k in 0 until cols) {
+                val w = rows.mapNotNull { r -> r.getOrNull(k)?.let { font.getStringWidth(it) / 1000 * size } }.maxOrNull() ?: 10f
+                xs += xs[k] + w + 8f
+            }
+            val bytes = PDDocument().use { doc ->
+                val page = PDPage(com.tom_roush.pdfbox.pdmodel.common.PDRectangle(maxOf(612f, xs.last() + 20f), 792f)); doc.addPage(page)
+                PDPageContentStream(doc, page).use { cs ->
+                    for (k in 0 until cols) for ((r, row) in rows.withIndex()) {
+                        val cell = row.getOrNull(k) ?: continue
+                        cs.beginText(); cs.setFont(font, size); cs.newLineAtOffset(xs[k], 760f - r * 14f); cs.showText(cell); cs.endText()
+                    }
+                }
+                ByteArrayOutputStream().also { doc.save(it) }.toByteArray()
+            }
+            val text = (PdfText.extract(bytes, null) as PdfText.Result.Text).text
+            val rep = PdfStatementParser.parse("x.pdf", text, "1234", zone)
+            val exp = c.getJSONArray("expected")
+            val want = (0 until exp.length()).map { j -> exp.getJSONObject(j).let { "${it.getString("date")} ${it.getLong("amountPaise")} ${it.getString("direction")}" } }
+            val got = rep.records.map { "${java.time.Instant.ofEpochMilli(it.timestamp).atZone(zone).toLocalDate()} ${it.amountPaise} ${it.direction}" }
+            if (got != want) failures += "${c.getString("bank")}:\n  want $want\n  got  $got"
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
 }

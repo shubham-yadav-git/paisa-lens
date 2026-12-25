@@ -17,8 +17,8 @@ import java.util.Locale
  */
 object PdfStatementParser {
 
-    // An optional serial-number column ("1  01/12/2026 …", ICICI, Kotak) before the date.
-    private val LEAD_DATE = Regex("""^\s*(?:\d{1,4}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b""")
+    // An optional serial-number / transaction-id column ("1  01/12/2026 …" ICICI, "S83145670 01/12/2026" PNB) before the date.
+    private val LEAD_DATE = Regex("""^\s*(?:[A-Za-z]{0,3}\d{1,10}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b""")
     private val MONEY = Regex("""(?<![\w/.\-])(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*\(?(Dr|Cr|DR|CR|dr|cr)\)?)?(?![\w/])""")
     private val SECOND_DATE = Regex("""^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+""")
     private val CREDIT_HINT = Regex("""\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]""", RegexOption.IGNORE_CASE)
@@ -40,10 +40,21 @@ object PdfStatementParser {
         data class Row(val day: java.time.LocalDate, var rest: String)
         val rows = mutableListOf<Row>()
         var opening: Long? = null
-        for (line in lines) {
+        var summaryOpening: Long? = null
+        for ((li, line) in lines.withIndex()) {
             if (OPENING.containsMatchIn(line)) {
                 val v = MONEY.findAll(line).lastOrNull()?.let { StatementImporter.money(it.groupValues[1]) }
-                if (v != null) { if (opening == null && rows.isEmpty()) opening = kotlin.math.abs(v); continue }
+                if (v != null) {
+                    if (rows.isEmpty()) { if (opening == null) opening = kotlin.math.abs(v) }
+                    else if (summaryOpening == null) summaryOpening = kotlin.math.abs(v)
+                    continue
+                }
+                // A summary heading ("Opening Balance  Dr Count  Cr Count …", HDFC) with its figures on
+                // the next line: the first figure is the opening balance.
+                val next = lines.getOrNull(li + 1)
+                if (next != null && LEAD_DATE.find(next) == null) {
+                    MONEY.find(next)?.let { StatementImporter.money(it.groupValues[1]) }?.let { if (summaryOpening == null) summaryOpening = kotlin.math.abs(it) }
+                }
             }
             val m = LEAD_DATE.find(line)
             val day = m?.let { StatementImporter.parseDate(it.groupValues[1]) }?.toLocalDate()
@@ -67,7 +78,9 @@ object PdfStatementParser {
             val first = amounts.firstOrNull()
             if (first == null) { skipped++; continue }
             val desc = rest.substring(0, first.range.first).trim()
-            val values = amounts.mapNotNull { m -> StatementImporter.money(m.groupValues[1])?.let { it to m.groupValues[2].lowercase() } }
+            var values = amounts.mapNotNull { m -> StatementImporter.money(m.groupValues[1])?.let { it to m.groupValues[2].lowercase() } }
+            // "0.00" in the empty withdrawal/deposit column (ICICI): not the amount.
+            if (values.size >= 3) values = values.dropLast(1).filter { it.first != 0L } + values.last()
             if (values.isEmpty()) { skipped++; continue }
             val amt = if (values.size >= 2) values[values.size - 2] else values[0]
             val balance = if (values.size >= 2) kotlin.math.abs(values.last().first) else null
@@ -89,7 +102,8 @@ object PdfStatementParser {
             return when (b) { prev - c.amount -> Direction.DEBIT; prev + c.amount -> Direction.CREDIT; else -> null }
         }
         val n = cands.size
-        val forward = (0 until n).map { i -> fromBalance(if (i == 0) opening else cands[i - 1].balance, cands[i]) }
+        val start = opening ?: summaryOpening
+        val forward = (0 until n).map { i -> fromBalance(if (i == 0) start else cands[i - 1].balance, cands[i]) }
         val backward = (0 until n).map { i -> fromBalance(if (i == n - 1) null else cands[i + 1].balance, cands[i]) }
         val chosen = if (backward.count { it != null } > forward.count { it != null }) backward else forward
         val anyBalance = cands.any { it.balance != null }

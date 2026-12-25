@@ -8,8 +8,8 @@ import Foundation
 /// is available the row is skipped and counted, never guessed.
 enum PdfStatementParser {
 
-    // An optional serial-number column ("1  01/12/2026 …", ICICI, Kotak) before the date.
-    private static let LEAD_DATE = Rx(#"^\s*(?:\d{1,4}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b"#)
+    // An optional serial-number / transaction-id column ("1  01/12/2026 …" ICICI, "S83145670 01/12/2026" PNB) before the date.
+    private static let LEAD_DATE = Rx(#"^\s*(?:[A-Za-z]{0,3}\d{1,10}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b"#)
     private static let MONEY = Rx(#"(?<![\w/.\-])(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*\(?(Dr|Cr|DR|CR|dr|cr)\)?)?(?![\w/])"#)
     private static let SECOND_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+"#)
     private static let CREDIT_HINT = Rx(#"\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]"#, ignoreCase: true)
@@ -22,10 +22,17 @@ enum PdfStatementParser {
         // Join continuation lines (narrations wrap) onto the row that started with a date.
         var rows: [(StatementImporter.Day, String)] = []
         var opening: Int64? = nil
-        for line in lines {
-            if OPENING.contains(line), let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) {
-                if opening == nil && rows.isEmpty { opening = abs(v) }
-                continue
+        var summaryOpening: Int64? = nil
+        for (li, line) in lines.enumerated() {
+            if OPENING.contains(line) {
+                if let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) {
+                    if rows.isEmpty { if opening == nil { opening = abs(v) } } else if summaryOpening == nil { summaryOpening = abs(v) }
+                    continue
+                }
+                // A summary heading ("Opening Balance  Dr Count  Cr Count …", HDFC) with its figures on
+                // the next line: the first figure is the opening balance.
+                if li + 1 < lines.count, LEAD_DATE.find(lines[li + 1]) == nil, let f = MONEY.findAll(lines[li + 1]).first,
+                   let v = StatementImporter.money(f.g(1)), summaryOpening == nil { summaryOpening = abs(v) }
             }
             if let m = LEAD_DATE.find(line), let day = StatementImporter.parseDate(m.g(1)) {
                 rows.append((day, String((line as NSString).substring(from: m.range.location + m.range.length)).trimmed))
@@ -46,7 +53,9 @@ enum PdfStatementParser {
             let amounts = MONEY.findAll(rest)
             guard let first = amounts.first else { skipped += 1; continue }
             let desc = (rest as NSString).substring(to: first.range.location).trimmed
-            let values = amounts.compactMap { m -> (Int64, String)? in StatementImporter.money(m.g(1)).map { ($0, m.g(2).lowercased()) } }
+            var values = amounts.compactMap { m -> (Int64, String)? in StatementImporter.money(m.g(1)).map { ($0, m.g(2).lowercased()) } }
+            // "0.00" in the empty withdrawal/deposit column (ICICI): not the amount.
+            if values.count >= 3 { values = values.dropLast().filter { $0.0 != 0 } + [values[values.count - 1]] }
             guard !values.isEmpty else { skipped += 1; continue }
             let amt = values.count >= 2 ? values[values.count - 2] : values[0]
             let balance: Int64? = values.count >= 2 ? abs(values[values.count - 1].0) : nil
@@ -66,7 +75,8 @@ enum PdfStatementParser {
             return nil
         }
         let n = cands.count
-        let forward = (0..<n).map { i in fromBalance(i == 0 ? opening : cands[i - 1].balance, cands[i]) }
+        let start = opening ?? summaryOpening
+        let forward = (0..<n).map { i in fromBalance(i == 0 ? start : cands[i - 1].balance, cands[i]) }
         let backward = (0..<n).map { i in fromBalance(i == n - 1 ? nil : cands[i + 1].balance, cands[i]) }
         let chosen = backward.compactMap { $0 }.count > forward.compactMap { $0 }.count ? backward : forward
         let anyBalance = cands.contains { $0.balance != nil }
