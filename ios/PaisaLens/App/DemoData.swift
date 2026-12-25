@@ -81,6 +81,38 @@ enum DemoData {
         repo.setBudget(.SHOPPING, 10_000_00)
     }
 
+    /// -PLDemoAccounts: nicknames, a family account marked not mine, a linked debit card, your name.
+    @MainActor
+    static func seedAccounts(_ repo: Repository) {
+        let now = Clock.nowMs()
+        func row(_ l4: String, type: AccountType? = nil, nickname: String? = nil, mine: Bool = true, linkedTo: String? = nil) -> AccountRow {
+            AccountRow(key: AccountKeys.key(l4), last4: l4, type: type, nickname: nickname, mine: mine, linkedTo: linkedTo.map(AccountKeys.key), createdAt: now)
+        }
+        repo.saveAccount(row("1234", nickname: "Salary account"))
+        repo.saveAccount(row("9876", nickname: "Rainy-day fund"))
+        repo.saveAccount(row("3321", nickname: "Mom's account", mine: false))
+        repo.saveAccount(row("5678", type: .DEBIT_CARD, linkedTo: "1234"))
+        repo.saveAccount(row("5566", nickname: "Axis Ace"))
+        repo.addSelfId(SelfId.make("SHUBHAM YADAV")!)
+        repo.addSelfId(SelfId.make("shubham@okhdfc")!)
+    }
+
+    /// -PLDemoBillPay: the Axis card's ₹31,200 bill paid from the bank through BillDesk, and the
+    /// card's "payment received" the next morning. Spending stays the same; the card shows Paid.
+    @MainActor
+    static func seedBillPayment(_ repo: Repository) {
+        let cal = Calendar.current
+        func at(_ daysAgo: Int, _ hour: Int) -> Int64 {
+            Clock.ms(cal.date(bySettingHour: hour, minute: 5, second: 0, of: cal.date(byAdding: .day, value: -daysAgo, to: Date())!)!)
+        }
+        for (sender, body, ts) in [
+            ("AD-HDFCBK", "Sent Rs.31200.00 From HDFC Bank A/C *1234 To BILLDESK On 24/12/26 Ref 436599990001", at(1, 9)),
+            ("AD-AXISBK", "Payment of INR 31,200.00 has been received towards your Axis Bank Credit Card XX5566. Thank you.", at(0, 7)),
+        ] {
+            if let r = SmsParser.parse(sender: sender, body: body, timestamp: ts).record { repo.ingest(r) }
+        }
+    }
+
     /// -PLDemoHidden: a few dismissals so the "Hidden …" rows and lists show.
     @MainActor
     static func seedHidden(_ repo: Repository) {

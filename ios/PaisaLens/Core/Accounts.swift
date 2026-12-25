@@ -268,6 +268,8 @@ struct AccountBook: Equatable {
     func isSelf(_ counterparty: String?) -> Bool {
         guard let cp = counterparty?.trimmed, !cp.isEmpty, !selfIds.isEmpty else { return false }
         if selfVPAs.contains(cp.lowercased()) { return true }
+        // A UPI ID only matches one of your UPI IDs: "shubham@ybl" may be someone else.
+        if cp.contains("@") { return false }
         let k = Similarity.key(cp)
         if k.isEmpty { return false }
         return selfNameKeys.contains { Self.similarKeys($0, k) >= 0.8 }
@@ -505,7 +507,7 @@ enum AccountRules {
     // MARK: statement import
 
     private static let STATEMENT_ACCOUNT = [
-        Rx(#"\b(?:a/?c|acct|account)\s*(?:no\.?|number|num|#)?\s*[:\-.]?\s*[x*\d\s\-]*?[x*]+\s?(\d{3,6})\b"#, ignoreCase: true),
+        Rx(#"\b(?:a/?c|acct|account)\s*(?:no\.?|number|num|#)?\s*[:\-.]?\s*[x*\d\s\-]*?[x*.…•]+\s?(\d{3,6})\b"#, ignoreCase: true),
         Rx(#"\b(?:a/?c|acct|account)\s*(?:no\.?|number|num|#)\s*[:\-.]?\s*(?:\.{2,}|…)?\s*(\d{6,20})\b"#, ignoreCase: true),
         Rx(#"[x*]{4,}\s?(\d{4})\b"#, ignoreCase: true),
     ]

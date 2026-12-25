@@ -164,7 +164,9 @@ struct TxnDayRows: View {
 
 struct TxnRow: View {
     let t: TxnEntity
+    @EnvironmentObject var repo: Repository
     var body: some View {
+        let notMine = repo.book.isNotMine(t.accountLast4)
         HStack(spacing: 12) {
             Text(t.category.emoji).font(.title3)
                 .frame(width: 40, height: 40)
@@ -175,12 +177,13 @@ struct TxnRow: View {
                     Text(t.category.label)
                     if t.kind != .PAYMENT && t.kind.label != t.category.label { Text("· \(t.kind.label)") }
                     if t.excluded { Text("· excluded") }
+                    if notMine { Text("· not mine") }
                 }.font(.caption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer()
             Text((t.direction == .CREDIT ? "+" : "") + Amounts.format(t.amountPaise))
                 .font(.subheadline.weight(.semibold)).monospacedDigit()
-                .foregroundStyle(t.direction == .CREDIT ? Brand.secondary : (t.kind == .FAILED || t.excluded ? Brand.muted : .primary))
+                .foregroundStyle(t.direction == .CREDIT ? Brand.secondary : (t.kind == .FAILED || t.excluded || notMine ? Brand.muted : .primary))
                 .strikethrough(t.kind == .FAILED)
         }.padding(.vertical, 2)
     }
@@ -221,9 +224,16 @@ struct TxnDetailView: View {
                     }.foregroundStyle(.primary)
                     LabeledContent("Type", value: t.kind.label)
                     LabeledContent("Paid via", value: t.channel.label)
-                    if let a = t.accountLast4 { LabeledContent("Account", value: "•••• \(a)") }
+                    if let a = t.accountLast4 {
+                        let acct = repo.book.account(a)
+                        NavigationLink(value: MoneyRoute.account(acct?.key ?? AccountKeys.key(a))) {
+                            LabeledContent("Account", value: repo.book.fullName(a) ?? "•••• \(a)")
+                        }
+                    }
                     if let r = t.ref { LabeledContent("Reference", value: r) }
-                    if t.transferPeerId != nil { Text("🔁 Transfer between your own accounts: not counted as spending.").font(.footnote) }
+                    if t.category == .TRANSFER { Text("🔁 Transfer between your own accounts: not counted as spending or income.").font(.footnote) }
+                    if t.category == .CARD_BILL && !t.categoryLocked { Text("💳 Credit card bill payment: the purchases on the card already counted.").font(.footnote) }
+                    if repo.book.isNotMine(t.accountLast4) { Text("👪 On an account marked not mine: listed, never counted.").font(.footnote) }
                     if let o = t.offsetOfId, let orig = repo.txns[o] { Text("↩️ Offsets \(orig.displayName) on \(Fmt.short(orig.timestamp)).").font(.footnote) }
                     Toggle("Exclude from totals", isOn: Binding(get: { t.excluded }, set: { repo.setExcluded(t.id, $0) })).tint(Brand.teal)
                 }
