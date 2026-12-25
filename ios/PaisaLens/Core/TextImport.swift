@@ -19,6 +19,10 @@ enum PdfStatementParser {
     static func parse(fileName: String, text: String, accountLast4: String? = nil, zone: TimeZone = .current) -> StatementImporter.Report {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n").map { String($0).collapseSpaces() }.filter { !$0.isEmpty }
+        if lines.contains(where: { GP_TXN_ID.contains($0) }) && lines.contains(where: { GP_DATE.contains($0) }) {
+            let gp = parseGooglePay(fileName: fileName, lines: lines, accountLast4: accountLast4, zone: zone)
+            if !gp.records.isEmpty { return gp }
+        }
         if lines.contains(where: { PP_TYPE_AMOUNT.contains($0) || PP_AMOUNT_TYPE.contains($0) }) {
             let pp = parsePhonePe(fileName: fileName, lines: lines, accountLast4: accountLast4, zone: zone)
             if !pp.records.isEmpty { return pp }
@@ -115,6 +119,79 @@ enum PdfStatementParser {
                                         skippedLines: StatementImport.capped(skippedLines),
                                         openingPaise: opening ?? summaryOpening ?? ends?.opening,
                                         closingPaise: closing ?? summaryClosing ?? ends?.closing)
+    }
+}
+
+// MARK: Google Pay statement PDFs (same rules and row text as Android)
+//
+// Per transaction: "01 Jun, 2026", "08:21 PM", "Paid to X" / "Received from X" / "Self transfer to <bank> 2459",
+// "UPI Transaction ID: 615200307444", "Paid by <bank> 3531" (or "Paid to <bank> 2459" for money in), "₹11,000".
+// Lines may arrive in that order or regrouped by position ("01 Jun, 2026 Paid to X ₹11,000").
+extension PdfStatementParser {
+    static let GP_DATE = Rx(#"\b(\d{1,2}) ([A-Z][a-z]{2}),? (\d{4})\b"#)
+    static let GP_TIME = Rx(#"\b(\d{1,2}):(\d{2})\s*([AaPp][Mm])\b"#)
+    static let GP_TXN_ID = Rx(#"UPI Transaction ID\s*:?\s*(\d{9,})"#, ignoreCase: true)
+    static let GP_AMOUNT = Rx(#"(?:₹|Rs\.?|INR)\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\s?\d{1,2})?)"#)
+    static let GP_KIND = Rx(#"\b(Paid to|Received from|Self transfer to)\s+(.+?)(?=\s{2,}|\s+UPI Transaction ID|\s+(?:Paid by|Paid to)\s|\s+(?:₹|Rs)|\s+\d{1,2}:\d{2}\s*[AP]M|$)"#, ignoreCase: true)
+    static let GP_OWN = Rx(#"\b(Paid by|Paid to)\s+((?:(?!Paid |Received |UPI |₹).)+?)\s+(\d{4})\b(?!\d)"#)
+    static let GP_TRAILING_DIGITS = Rx(#"\s+(\d{4})$"#)
+    static let GP_NOISE = Rx(#"^(Transaction statement|Date & time|Page \d+ of \d+|Note:|received\. Any payments|Sent$|Received$)"#)
+
+    static func parseGooglePay(fileName: String, lines: [String], accountLast4: String?, zone: TimeZone) -> StatementImporter.Report {
+        let start = (lines.firstIndex { $0.hasPrefix("Date & time") }).map { $0 + 1 } ?? 0
+        var blocks: [[String]] = []
+        for line in lines[start...] {
+            if GP_NOISE.contains(line) { continue }
+            if let dm = GP_DATE.find(line), dm.range.location == 0 { blocks.append([line]) }
+            else if !blocks.isEmpty { blocks[blocks.count - 1].append(line) }
+        }
+        var records: [ParsedRecord] = []
+        var skipped = 0
+        var skippedLines: [String] = []
+        for block in blocks {
+            let text = block.joined(separator: "  ")
+            guard let dm = GP_DATE.find(text),
+                  let day = StatementImporter.parseDate("\(dm.g(1)) \(dm.g(2)) \(dm.g(3))"),
+                  let kind = GP_KIND.find(text),
+                  let am = GP_AMOUNT.find(text),
+                  let amount = Amounts.toPaise(am.g(1).replacingOccurrences(of: " ", with: "")), amount > 0
+            else { skipped += 1; skippedLines.append(text); continue }
+            let k = kind.g(1).lowercased()
+            let party = kind.g(2).trimmed
+            let selfTransfer = k.hasPrefix("self")
+            let direction: Direction = k.hasPrefix("received") ? .CREDIT : .DEBIT
+            // The user's own account: "Paid by <bank> 3531" (out) or "Paid to <bank> 2459" (in), never the payee's "Paid to X".
+            let own = GP_OWN.findAll(text).first { $0.range.location != kind.range.location }
+            let acct = own?.g(3) ?? accountLast4
+            let bank = own.map { $0.g(2).trimmed }
+            var hour = StatementImporter.STATEMENT_HOUR, minute = 0
+            if let tm = GP_TIME.find(text), let h = Int(tm.g(1)), let mi = Int(tm.g(2)), (1...12).contains(h), (0...59).contains(mi) {
+                let ap = tm.g(3).lowercased()
+                hour = ap == "pm" && h < 12 ? h + 12 : (ap == "am" && h == 12 ? 0 : h)
+                minute = mi
+            }
+            let ref = GP_TXN_ID.find(text)?.g(1)
+            // Self transfers name the destination account; "XX2459" lets the account rules link it as your own transfer.
+            let target = selfTransfer ? GP_TRAILING_DIGITS.find(party)?.g(1) : nil
+            let desc: String
+            if selfTransfer { desc = "Self transfer to \(GP_TRAILING_DIGITS.replace(party, with: "")) XX\(target ?? "")".trimmed }
+            else if direction == .CREDIT { desc = "Received from \(party)" }
+            else { desc = "Paid to \(party)" }
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = zone
+            let date = cal.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: hour, minute: minute))!
+            let ts = Clock.ms(date)
+            let iso = String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+            let rowText = ["gpay", ref, "\(iso) \(String(format: "%02d:%02d", hour, minute))", desc,
+                           bank.map { "\(direction == .CREDIT ? "to" : "by") \($0) XX\(acct ?? "")" },
+                           "\(amount / 100).\(String(format: "%02d", amount % 100))"].compactMap { $0 }.joined(separator: " ")
+            var r = StatementImporter.record(fileName: fileName, desc: desc, amount: amount, direction: direction, ts: ts,
+                                             ref: ref, accountLast4: acct, balance: nil, rowText: rowText)
+            r.channel = .UPI
+            r.counterparty = selfTransfer ? desc : String(party.prefix(40))
+            records.append(r)
+        }
+        return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !blocks.isEmpty,
+                                        skippedLines: StatementImport.capped(skippedLines))
     }
 }
 

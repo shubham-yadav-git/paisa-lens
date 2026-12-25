@@ -29,6 +29,10 @@ object PdfStatementParser {
     fun parse(fileName: String, text: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): StatementImporter.Report {
         val lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             .map { it.replace(SPACES, " ").trim() }.filter { it.isNotEmpty() }
+        if (lines.any { GP_TXN_ID.containsMatchIn(it) } && lines.any { GP_DATE.containsMatchIn(it) }) {
+            val gp = parseGooglePay(fileName, lines, accountLast4, zone)
+            if (gp.records.isNotEmpty()) return gp
+        }
         if (lines.any { PP_TYPE_AMOUNT.containsMatchIn(it) || PP_AMOUNT_TYPE.containsMatchIn(it) }) {
             val pp = parsePhonePe(fileName, lines, accountLast4, zone)
             if (pp.records.isNotEmpty()) return pp
@@ -195,6 +199,77 @@ object PdfStatementParser {
             val rowText = listOfNotNull("phonepe", txnId, "$day ${"%02d:%02d".format(Locale.ROOT, hour, minute)}", desc, type, "${amount / 100}.${"%02d".format(Locale.ROOT, amount % 100)}", utr).joinToString(" ")
             records += StatementImporter.record(fileName, desc, amount, direction, ts, utr, acct, null, rowText,
                 channel = Channel.UPI, counterparty = party)
+        }
+        return StatementImporter.Report(records, skipped, headerFound = blocks.isNotEmpty(), skippedLines = skippedLines, upiApp = true)
+    }
+
+    // ---- Google Pay statement PDFs ----
+    // Per transaction: "01 Jun, 2026", "08:21 PM", "Paid to X" / "Received from X" / "Self transfer to <bank> 2459",
+    // "UPI Transaction ID: 615200307444", "Paid by <bank> 3531" (or "Paid to <bank> 2459" for money in), "₹11,000".
+    // Lines may arrive in that order or regrouped by position ("01 Jun, 2026  Paid to X  ₹11,000").
+    private val GP_DATE = Regex("""\b(\d{1,2}) ([A-Z][a-z]{2}),? (\d{4})\b""")
+    private val GP_TIME = Regex("""\b(\d{1,2}):(\d{2})\s*([AaPp][Mm])\b""")
+    private val GP_TXN_ID = Regex("""UPI Transaction ID\s*:?\s*(\d{9,})""", RegexOption.IGNORE_CASE)
+    private val GP_AMOUNT = Regex("""(?:₹|Rs\.?|INR)\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\s?\d{1,2})?)""")
+    private val GP_KIND = Regex("""\b(Paid to|Received from|Self transfer to)\s+(.+?)(?=\s{2,}|\s+UPI Transaction ID|\s+(?:Paid by|Paid to)\s|\s+(?:₹|Rs)|\s+\d{1,2}:\d{2}\s*[AP]M|$)""", RegexOption.IGNORE_CASE)
+    private val GP_OWN = Regex("""\b(Paid by|Paid to)\s+((?:(?!Paid |Received |UPI |₹).)+?)\s+(\d{4})\b(?!\d)""")
+    private val GP_TRAILING_DIGITS = Regex("""\s+(\d{4})$""")
+    private val GP_NOISE = Regex("""^(Transaction statement|Date & time|Page \d+ of \d+|Note:|received\. Any payments|Sent$|Received$)""")
+
+    private fun parseGooglePay(fileName: String, lines: List<String>, accountLast4: String?, zone: ZoneId): StatementImporter.Report {
+        val start = lines.indexOfFirst { it.startsWith("Date & time") }.let { if (it < 0) 0 else it + 1 }
+        val blocks = mutableListOf<MutableList<String>>()
+        for (line in lines.drop(start)) {
+            if (GP_NOISE.containsMatchIn(line)) continue
+            val dm = GP_DATE.find(line)
+            if (dm != null && dm.range.first == 0) blocks += mutableListOf(line)
+            else blocks.lastOrNull()?.add(line)
+        }
+        val records = mutableListOf<ParsedRecord>()
+        var skipped = 0
+        val skippedLines = mutableListOf<String>()
+        for (block in blocks) {
+            val text = block.joinToString("  ")
+            val dm = GP_DATE.find(text)
+            val day = dm?.let { StatementImporter.parseDate("${it.groupValues[1]} ${it.groupValues[2]} ${it.groupValues[3]}")?.toLocalDate() }
+            val kind = GP_KIND.find(text)
+            val amountM = GP_AMOUNT.find(text)
+            val amount = amountM?.groupValues?.get(1)?.replace(" ", "")?.let { Amounts.toPaise(it) }
+            if (day == null || kind == null || amount == null || amount <= 0) { skipped++; StatementImporter.keepSkipped(skippedLines, text); continue }
+            val k = kind.groupValues[1].lowercase()
+            val party = kind.groupValues[2].trim()
+            val selfTransfer = k.startsWith("self")
+            val direction = if (k.startsWith("received")) Direction.CREDIT else Direction.DEBIT
+            // The user's own account for this row: "Paid by <bank> 3531" (money out) or "Paid to <bank> 2459" (money in),
+            // never the counterparty's "Paid to X" at the start.
+            val own = GP_OWN.findAll(text).firstOrNull { it.range.first != kind.range.first }
+            val acct = own?.groupValues?.get(3) ?: accountLast4
+            val bank = own?.groupValues?.get(2)?.trim()
+            val time = GP_TIME.find(text)
+            var hour = StatementImporter.STATEMENT_HOUR
+            var minute = 0
+            if (time != null) {
+                val h = time.groupValues[1].toInt(); val mi = time.groupValues[2].toInt(); val ap = time.groupValues[3].lowercase()
+                if (h in 1..12 && mi in 0..59) {
+                    hour = when { ap == "pm" && h < 12 -> h + 12; ap == "am" && h == 12 -> 0; else -> h }
+                    minute = mi
+                }
+            }
+            val ref = GP_TXN_ID.find(text)?.groupValues?.get(1)
+            // Self transfers name the destination account; "XX2459" lets the account rules link it as your own transfer.
+            val target = if (selfTransfer) GP_TRAILING_DIGITS.find(party)?.groupValues?.get(1) else null
+            val desc = when {
+                selfTransfer -> "Self transfer to ${GP_TRAILING_DIGITS.replace(party, "")} XX${target ?: ""}".trim()
+                direction == Direction.CREDIT -> "Received from $party"
+                else -> "Paid to $party"
+            }
+            val counterparty = if (selfTransfer) desc else party.take(40)
+            val ts = day.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli()
+            val rowText = listOfNotNull("gpay", ref, "$day ${"%02d:%02d".format(Locale.ROOT, hour, minute)}", desc,
+                bank?.let { "${if (direction == Direction.CREDIT) "to" else "by"} $it XX$acct" },
+                "${amount / 100}.${"%02d".format(Locale.ROOT, amount % 100)}").joinToString(" ")
+            records += StatementImporter.record(fileName, desc, amount, direction, ts, ref, acct, null, rowText,
+                channel = Channel.UPI, counterparty = counterparty)
         }
         return StatementImporter.Report(records, skipped, headerFound = blocks.isNotEmpty(), skippedLines = skippedLines, upiApp = true)
     }

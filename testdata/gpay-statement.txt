@@ -1,0 +1,40 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 June 2026
+Sent
+₹2,450.50
+Received
+₹5,000
+Date & time Transaction details Amount
+02 Jun, 2026
+08:21 PM
+Paid to RAVI KUMAR
+UPI Transaction ID: 600000000001
+Paid by State Bank of India 1111
+₹2,000
+05 Jun, 2026
+07:29 AM
+Received from ASHA SINGH
+UPI Transaction ID: 600000000002
+Paid to Kotak Mahindra Bank 2222
+₹5,000
+Note: This statement reflects payments made by you on the Google Pay app. Self transfer payments are not included in the total money paid and
+received. Any payments transactions and activity deleted from your Google Account will not show up in this statement.
+Page 1 of 2
+Transaction statement
+9000000000, someone@example.com
+Date & time Transaction details Amount
+10 Jun, 2026
+12:05 AM
+Self transfer to Kotak Mahindra Bank 2222
+UPI Transaction ID: 600000000003
+Paid by State Bank of India 1111
+₹10,000
+21 Jun, 2026
+01:36 PM
+Paid to Policy Insurance Brokers
+UPI Transaction ID: 600000000004
+Paid by Kotak Mahindra Bank 2222
+₹450.50
+Page 2 of 2

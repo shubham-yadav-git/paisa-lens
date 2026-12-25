@@ -1,0 +1,21 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 June 2026 ₹2,450.50 ₹5,000
+Date & time Transaction details Amount
+02 Jun, 2026 Paid to RAVI KUMAR ₹2,000
+08:21 PM UPI Transaction ID: 600000000001
+Paid by State Bank of India 1111
+05 Jun, 2026 Received from ASHA SINGH ₹5,000
+07:29 AM UPI Transaction ID: 600000000002
+Paid to Kotak Mahindra Bank 2222
+Page 1 of 2
+Transaction statement
+Date & time Transaction details Amount
+10 Jun, 2026 Self transfer to Kotak Mahindra Bank 2222 ₹10,000
+12:05 AM UPI Transaction ID: 600000000003
+Paid by State Bank of India 1111
+21 Jun, 2026 Paid to Policy Insurance Brokers ₹450.50
+01:36 PM UPI Transaction ID: 600000000004
+Paid by Kotak Mahindra Bank 2222
+Page 2 of 2
