@@ -50,12 +50,16 @@ sealed interface Overlay {
     data object Accounts : Overlay
     /** [key] null = add a manual account. */
     data class AccountEdit(val key: String?) : Overlay
+    /** Reconciliation report for an account and period (inclusive epoch days); [importId] = the statement it checks against. */
+    data class Reconcile(val accountKey: String, val fromDay: Long, val toDay: Long, val importId: Long? = null) : Overlay
+    /** Debug demo only: the report of the newest statement import for `-e PLOpen reconcile:<last4>`. */
+    data class DemoReconcile(val last4: String) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit, initialOverlays: List<Overlay> = emptyList()) {
-    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit, initialOverlays: List<Overlay> = emptyList(), initialTab: Tab = Tab.HOME) {
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
     // Screens opened on top of the tabs; Back goes one step (card detail -> card list -> home).
     var stack by remember { mutableStateOf(initialOverlays) }
     val overlay = stack.lastOrNull()
@@ -72,9 +76,23 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
             stack = stack.dropLast(1) + Overlay.Drill(drill)
         }
     }
+    (overlay as? Overlay.DemoReconcile)?.let { d ->
+        val imports by vm.statementImports.collectAsState()
+        LaunchedEffect(d, imports) {
+            val i = imports.firstOrNull { it.accountKey == "acct:${d.last4}" && it.fromDay != null && it.toDay != null } ?: return@LaunchedEffect
+            stack = stack.dropLast(1) + Overlay.Reconcile(i.accountKey!!, i.fromDay!!, i.toDay!!, i.id)
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val status by vm.status.collectAsState()
     LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
+    val importDone by vm.importDone.collectAsState()
+    LaunchedEffect(importDone) {
+        val d = importDone ?: return@LaunchedEffect
+        val result = snackbar.showSnackbar(d.message, actionLabel = "Reconcile", withDismissAction = true, duration = SnackbarDuration.Long)
+        vm.clearImportDone()
+        if (result == SnackbarResult.ActionPerformed) open(d.reconcile)
+    }
     val undo by vm.undo.collectAsState()
     LaunchedEffect(undo) {
         val u = undo ?: return@LaunchedEffect
@@ -105,6 +123,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                             is Overlay.DemoDrill -> "Transactions"
                             Overlay.Accounts -> "My accounts"
                             is Overlay.AccountEdit -> if (overlay.key == null) "Add account" else "Edit account"
+                            is Overlay.Reconcile, is Overlay.DemoReconcile -> "Reconcile"
                             null -> "Paisa Lens"
                         },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
@@ -137,6 +156,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                     is Overlay.DemoDrill -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     Overlay.Accounts -> AccountsScreen(vm, open)
                     is Overlay.AccountEdit -> AccountEditScreen(vm, o.key, open, back)
+                    is Overlay.Reconcile -> ReconcileScreen(vm, o, open)
+                    is Overlay.DemoReconcile -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     null -> when (tab) {
                         Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
                         Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })

@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.room.Room
 import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.data.AppDatabase
+import com.shubhamy.paisalens.data.StatementImportEntity
 import com.shubhamy.paisalens.ingest.SmsScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -27,6 +28,7 @@ class DemoActivity : Activity() {
         if (!app.demoMode) {
             app.useDemoDatabase(Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build())
             DemoData.intentAccounts = intent.getStringExtra("PLAccounts") != "off"
+            DemoData.reconcileDemo = intent.getStringExtra("PLOpen").orEmpty().let { it.startsWith("reconcile") || it == "accounts" || it == "balances" }
             runBlocking(Dispatchers.IO) { DemoData.seed(app) }
         }
         startActivity(Intent(this, MainActivity::class.java).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -37,6 +39,8 @@ class DemoActivity : Activity() {
 object DemoData {
     /** `-e PLAccounts off`: no saved account edits (auto-detected accounts only). */
     var intentAccounts = true
+    /** `-e PLOpen reconcile:<last4>` (and accounts / balances): two imported statements for last month, SBI ••9876 clean and ICICI ••2468 with problems. */
+    var reconcileDemo = false
 
     suspend fun seed(app: PaisaLensApp) {
         val zone = ZoneId.systemDefault()
@@ -110,6 +114,32 @@ object DemoData {
         }
         app.repo.setBudget(null, 75_000_00)
         app.repo.setBudget(Category.FOOD, 6_000_00)
+        if (reconcileDemo) seedReconcile(app)
+    }
+
+    private suspend fun seedReconcile(app: PaisaLensApp) {
+        val zone = ZoneId.systemDefault()
+        val month = Reconcile.Period.lastFullMonth(LocalDate.now())
+        fun d(n: Int) = LocalDate.ofEpochDay(month.fromDay + n - 1)
+        fun row(n: Int) = d(n).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        fun sms(n: Int) = d(n).format(DateTimeFormatter.ofPattern("dd-MM-yy"))
+        fun at(n: Int, hour: Int) = d(n).atTime(hour, 5).atZone(zone).toInstant().toEpochMilli()
+        suspend fun import(name: String, last4: String, csv: String) {
+            val r = StatementImporter.import(name, csv, last4, zone)
+            app.repo.ingestAll(r.records)
+            StatementImportEntity.of(r, AccountSetting.keyOf(last4), name, System.currentTimeMillis())?.let { app.repo.addStatementImport(it) }
+        }
+        // SBI ••9876: every row adds up and nothing else happened on the account that month.
+        import("SBI_statement.csv", "9876", "Date,Narration,Withdrawal,Deposit,Balance\n" +
+            "${row(2)},UPI-DMART-436512347101,2000.00,,38000.00\n${row(14)},NEFT CR RAHUL K,,1500.00,39500.00\n${row(22)},ATM WDL S1AW000123,3000.00,,36500.00\n")
+        // ICICI ••2468: alerts first, then a statement with an unreadable row, a payment it doesn't have, and a late posting.
+        SmsScanner.handle(app, "AD-ICICIB", "Rs.1,200.00 debited from A/c XX2468 on ${sms(3)} to VPA zepto@ybl (UPI Ref No 436512348101). Avl Bal Rs.48,800.00", at(3, 10))
+        SmsScanner.handle(app, "AD-ICICIB", "Rs.649.00 debited from A/c XX2468 on ${sms(8)} to VPA netflix@ybl (UPI Ref No 436512348102). Avl Bal Rs.48,151.00", at(8, 9))
+        SmsScanner.handle(app, "AD-ICICIB", "Rs.4,500.00 debited from A/c XX2468 on ${sms(10)} to VPA lic@ybl (UPI Ref No 436512348103).", at(10, 18))
+        SmsScanner.handle(app, "AD-ICICIB", "Rs.450.00 debited from A/c XX2468 on ${sms(17)} to VPA swiggy@ybl (UPI Ref No 436512348104).", at(17, 21))
+        import("ICICI_Statement.csv", "2468", "Date,Narration,Withdrawal,Deposit,Balance\n" +
+            "${row(3)},UPI-ZEPTO-436512348101,1200.00,,48800.00\n${row(8)},UPI-NETFLIX-436512348102,649.00,,48151.00\n" +
+            "${row(12)},ATM CASH S1AW0042,1O00.00,,47151.00\n${row(20)},UPI-SWIGGY-436512348104,450.00,,46701.00\n")
     }
 
     private suspend fun upiWithRef(app: PaisaLensApp, ref: String, ts: Long) =

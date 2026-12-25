@@ -251,4 +251,82 @@ class MigrationSqlTest {
             assertNull(e.optJSONArray("indices")?.takeIf { it.length() > 0 })
         }
     }
+
+    // ---- v5: reconciliations and statement_imports ----
+
+    private fun assertV5Works(c: Connection) {
+        exec(c, listOf(
+            "INSERT INTO reconciliations (accountKey, throughDay, closingPaise, createdAt) VALUES ('acct:1234', 20787, 11245075, 1)",
+            "INSERT INTO reconciliations (accountKey, throughDay, closingPaise, createdAt) VALUES ('acct:1234', 20818, NULL, 2)",
+            "INSERT INTO statement_imports (accountKey, fileName, fromDay, toDay, openingPaise, closingPaise, rows, skipped, skippedText, importedAt) " +
+                "VALUES ('acct:1234', 'hdfc-nov.pdf', 20758, 20787, 100, 200, 30, 1, '[\"2026-11-3 ???\"]', 3)",
+            "INSERT INTO statement_imports (accountKey, fileName, fromDay, toDay, openingPaise, closingPaise, rows, skipped, skippedText, importedAt) " +
+                "VALUES (NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 4)",
+        ))
+        assertEquals(2, count(c, "SELECT COUNT(*) FROM reconciliations"))
+        assertEquals(2, count(c, "SELECT MAX(id) FROM statement_imports"))
+        // (accountKey, throughDay) is the key; importedAt is required.
+        assertThrows(java.sql.SQLException::class.java) { exec(c, listOf("INSERT INTO reconciliations (accountKey, throughDay, createdAt) VALUES ('acct:1234', 20787, 5)")) }
+        assertThrows(java.sql.SQLException::class.java) { exec(c, listOf("INSERT INTO statement_imports (accountKey) VALUES ('acct:1')")) }
+    }
+
+    @Test fun migration4to5MatchesFreshV5AndKeepsData() {
+        assertEquals(5, schema(5).getInt("version"))
+        mem().use { migrated ->
+            create(migrated, schema(4))
+            seedV2(migrated)
+            assertV3Works(migrated)
+            assertV4Works(migrated)
+            exec(migrated, Migrations.V4_TO_V5)
+            mem().use { fresh -> create(fresh, schema(5)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(7, count(migrated, "SELECT transferPeerId FROM txn WHERE id = 8"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn WHERE note = 'family' AND categoryLocked = 1"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM card_events"))
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM dismissals"))
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM accounts"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM self_ids"))
+            assertEquals(0, count(migrated, "SELECT COUNT(*) FROM reconciliations"))
+            assertV5Works(migrated)
+            exec(migrated, Migrations.V4_TO_V5)
+        }
+    }
+
+    @Test fun migration1to5ChainMatchesFreshV5AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(1))
+            exec(migrated, listOf(
+                "INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, counterparty, category, categoryLocked, accountLast4, ref, timeKnown, excluded) " +
+                    "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'NETFLIX', 'ENTERTAINMENT', 0, '1234', NULL, 1, 0)",
+                "INSERT INTO record (txnId, source, sender, timestamp, amountPaise, direction, kind, channel, accountLast4, balancePaise, rawHash, raw) " +
+                    "VALUES (7, 'SMS', 'AD-HDFCBK', 1766550000000, 64900, 'DEBIT', 'PAYMENT', 'UPI', '1234', 4200000, 'h1', 'raw')",
+            ))
+            exec(migrated, Migrations.V1_TO_V2)
+            exec(migrated, Migrations.V2_TO_V3)
+            exec(migrated, Migrations.V3_TO_V4)
+            exec(migrated, Migrations.V4_TO_V5)
+            mem().use { fresh -> create(fresh, schema(5)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(4200000, count(migrated, "SELECT balancePaise FROM record WHERE rawHash = 'h1'"))
+            assertV3Works(migrated)
+            assertV4Works(migrated)
+            assertV5Works(migrated)
+        }
+    }
+
+    @Test fun v4TablesUnchangedInV5() {
+        fun tables(db: JSONObject) = db.getJSONArray("entities").let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("tableName") to a.getJSONObject(it).toString() } }
+        val t4 = tables(schema(4)); val t5 = tables(schema(5))
+        for ((name, json) in t4) assertEquals("table $name changed between v4 and v5", json, t5[name])
+        assertEquals(t4.keys + "reconciliations" + "statement_imports", t5.keys)
+    }
+
+    @Test fun migration5SqlMatchesExportedSchema() {
+        val entities = schema(5).getJSONArray("entities").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+        for ((i, name) in listOf("reconciliations", "statement_imports").withIndex()) {
+            val e = entities.single { it.getString("tableName") == name }
+            assertEquals(e.getString("createSql").replace("\${TABLE_NAME}", name), Migrations.V4_TO_V5[i])
+            assertNull(e.optJSONArray("indices")?.takeIf { it.length() > 0 })
+        }
+    }
 }

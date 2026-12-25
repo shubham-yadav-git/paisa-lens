@@ -6,13 +6,31 @@ import com.shubhamy.paisalens.data.AppDatabase
 import com.shubhamy.paisalens.data.Repository
 import com.shubhamy.paisalens.ingest.Alerts
 import com.shubhamy.paisalens.ingest.Reminders
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class PaisaLensApp : Application() {
     @Volatile private var dbInstance: AppDatabase? = null
     @Volatile private var repoInstance: Repository? = null
     val db: AppDatabase get() = dbInstance ?: synchronized(this) { dbInstance ?: AppDatabase.open(this).also { dbInstance = it } }
-    val repo: Repository get() = repoInstance ?: synchronized(this) { repoInstance ?: Repository(db).also { repoInstance = it } }
+    val repo: Repository get() = repoInstance ?: synchronized(this) { repoInstance ?: Repository(db).also { wire(it); repoInstance = it } }
     val prefs: Prefs by lazy { Prefs(this) }
+
+    /**
+     * Reconciliation marks a later change cleared ("accountKey|throughDay"), for the small note on the
+     * account. Kept in prefs (not in demo mode) so a change made while the app was closed still shows.
+     */
+    val clearedMarks: MutableStateFlow<Set<String>> by lazy { MutableStateFlow(if (demoMode) emptySet() else prefs.clearedMarks) }
+
+    private fun wire(r: Repository) {
+        r.onMarksCleared = { gone -> updateClearedMarks { it + gone.map { m -> "${m.accountKey}|${m.throughDay}" } } }
+    }
+
+    /** Replaces the cleared-mark notes; [f] gets the current set. */
+    fun updateClearedMarks(f: (Set<String>) -> Set<String>) {
+        val next = f(clearedMarks.value)
+        clearedMarks.value = next
+        if (!demoMode) prefs.clearedMarks = next
+    }
 
     /** DEBUG screenshots only: an in-memory database, nothing written to disk or prefs. */
     @Volatile var demoMode = false
@@ -31,7 +49,7 @@ class PaisaLensApp : Application() {
         demoMode = true
         Reminders.arm(this)
         dbInstance = db
-        repoInstance = Repository(db)
+        repoInstance = Repository(db).also { wire(it) }
     }
 
     /** Closes the DB so "Wipe all data" can delete the file. */
@@ -59,5 +77,7 @@ class Prefs(context: Context) {
     var reminderCheckDay: Long get() = p.getLong("reminderCheckDay", -1); set(v) { p.edit().putLong("reminderCheckDay", v).apply() }
     /** Existing data was re-derived once with the account rules (after the v4 upgrade). */
     var accountsRecomputed: Boolean get() = p.getBoolean("accountsRecomputed", false); set(v) { p.edit().putBoolean("accountsRecomputed", v).apply() }
+    /** Reconciliation marks cleared by a later change ("accountKey|throughDay"), see [PaisaLensApp.clearedMarks]. */
+    var clearedMarks: Set<String> get() = p.getStringSet("clearedMarks", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("clearedMarks", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

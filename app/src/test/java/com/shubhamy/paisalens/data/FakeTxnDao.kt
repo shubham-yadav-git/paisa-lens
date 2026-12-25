@@ -16,6 +16,9 @@ class FakeTxnDao : TxnDao {
     val dismissalRows = mutableMapOf<String, DismissalEntity>()
     val accountRows = mutableMapOf<String, AccountEntity>()
     val selfIdRows = mutableMapOf<String, SelfIdEntity>()
+    val reconRows = mutableMapOf<Pair<String, Long>, ReconciliationEntity>()
+    val importRows = sortedMapOf<Long, StatementImportEntity>()
+    private var importSeq = 0L
     // AUTOINCREMENT: ids are never reused.
     private var txnSeq = 0L; private var recSeq = 0L; private var reviewSeq = 0L
 
@@ -113,6 +116,17 @@ class FakeTxnDao : TxnDao {
     override fun observeCardBillRaws(): Flow<List<CardBillRaw>> = flowOf(cardBills())
     override suspend fun cardBillRaws() = cardBills()
     override suspend fun txnCount() = txns.size
+    override suspend fun putReconciliation(r: ReconciliationEntity) { reconRows[r.accountKey to r.throughDay] = r }
+    override suspend fun reconciliations() = reconRows.values.toList()
+    override fun observeReconciliations(): Flow<List<ReconciliationEntity>> = flowOf(reconRows.values.toList())
+    override suspend fun deleteReconciliation(key: String, day: Long) { reconRows.remove(key to day) }
+    override suspend fun insertStatementImport(s: StatementImportEntity): Long { val id = ++importSeq; importRows[id] = s.copy(id = id); return id }
+    override suspend fun putStatementImport(s: StatementImportEntity) { importRows[s.id] = s; importSeq = maxOf(importSeq, s.id) }
+    override suspend fun statementImports() = importRows.values.sortedWith(compareByDescending<StatementImportEntity> { it.importedAt }.thenByDescending { it.id })
+    override fun observeStatementImports(): Flow<List<StatementImportEntity>> = flowOf(importRows.values.toList())
+    override fun observeTxnsBetween(from: Long, to: Long): Flow<List<TxnEntity>> = flowOf(txns.values.filter { it.timestamp in from..to })
+    override fun observeRecordsBetween(from: Long, to: Long): Flow<List<RecordEntity>> = flowOf(recs.values.filter { it.timestamp in from..to })
+    override suspend fun setRecordsAccount(txnId: Long, last4: String?) { recs.replaceAll { _, r -> if (r.txnId == txnId) r.copy(accountLast4 = last4) else r } }
     override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
 }
 

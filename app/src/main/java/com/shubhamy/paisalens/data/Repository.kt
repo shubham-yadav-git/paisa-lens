@@ -81,20 +81,27 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         val byRef = record.ref?.let { dao.withRef(Matcher.normRef(it)) }.orEmpty()
         val txns = (near + byRef).distinctBy { it.id }
         val records = if (txns.isEmpty()) emptyMap() else dao.recordsFor(txns.map { it.id }).groupBy { it.txnId }
-        val candidates = txns.map { t ->
+        // Reconciliation adjustments are bookkeeping, never the same payment as anything.
+        val candidates = txns.filterNot { t -> records[t.id].orEmpty().let { r -> r.isNotEmpty() && r.all { it.source == Source.MANUAL && it.sender == Reconcile.ADJUSTMENT_SENDER } } }.map { t ->
             Matcher.Candidate(t.id, t.amountPaise, t.direction, t.kind, t.timestamp, records[t.id].orEmpty().map { it.toParsed() }, linked = t.transferPeerId != null)
         }
         val overrides = overrideMap()
         return when (val d = Matcher.decide(record, candidates, book = book)) {
             Decision.Duplicate -> Outcome.DUPLICATE
-            Decision.New -> { newTxn(record, overrides, book); Outcome.ADDED }
+            Decision.New -> { clearMarks(listOfNotNull(dao.get(newTxn(record, overrides, book))), book); Outcome.ADDED }
             is Decision.Merge -> {
+                val before = dao.get(d.txnId)
                 dao.insertRecord(RecordEntity.from(d.txnId, record))
                 refresh(d.txnId, overrides, book)
+                val after = dao.get(d.txnId)
+                // A merge that moves the payment (account, day, amount, kind) changes what was reconciled.
+                if (before != null && (after == null || before.accountLast4 != after.accountLast4 || before.amountPaise != after.amountPaise ||
+                        before.kind != after.kind || dayOf(before.timestamp) != dayOf(after.timestamp))) clearMarks(listOfNotNull(before, after), book)
                 Outcome.MERGED
             }
             is Decision.Link -> {
                 val id = newTxn(record, overrides, book)
+                clearMarks(listOfNotNull(dao.get(id)), book)
                 val other = dao.get(d.txnId)!!
                 val mine = dao.get(id)!!
                 when (d.type) {
@@ -115,6 +122,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             }
             is Decision.Ask -> {
                 val id = newTxn(record, overrides, book)
+                clearMarks(listOfNotNull(dao.get(id)), book)
                 dao.insertReview(ReviewEntity(txnId = id, otherTxnId = d.txnId, asTransfer = d.asTransfer, score = d.score))
                 Outcome.ASKED
             }
@@ -153,7 +161,8 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         if (recs.isEmpty()) { dao.delete(txnId); return }
         val live = recs.filter { it.source != Source.STATEMENT }
         val name = recs.mapNotNull { r -> r.counterparty?.let { it to nameRank(r.source, it) } }.maxByOrNull { it.second }?.first
-        val kind = recs.map { it.kind }.firstOrNull { it != Kind.PAYMENT } ?: Kind.PAYMENT
+        // "Failed / reversed" set by the user (reconciliation) sticks.
+        val kind = if (t.kind == Kind.FAILED) Kind.FAILED else recs.map { it.kind }.firstOrNull { it != Kind.PAYMENT } ?: Kind.PAYMENT
         val channel = recs.map { it.channel }.firstOrNull { it != Channel.OTHER } ?: Channel.OTHER
         val next = t.copy(
             timestamp = (live.minByOrNull { it.timestamp } ?: recs.first()).timestamp,
@@ -211,8 +220,10 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                     counterparty = p.counterparty, category = AccountRules.category(AccountRules.Facts(p.direction, p.kind, p.accountLast4, p.counterparty, listOfNotNull(p.counterparty), p.raw, channel = p.channel), book, o),
                     accountLast4 = p.accountLast4, ref = p.ref, timeKnown = p.source != Source.STATEMENT)
             )
+            val before = dao.get(oldTxn)
             dao.moveRecord(recordId, id)
             refresh(oldTxn, o, book)
+            clearMarks(listOfNotNull(before, dao.get(id)), book)
         }
     }
 
@@ -231,6 +242,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                         dao.delete(b.id)
                         dao.resolveReviewsFor(b.id)
                         refresh(a.id, o, book)
+                        clearMarks(listOfNotNull(a, b, dao.get(a.id)), book)
                     }
                 }
             }
@@ -284,6 +296,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                 // No longer a transfer: categorise it again (unless the user picked the category).
                 if (peerGone) refresh(l.id, o, book)
             }
+            clearMarks(txns, book)
             Deleted(txns, records, linked, reviews, tombstones)
         }
     }
@@ -300,6 +313,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                     category = if (cur.categoryLocked) cur.category else l.category))
             }
             if (d.reviews.isNotEmpty()) dao.insertReviews(d.reviews)
+            clearMarks(d.txns, loadBook())
         }
     }
 
@@ -381,6 +395,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     /** Re-derives everything account-driven over existing data (one transaction). Returns how many transactions changed. */
     suspend fun recomputeAccounts(): Int = lock.withLock {
         invalidateBook()
+        marksCache = null
         tx.run { recomputeLocked() }
     }
 
@@ -479,6 +494,111 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             }
         }
         return changed
+    }
+
+    // ---- reconciliation ----
+
+    /** Called with the marks a change cleared ("A later change … clears the mark"), so the UI can say so. */
+    @Volatile var onMarksCleared: ((List<ReconciliationEntity>) -> Unit)? = null
+    @Volatile private var marksCache: List<ReconciliationEntity>? = null
+    private suspend fun marks() = marksCache ?: dao.reconciliations().also { marksCache = it }
+
+    private fun dayOf(ts: Long) = java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+
+    /** Drops every "reconciled through" mark of the accounts of [changed] dated on or after their day. */
+    private suspend fun clearMarks(changed: Collection<TxnEntity>, book: AccountBook) {
+        val marks = marks()
+        if (marks.isEmpty() || changed.isEmpty()) return
+        val gone = marks.filter { m ->
+            val last4 = book.byKey(m.accountKey)?.last4 ?: m.accountKey.removePrefix("acct:")
+            changed.any { t ->
+                val l = t.accountLast4 ?: return@any false
+                val root = book.rootLast4(l) ?: l
+                (Matcher.sameAccount(root, last4) || Matcher.sameAccount(l, last4)) && dayOf(t.timestamp) <= m.throughDay
+            }
+        }
+        if (gone.isEmpty()) return
+        gone.forEach { dao.deleteReconciliation(it.accountKey, it.throughDay) }
+        marksCache = null
+        onMarksCleared?.invoke(gone)
+    }
+
+    suspend fun markReconciled(accountKey: String, throughDay: Long, closingPaise: Long?) = lock.withLock {
+        dao.putReconciliation(ReconciliationEntity(accountKey, throughDay, closingPaise, clock()))
+        marksCache = null
+    }
+
+    suspend fun unmarkReconciled(accountKey: String, throughDay: Long) = lock.withLock {
+        dao.deleteReconciliation(accountKey, throughDay)
+        marksCache = null
+    }
+
+    /** Keeps what a statement import read, for its reconciliation report. Returns the import's id. */
+    suspend fun addStatementImport(s: StatementImportEntity): Long = lock.withLock { dao.insertStatementImport(s.copy(importedAt = if (s.importedAt == 0L) clock() else s.importedAt)) }
+
+    /**
+     * "Accept difference": a manual transaction of [signedPaise] on [last4] at [ts] so the balance chain
+     * closes. Never matched or merged; category OTHER (locked), excluded from spending, noted.
+     */
+    suspend fun addAdjustment(last4: String, signedPaise: Long, ts: Long): Long = lock.withLock {
+        require(signedPaise != 0L)
+        tx.run {
+            val dir = if (signedPaise > 0) Direction.CREDIT else Direction.DEBIT
+            val amount = kotlin.math.abs(signedPaise)
+            val raw = Reconcile.ADJUSTMENT_NOTE
+            val id = dao.insert(TxnEntity(amountPaise = amount, direction = dir, kind = Kind.PAYMENT, channel = Channel.OTHER, timestamp = ts,
+                counterparty = Reconcile.ADJUSTMENT_NOTE, category = Category.OTHER, categoryLocked = true, accountLast4 = last4, ref = null,
+                timeKnown = true, excluded = true, note = Reconcile.ADJUSTMENT_NOTE))
+            dao.insertRecord(RecordEntity(0, id, Source.MANUAL, Reconcile.ADJUSTMENT_SENDER, ts, amount, dir, Kind.PAYMENT, Channel.OTHER, null, last4,
+                null, null, "adjust|$last4|$ts|$signedPaise|${clock()}|${System.nanoTime()}".sha256(), raw))
+            clearMarks(listOfNotNull(dao.get(id)), loadBook())
+            id
+        }
+    }
+
+    /**
+     * "Add manually" for a statement row the parser skipped: stored as that statement's row (same text,
+     * the row's date, the statement's account), so it goes through the normal matching and counts in the check.
+     */
+    suspend fun addStatementRow(fileName: String, last4: String?, day: Long, amountPaise: Long, direction: Direction, line: String,
+                                zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): Outcome {
+        val ts = java.time.LocalDate.ofEpochDay(day).atTime(StatementImporter.STATEMENT_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
+        val text = Reconcile.manualRowText(line)
+        val desc = text.split(',').map { it.trim() }.filter { c -> c.any(Char::isLetter) }.maxByOrNull { it.length } ?: text
+        val rec = StatementImporter.record(fileName, desc, amountPaise, direction, ts, null, last4, null, text)
+        return ingest(rec)
+    }
+
+    /** "Move to account…": the transaction and its records now belong to [last4]. */
+    suspend fun moveToAccount(txnId: Long, last4: String?): TxnEntity? = lock.withLock {
+        tx.run {
+            val before = dao.get(txnId) ?: return@run null
+            dao.update(before.copy(accountLast4 = last4))
+            dao.setRecordsAccount(txnId, last4)
+            invalidateBook()
+            recomputeLocked()
+            clearMarks(listOfNotNull(before, dao.get(txnId)), loadBook())
+            before
+        }
+    }
+
+    /** "Mark as failed / reversed": no money moved, so it's left out of balances and spending. Returns the row as it was. */
+    suspend fun markFailed(txnId: Long): TxnEntity? = lock.withLock {
+        tx.run {
+            val before = dao.get(txnId) ?: return@run null
+            dao.update(before.copy(kind = Kind.FAILED, excluded = true))
+            clearMarks(listOf(before), loadBook())
+            before
+        }
+    }
+
+    /** Undo for [markFailed]. */
+    suspend fun restoreKind(prev: TxnEntity) = lock.withLock {
+        tx.run {
+            val cur = dao.get(prev.id) ?: return@run
+            dao.update(cur.copy(kind = prev.kind, excluded = prev.excluded))
+            clearMarks(listOf(cur), loadBook())
+        }
     }
 
     suspend fun setBudget(category: Category?, paise: Long?) {
