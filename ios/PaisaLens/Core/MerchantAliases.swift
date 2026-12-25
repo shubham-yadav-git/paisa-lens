@@ -103,12 +103,21 @@ final class MerchantAliases: @unchecked Sendable {
         return out
     }
 
+    /// The key learned pairs are stored under: the name's words (a UPI ID's handle) without
+    /// company suffixes, letters a–z only. Unlike `Similarity.key` it keeps words such as "retail",
+    /// so "SS Retail" and "SS Services" stay two merchants.
+    func key(_ name: String) -> String {
+        var n = name.lowercased()
+        if n.contains("@") { n = String(n.prefix { $0 != "@" }) }
+        return String(tokens(n).joined().filter { ("a"..."z").contains($0) })
+    }
+
     /// 0–1, like `Similarity.merchant`, but knowing brands, gateways and the pairs the user confirmed.
     func similarity(_ a: String, _ b: String, learned: Set<MerchantPair.Key> = []) -> Double {
         let x = identity(a), y = identity(b)
         if x.gatewayOnly || y.gatewayOnly { return 0 }
         if let bx = x.brand, bx == y.brand { return 1 }
-        if !learned.isEmpty && learned.contains(MerchantPair.Key(Similarity.key(a), Similarity.key(b))) { return 1 }
+        if !learned.isEmpty && learned.contains(MerchantPair.Key(key(a), key(b))) { return 1 }
         return Similarity.merchant(x.name, y.name)
     }
 
@@ -116,7 +125,7 @@ final class MerchantAliases: @unchecked Sendable {
     /// nil for empty or equal keys, a gateway, or names the table already knows as one brand.
     func pairKey(_ a: String, _ b: String) -> MerchantPair.Key? {
         let x = identity(a), y = identity(b)
-        let ka = Similarity.key(a), kb = Similarity.key(b)
+        let ka = key(a), kb = key(b)
         if x.gatewayOnly || y.gatewayOnly || ka.count < 3 || kb.count < 3 || ka == kb { return nil }
         if let bx = x.brand, bx == y.brand { return nil }
         return MerchantPair.Key(ka, kb)

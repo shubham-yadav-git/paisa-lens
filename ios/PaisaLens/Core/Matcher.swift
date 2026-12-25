@@ -177,9 +177,9 @@ enum Matcher {
     static func knownDifferent(_ r: ParsedRecord, _ c: Candidate, zone: TimeZone, evidence: DuplicateEvidence) -> Bool {
         guard !evidence.different.isEmpty, let n = r.counterparty else { return false }
         let days = [Int64(dayOf(r.timestamp, zone)), Int64(dayOf(c.timestamp, zone))]
-        let k = Similarity.key(n)
+        let k = evidence.aliases.key(n)
         return c.records.compactMap(\.counterparty).contains { other in
-            guard let p = evidence.different[MerchantPair.Key(k, Similarity.key(other))] else { return false }
+            guard let p = evidence.different[MerchantPair.Key(k, evidence.aliases.key(other))] else { return false }
             return p.amountPaise == r.amountPaise && days.contains(p.day)
         }
     }

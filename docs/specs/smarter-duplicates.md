@@ -78,3 +78,81 @@ Swiggy ↔ BUNDL TECHNOLOGIES merges; Razorpay gateway neutral; learned alias af
 different after "no" not re-asked; times 2 h apart not merged; RRN vs PhonePe T-id neutral; two RRNs
 differ → separate; statement 3 rows vs 2 SMS → 3 txns; AI hint ordering with fake model; AI never
 merges; scan finds a planted duplicate; migration + backup for merchant_aliases.
+
+---
+
+# Shared formats and decisions (written with the iOS implementation; Android follows these)
+
+## testdata/merchant-aliases.json
+Bundled unchanged by both apps (iOS references the repo file in the Xcode project).
+- `noise`: words dropped from every name before anything else (company suffixes, "india", "www", "com").
+- Words: lower-case the name, split on everything that is not a letter or digit, drop `noise`.
+  For a name containing "@" only the part before it (the handle) is used.
+- `brands[]`: `names` match only when **all** the words equal them; `prefixes` (legal names,
+  distinctive brands) match the **leading** words, longest first ("bundl technologies private lim"
+  → Swiggy, "motorola" → nothing). `upi`: handle stems; the handle is the stem, or the stem followed
+  by digits only, or by ".", "_" or "-" and anything.
+- `gateways.names`: phrases removed from the name. If only `gateways.filler` words (or nothing)
+  remain, the name is *gateway only*: similarity 0 against everything, itself included, and never
+  learned. Otherwise the rest is read as the merchant ("PAYU*SWIGGY" → Swiggy).
+- Similarity(a, b): gateway only → 0; same brand → 1; learned pair → 1; else the existing
+  `Similarity.merchant` on the names (gateway words removed). `Similarity.key` is unchanged.
+- **Merchant key** (learned pairs): the words joined, then only a–z kept. "SS Retail" → "ssretail".
+
+## Learned pairs: table and backup
+`merchant_aliases(a TEXT, b TEXT, createdAt INTEGER, same INTEGER NOT NULL DEFAULT 1,
+amountPaise INTEGER NOT NULL DEFAULT 0, day INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(a,b))`, `a < b`.
+`amountPaise` / `day` (local epoch day of the later transaction) are used when `same = 0`.
+Backup: `"merchantAliases": [{"a","b","t","s":1|0,"p":amountPaise,"d":day}]`; `s` absent = 1.
+Not stored: equal or short (< 3 letters) keys, a gateway on either side, two names of one built-in
+brand, transfer questions. A later answer for the same keys replaces the row. A `same = 0` row
+stops merging and asking for that key pair when the amount matches and either record is on that day;
+a shared reference or the same balance still wins.
+
+## Matching order and exact rules
+1. Raw duplicates, FAILED, shared reference (unchanged).
+2. Hard vetoes (never merged, never asked): other amount or direction; same feed; conflicting
+   references; accounts differ (linked cards are one); two SMS / notification records with known
+   times more than 30 min apart; statement involved and days more than 1 apart; order more than
+   36 h apart; otherwise more than 30 min apart.
+3. References: RRN = 9–12 digits (leading zeros already dropped), PhonePe = `T` + 15 or more
+   digits, card auth = 6 letters/digits with a digit. Two different refs conflict if they are the
+   same kind **or either is of no known kind**; two different known kinds are neutral.
+4. Balance, only when both accounts are known and the same: equal → merge (score 100); differ by
+   exactly the amount → never. Equal balances prove nothing if the same amount went back the other
+   way between the two records. Same feed stays a veto (two SMS are never merged by balance).
+5. Balance chain, only when 4 says nothing: the latest timed balance before and the earliest after
+   the pair on that account (whole days when a statement row is involved), net of every other known
+   movement between them (any movement without an account → no conclusion). Once → one payment,
+   twice → two. The "after" balance often arrives later, so the scan evaluates it again.
+6. Fuzzy score as before, with the similarity above.
+7. Count check: several candidates with the same proof or the same auto-merge score, a statement on
+   one side and only live copies on the other (either order), one account and matching names → the
+   closest in time is taken. Not used against deleted-payment ghosts. Other ties still ask.
+
+## Scan, answers, Undo
+The scan compares every record of two transactions of one amount and direction (any veto ends it),
+skips pairs that ever had a question and transfer / refund pairs, uses each transaction once, and
+merges only *equal balance* pairs with a single partner (not when both sides carry user edits);
+a chain or a shared ref only asks. "Separate" (unmerge) and Undo record an answered question so the
+pair is left alone. A merge keeps the note, chosen category, exclusion and links of either side, and
+closes open questions that can no longer be true.
+
+## On-device AI
+Open non-transfer questions only, one at a time; cached in memory by the two transactions' record
+hashes. `confidence < 0.5` reads as unsure. A reason is shown only if the records support it: the
+merchant reasons need both names and must agree with the verdict, "same reference" needs equal refs,
+"different time" different times, "gateway only" a gateway name. Order: yes (by confidence), no
+opinion, no.
+
+## testdata/duplicates.json
+Written by `testdata/tools/make_duplicates.py`. `zone`, then `cases[]`:
+- `records[]`: ParsedRecord fields; `rawHash` = SHA-256 of `source|sender|timestamp|raw`. Ingest
+  **one at a time in listed order** (not the batch import, which re-sorts).
+- `links[]` `{after, card, account}`: after record index `after`, mark `card` as a debit card linked
+  to `account`. `answers[]` `{after, accept}`: after that record, answer the newest open question.
+- `scan: true`: run "Check for duplicates" once after all records.
+- `ai[]` `{a, b, opinion}`: the fake model's answer for the raw texts of records `a` and `b`.
+- `expected`: `txns`, `reviews` (open questions), and where present `found`, `merged`,
+  `reviewOrder` (each question as the record indexes of its two transactions, in shown order),
+  `hints` (card line per question in that order, null for none).

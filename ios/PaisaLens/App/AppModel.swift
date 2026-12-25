@@ -29,10 +29,19 @@ final class AppModel: ObservableObject {
     /// DEBUG screenshots: a screen to open on the Overview tab (-PLScreen balances|cards|card|upcoming).
     @Published var demoScreen: String?
     /// Settings toggle "On-device AI" (default on; only matters when the model is available).
-    @Published var aiEnabled: Bool { didSet { if !isDemo { UserDefaults.standard.set(aiEnabled, forKey: Self.AI_KEY) } } }
+    @Published var aiEnabled: Bool {
+        didSet {
+            if !isDemo { UserDefaults.standard.set(aiEnabled, forKey: Self.AI_KEY) }
+            if !aiEnabled { aiPairs.reset() }
+        }
+    }
     /// Apple's on-device model, or a fake in DEBUG screenshots (-PLAIFake, -PLAIOff).
     let aiReader: MessageReader
     let aiQueue = AIReadQueue()
+    let aiPairs = AIPairQueue()
+    private var pairSub: AnyCancellable?
+    /// The last "Check for duplicates" result, shown where it was asked for.
+    @Published var scanResult: String?
     static let AI_KEY = "aiEnabled"
 
     enum Tab: Hashable { case overview, transactions, insights, privacy }
@@ -68,6 +77,10 @@ final class AppModel: ObservableObject {
         // Never touches disk until `start()`; tests and demo mode stay in memory.
         repo = try! Repository(store: nil)
         if underTest { return }
+        // Imports and new messages: the AI looks at new questions in the background.
+        pairSub = repo.$version.dropFirst().debounce(for: .seconds(2), scheduler: RunLoop.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.judgePairs() }
+        }
         #if DEBUG
         if isDemo {
             DemoData.seed(repo)
@@ -76,6 +89,7 @@ final class AppModel: ObservableObject {
             if args.contains("-PLDemoBillPay") { DemoData.seedBillPayment(repo) }
             if args.contains("-PLDemoRecon") { DemoData.seedRecon(repo) }
             if args.contains("-PLAIFake") { DemoData.seedSkipped(repo) }
+            if args.contains("-PLDemoDuplicates") { DemoData.seedDuplicates(repo) }
             onboarded = !args.contains("-PLOnboarding")
             if let i = args.firstIndex(of: "-PLTab"), i + 1 < args.count {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
@@ -120,6 +134,30 @@ final class AppModel: ObservableObject {
         }
         drainSpool()
         Task { await rescheduleReminders() }
+    }
+
+    // MARK: duplicates
+
+    func judgePairs() {
+        guard aiEnabled else { return }
+        aiPairs.run(repo, reader: aiReader)
+    }
+
+    /// "Check for duplicates": asks about new suspects and merges only balance-proven ones.
+    func checkForDuplicates() {
+        let r = repo.findDuplicates()
+        var text = r.found == 0 ? "No new possible duplicates found" : "\(r.found) possible duplicate\(r.found == 1 ? "" : "s") found"
+        if r.merged > 0 { text += " · \(r.merged) merged (same balance)" }
+        scanResult = text
+        toast(text, undo: r.undo.map { u in
+            { [weak self] in
+                guard let self else { return }
+                let ok = self.repo.undoMerges(u)
+                self.status = ok ? "Merge undone" : "Couldn't undo"
+                if ok { self.scanResult = "Merge undone: kept as separate payments" }
+            }
+        })
+        judgePairs()
     }
 
     // MARK: money assistant
@@ -673,6 +711,8 @@ final class AppModel: ObservableObject {
         if !isDemo { UserDefaults.standard.removeObject(forKey: BillReminders.enabledKey) }
         billReminders = true
         aiQueue.reset()
+        aiPairs.reset()
+        scanResult = nil
         if !isDemo { UserDefaults.standard.removeObject(forKey: Self.AI_KEY) }
         aiEnabled = true
         (try? Spool.default())?.clear()

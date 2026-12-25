@@ -49,10 +49,13 @@ enum AIAvailability: Equatable, Sendable {
 protocol MessageReader: Sendable {
     func availability() -> AIAvailability
     func read(text: String, sender: String, timestamp: Int64) async throws -> AICandidate?
+    /// A second opinion on two records that may be one payment (nil: no answer).
+    func compare(_ a: PairSide, _ b: PairSide) async throws -> AIPairOpinion?
 }
 
 extension MessageReader {
     func isAvailable() -> Bool { availability().isAvailable }
+    func compare(_ a: PairSide, _ b: PairSide) async throws -> AIPairOpinion? { nil }
 }
 
 /// Tests and DEBUG demo: answers from a table (by exact text), else nil.
@@ -60,6 +63,10 @@ struct FakeMessageReader: MessageReader {
     var state: AIAvailability = .available
     var answers: [String: AICandidate] = [:]
     var fallback: AICandidate? = nil
+    /// Opinions by the two texts, in either order.
+    var pairAnswers: [Set<String>: AIPairOpinion] = [:]
+    var pairFallback: AIPairOpinion? = nil
+    func compare(_ a: PairSide, _ b: PairSide) async throws -> AIPairOpinion? { pairAnswers[[a.text, b.text]] ?? pairFallback }
     func availability() -> AIAvailability { state }
     func read(text: String, sender: String, timestamp: Int64) async throws -> AICandidate? { answers[text] ?? fallback }
 }

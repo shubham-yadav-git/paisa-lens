@@ -1,0 +1,243 @@
+{
+  "version": 1,
+  "zone": "Asia/Kolkata",
+  "cases": [
+    {
+      "name": "same balance merges without ref or name",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": 900000, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": 900000, "raw": "STATEMENT SS RETAIL 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 1, "reviews": 0}
+    },
+    {
+      "name": "same balance merges outside the live window",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": 900000, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796878200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": 900000, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 10:20", "timeKnown": true}
+      ],
+      "expected": {"txns": 1, "reviews": 0}
+    },
+    {
+      "name": "consecutive balances never merge",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": 900000, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": 850000, "raw": "STATEMENT SWIGGY 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 2, "reviews": 0}
+    },
+    {
+      "name": "debit, reversal, same debit again stays three",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": 900000, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877180000, "amountPaise": 50000, "direction": "CREDIT", "kind": "REVERSAL", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": 950000, "raw": "SMS SWIGGY 50000 CREDIT 10/12/26 10:03", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877360000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": 900000, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:06 again", "timeKnown": true}
+      ],
+      "expected": {"txns": 3, "reviews": 0}
+    },
+    {
+      "name": "balance chain moved once: one payment",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796873400000, "amountPaise": 10000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BESCOM", "balancePaise": 1000000, "raw": "SMS BESCOM 10000 DEBIT 10/12/26 09:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796880600000, "amountPaise": 20000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "JIO", "balancePaise": 930000, "raw": "SMS JIO 20000 DEBIT 10/12/26 11:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796878200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 10:20", "timeKnown": true}
+      ],
+      "expected": {"txns": 3, "reviews": 0}
+    },
+    {
+      "name": "balance chain moved twice: two payments",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796873400000, "amountPaise": 10000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BESCOM", "balancePaise": 1000000, "raw": "SMS BESCOM 10000 DEBIT 10/12/26 09:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796880600000, "amountPaise": 20000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "JIO", "balancePaise": 880000, "raw": "SMS JIO 20000 DEBIT 10/12/26 11:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796877120000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 10:02", "timeKnown": true}
+      ],
+      "expected": {"txns": 4, "reviews": 0}
+    },
+    {
+      "name": "Swiggy and its legal name merge",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BUNDL TECHNOLOGIES", "balancePaise": null, "raw": "STATEMENT BUNDL TECHNOLOGIES 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 1, "reviews": 0}
+    },
+    {
+      "name": "a UPI handle and a legal name merge",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "swiggy8@ybl", "balancePaise": null, "raw": "SMS swiggy8@ybl 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BUNDL TECHNOLOGIES PRIVATE LIMITED", "balancePaise": null, "raw": "STATEMENT BUNDL TECHNOLOGIES PRIVATE LIMITED 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 1, "reviews": 0}
+    },
+    {
+      "name": "a gateway is neutral against a merchant",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "RAZORPAY", "balancePaise": null, "raw": "STATEMENT RAZORPAY 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 2, "reviews": 1}
+    },
+    {
+      "name": "the same gateway on both sides is no name evidence",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "RAZORPAY", "balancePaise": null, "raw": "SMS RAZORPAY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "RAZORPAY SOFTWARE PRIVATE LIMITED", "balancePaise": null, "raw": "STATEMENT RAZORPAY SOFTWARE PRIVATE LIMITED 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 2, "reviews": 1}
+    },
+    {
+      "name": "learned alias after yes",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL VENTURES", "balancePaise": null, "raw": "STATEMENT SS RETAIL VENTURES 50000 DEBIT 10/12/26", "timeKnown": false},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796963400000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 11/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796970600000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL VENTURES", "balancePaise": null, "raw": "STATEMENT SS RETAIL VENTURES 50000 DEBIT 11/12/26", "timeKnown": false}
+      ],
+      "answers": [{"after": 1, "accept": true}],
+      "expected": {"txns": 2, "reviews": 0}
+    },
+    {
+      "name": "known different after no is not asked again that day",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796877060000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": null, "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 10:01", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796891400000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 14:00 2", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796891460000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": null, "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 14:01 2", "timeKnown": true}
+      ],
+      "answers": [{"after": 1, "accept": false}],
+      "expected": {"txns": 4, "reviews": 0}
+    },
+    {
+      "name": "known different is asked again another day",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796877060000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": null, "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 10:01", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796891400000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 14:00 2", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796891460000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": null, "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 10/12/26 14:01 2", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796963400000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 11/12/26 10:00 3", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796963460000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": null, "counterparty": "SS RETAIL", "balancePaise": null, "raw": "NOTIFICATION SS RETAIL 50000 DEBIT 11/12/26 10:01 3", "timeKnown": true}
+      ],
+      "answers": [{"after": 1, "accept": false}],
+      "expected": {"txns": 6, "reviews": 1}
+    },
+    {
+      "name": "exact times two hours apart are not merged",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "NOTIFICATION SWIGGY 50000 DEBIT 10/12/26 12:00", "timeKnown": true}
+      ],
+      "expected": {"txns": 2, "reviews": 0}
+    },
+    {
+      "name": "a late live copy of a payment with a statement row stays separate",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "STATEMENT SWIGGY 50000 DEBIT 10/12/26", "timeKnown": false},
+        {"source": "NOTIFICATION", "sender": "PhonePe", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "NOTIFICATION SWIGGY 50000 DEBIT 10/12/26 12:00", "timeKnown": true}
+      ],
+      "expected": {"txns": 2, "reviews": 0}
+    },
+    {
+      "name": "RRN against a PhonePe transaction id is neutral",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": "436512345000", "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": "T2612012115123456789", "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "STATEMENT SWIGGY 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 1, "reviews": 0}
+    },
+    {
+      "name": "two different RRNs stay separate",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": "436512345000", "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "SMS SWIGGY 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": "436598765432", "accountLast4": "1234", "counterparty": "SWIGGY", "balancePaise": null, "raw": "STATEMENT SWIGGY 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "expected": {"txns": 2, "reviews": 0}
+    },
+    {
+      "name": "three statement rows against two SMS make three",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "SMS CHAI POINT 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796879700000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "SMS CHAI POINT 50000 DEBIT 10/12/26 10:45 2", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row1", "timeKnown": false},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row2", "timeKnown": false},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row3", "timeKnown": false}
+      ],
+      "expected": {"txns": 3, "reviews": 0}
+    },
+    {
+      "name": "two SMS after three statement rows make three",
+      "records": [
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row1", "timeKnown": false},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row2", "timeKnown": false},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "STATEMENT CHAI POINT 50000 DEBIT 10/12/26 row3", "timeKnown": false},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "SMS CHAI POINT 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796879700000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CHAI POINT", "balancePaise": null, "raw": "SMS CHAI POINT 50000 DEBIT 10/12/26 10:45 2", "timeKnown": true}
+      ],
+      "expected": {"txns": 3, "reviews": 0}
+    },
+    {
+      "name": "AI hints order likely-same first",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 74200, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 74200 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 74200, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": null, "raw": "STATEMENT SS RETAIL 74200 DEBIT 10/12/26", "timeKnown": false},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877600000, "amountPaise": 31800, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "GUPTA DAIRY", "balancePaise": null, "raw": "SMS GUPTA DAIRY 31800 DEBIT 10/12/26 10:10", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 31800, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "CITY MART", "balancePaise": null, "raw": "STATEMENT CITY MART 31800 DEBIT 10/12/26", "timeKnown": false},
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796878200000, "amountPaise": 52900, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "VERMA TRADERS", "balancePaise": null, "raw": "SMS VERMA TRADERS 52900 DEBIT 10/12/26 10:20", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 52900, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "KK ENTERPRISE", "balancePaise": null, "raw": "STATEMENT KK ENTERPRISE 52900 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "ai": [{"a": 0, "b": 1, "opinion": {"samePayment": "yes", "sameMerchant": "yes", "confidence": 0.9, "reason": "merchant legal name"}}, {"a": 4, "b": 5, "opinion": {"samePayment": "no", "sameMerchant": "no", "confidence": 0.9, "reason": "different merchant"}}],
+      "expected": {"txns": 6, "reviews": 3, "reviewOrder": [[0, 1], [2, 3], [4, 5]], "hints": ["On-device AI: probably the same payment (merchant legal name)", null, "On-device AI: probably two payments (different merchant)"]}
+    },
+    {
+      "name": "AI never merges",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 74200, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 74200 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 74200, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": null, "raw": "STATEMENT SS RETAIL 74200 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "ai": [{"a": 0, "b": 1, "opinion": {"samePayment": "yes", "sameMerchant": "yes", "confidence": 1.0, "reason": "merchant legal name"}}],
+      "expected": {"txns": 2, "reviews": 1, "hints": ["On-device AI: probably the same payment (merchant legal name)"]}
+    },
+    {
+      "name": "scan finds a planted duplicate",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "7788", "counterparty": "BLUE TOKAI", "balancePaise": null, "raw": "SMS BLUE TOKAI 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BLUE TOKAI", "balancePaise": null, "raw": "STATEMENT BLUE TOKAI 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "links": [{"after": 1, "card": "7788", "account": "1234"}],
+      "scan": true,
+      "expected": {"txns": 2, "reviews": 1, "found": 1, "merged": 0}
+    },
+    {
+      "name": "scan merges only what the balance proves",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "7788", "counterparty": "THIRD WAVE", "balancePaise": 400000, "raw": "SMS THIRD WAVE 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "THIRD WAVE ROASTERS", "balancePaise": 400000, "raw": "STATEMENT THIRD WAVE ROASTERS 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "links": [{"after": 1, "card": "7788", "account": "1234"}],
+      "scan": true,
+      "expected": {"txns": 1, "reviews": 0, "found": 0, "merged": 1}
+    },
+    {
+      "name": "scan leaves consecutive balances alone",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "7788", "counterparty": "BLUE TOKAI", "balancePaise": 400000, "raw": "SMS BLUE TOKAI 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "BLUE TOKAI", "balancePaise": 350000, "raw": "STATEMENT BLUE TOKAI 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "links": [{"after": 1, "card": "7788", "account": "1234"}],
+      "scan": true,
+      "expected": {"txns": 2, "reviews": 0, "found": 0, "merged": 0}
+    },
+    {
+      "name": "scan does not ask again about an answered pair",
+      "records": [
+        {"source": "SMS", "sender": "AD-HDFCBK", "timestamp": 1796877000000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SHARMA STORES", "balancePaise": null, "raw": "SMS SHARMA STORES 50000 DEBIT 10/12/26 10:00", "timeKnown": true},
+        {"source": "STATEMENT", "sender": "hdfc.pdf", "timestamp": 1796884200000, "amountPaise": 50000, "direction": "DEBIT", "kind": "PAYMENT", "channel": "UPI", "ref": null, "accountLast4": "1234", "counterparty": "SS RETAIL", "balancePaise": null, "raw": "STATEMENT SS RETAIL 50000 DEBIT 10/12/26", "timeKnown": false}
+      ],
+      "answers": [{"after": 1, "accept": false}],
+      "scan": true,
+      "expected": {"txns": 2, "reviews": 0, "found": 0, "merged": 0}
+    }
+  ]
+}

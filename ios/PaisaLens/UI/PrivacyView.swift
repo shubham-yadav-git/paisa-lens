@@ -23,6 +23,7 @@ struct PrivacyView: View {
     @State private var restoreURL: URL?
     @State private var confirmWipe = false
     @State private var showUnparsed = false
+    @State private var showReview = false
 
     var body: some View {
         let counts = repo.countsBySource
@@ -70,6 +71,19 @@ struct PrivacyView: View {
                                 row("questionmark.bubble", "\(repo.openUnparsed.count) skipped messages", "Looked like bank alerts but weren't understood. Not counted. Tap to see.")
                             }
                         }
+                        Button { model.checkForDuplicates() } label: {
+                            row("square.on.square", "Check for duplicates",
+                                "Looks again for payments counted twice. Only ones the bank balance proves are merged; the rest you decide.")
+                        }.id("duplicates")
+                        if let found = model.scanResult {
+                            HStack {
+                                Label(found, systemImage: "checkmark.circle").font(.footnote.weight(.medium))
+                                Spacer()
+                                if !repo.openReviews.isEmpty {
+                                    Button("Review") { showReview = true }.font(.caption.weight(.semibold)).buttonStyle(.bordered).tint(Brand.primary)
+                                }
+                            }
+                        }
                         let hidden = model.hiddenCount(.all)
                         if hidden > 0 {
                             NavigationLink { HiddenListView(group: .all) } label: {
@@ -84,7 +98,7 @@ struct PrivacyView: View {
                             "Runs on this iPhone with Apple Intelligence. Nothing is sent anywhere.")
                         if status.isAvailable {
                             Toggle(isOn: $model.aiEnabled) {
-                                row("text.magnifyingglass", "Read skipped messages", "Offers to read messages the app couldn't understand. You check each one before it's added.")
+                                row("text.magnifyingglass", "Read skipped messages", "Offers to read messages the app couldn't understand, and hints on possible duplicates. You decide; it never adds or merges by itself.")
                             }.tint(Brand.teal)
                         }
                     } header: { Text("On-device AI").id("ai") }
@@ -116,6 +130,11 @@ struct PrivacyView: View {
                 .onAppear {
                     if model.demoScreen == "reminders" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("reminders", anchor: .center) } }
                     if model.demoScreen == "ai" { model.demoScreen = nil; DispatchQueue.main.async { proxy.scrollTo("ai", anchor: .top) } }
+                    if model.demoScreen == "scan" {
+                        model.demoScreen = nil
+                        model.checkForDuplicates()
+                        DispatchQueue.main.async { proxy.scrollTo("duplicates", anchor: .center) }
+                    }
                     if model.demoScreen == "skipped" { model.demoScreen = nil; showUnparsed = true }
                 }
                 }
@@ -143,6 +162,7 @@ struct PrivacyView: View {
             .sheet(item: Binding(get: { restoreURL.map(IdentURL.init) }, set: { if $0 == nil { restoreURL = nil } })) { u in
                 NavigationStack { Form { RestoreBackupSection(url: u.url) { restoreURL = nil } }.navigationTitle("Restore backup") }
             }
+            .sheet(isPresented: $showReview) { NavigationStack { ReviewView() } }
             .sheet(isPresented: $showUnparsed) { NavigationStack { UnparsedView(queue: model.aiQueue) } }
             .alert("Wipe all data?", isPresented: $confirmWipe) {
                 Button("Wipe", role: .destructive) { model.wipeAll() }
@@ -184,6 +204,8 @@ struct RestoreBackupSection: View {
                     let data = try Data(contentsOf: url)
                     try Backup.restore(data, passphrase: pass, into: repo)
                     model.aiQueue.reset()
+                    model.aiPairs.reset()
+                    model.scanResult = nil
                     if url.path.contains("/Documents/Inbox/") { try? FileManager.default.removeItem(at: url) }
                     model.undo = nil
                     model.status = "Backup restored: \(repo.txns.count) transactions."
@@ -226,27 +248,64 @@ struct PassphraseSheet: View {
 
 struct ReviewView: View {
     @EnvironmentObject var repo: Repository
+    @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        ReviewList(queue: model.aiPairs)
+            .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .onAppear { model.judgePairs() }
+    }
+}
+
+private struct ReviewList: View {
+    @ObservedObject var queue: AIPairQueue
+    @EnvironmentObject var repo: Repository
+
+    var body: some View {
+        // Likely-same first once the on-device AI has looked.
+        let reviews = AIPairHint.order(repo.openReviews) { queue.hint($0, repo) }
         List {
-            if repo.openReviews.isEmpty { Text("All checked.").foregroundStyle(Brand.muted) }
-            ForEach(repo.openReviews) { r in
-                if let a = repo.txns[r.otherTxnId], let b = repo.txns[r.txnId] {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(r.asTransfer ? "Transfer between your accounts?" : "Same payment?").font(.headline)
-                        TxnRow(t: a); TxnRow(t: b)
-                        Text("\(Fmt.dayTime(a.timestamp, timeKnown: a.timeKnown)) and \(Fmt.dayTime(b.timestamp, timeKnown: b.timeKnown))").font(.caption).foregroundStyle(Brand.muted)
-                        HStack {
-                            Button(r.asTransfer ? "Yes, a transfer" : "Yes, merge") { repo.resolveReview(r.id, accept: true) }.brandButton()
-                            Button("No, keep both") { repo.resolveReview(r.id, accept: false) }.buttonStyle(.bordered)
-                        }
-                    }.padding(.vertical, 6)
+            if reviews.isEmpty { Text("All checked.").foregroundStyle(Brand.muted) }
+            if queue.isRunning {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("On-device AI is looking…").font(.caption).foregroundStyle(Brand.muted)
+                    Spacer()
+                    Button("Cancel") { queue.cancel() }.font(.caption).buttonStyle(.borderless)
                 }
             }
+            ForEach(reviews) { r in ReviewCard(review: r, queue: queue) }
         }
-        .navigationTitle("Review").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+    }
+}
+
+/// One "Same payment?" question, with the AI's hint when it has one.
+struct ReviewCard: View {
+    let review: ReviewEntity
+    @ObservedObject var queue: AIPairQueue
+    @EnvironmentObject var repo: Repository
+
+    var body: some View {
+        if let a = repo.txns[review.otherTxnId], let b = repo.txns[review.txnId] {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(review.asTransfer ? "Transfer between your accounts?" : "Same payment?").font(.headline)
+                TxnRow(t: a); TxnRow(t: b)
+                Text("\(Fmt.dayTime(a.timestamp, timeKnown: a.timeKnown)) and \(Fmt.dayTime(b.timestamp, timeKnown: b.timeKnown))")
+                    .font(.caption).foregroundStyle(Brand.muted)
+                if let hint = queue.hint(review, repo)?.text {
+                    Label(hint, systemImage: "sparkles").font(.caption.weight(.medium)).foregroundStyle(Brand.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Brand.primaryContainer.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                HStack {
+                    Button(review.asTransfer ? "Yes, a transfer" : "Yes, merge") { repo.resolveReview(review.id, accept: true) }.brandButton()
+                    Button("No, keep both") { repo.resolveReview(review.id, accept: false) }.buttonStyle(.bordered)
+                }
+            }.padding(.vertical, 6)
+        }
     }
 }
 
