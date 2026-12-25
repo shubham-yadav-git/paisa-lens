@@ -34,6 +34,8 @@ final class Repository: ObservableObject {
     private(set) var reconKept: Set<String> = []
     /// Account key → the day of a mark a later change cleared (the "small note").
     private(set) var reconCleared: [String: Int64] = [:]
+    /// rawHash → createdAt of records added from an on-device AI reading (the "AI" badge).
+    private(set) var aiRecords: [String: Int64] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -64,6 +66,7 @@ final class Repository: ObservableObject {
         statementImports = Dictionary(uniqueKeysWithValues: try s.allStatementImports().map { ($0.id, $0) })
         reconKept = Set(try s.value(Self.RECON_KEPT_KEY, as: [String].self) ?? [])
         reconCleared = try s.value(Self.RECON_CLEARED_KEY, as: [String: Int64].self) ?? [:]
+        aiRecords = try s.allAIRecords()
         bookCache = nil
         let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
         dismissals = [:]
@@ -98,6 +101,7 @@ final class Repository: ObservableObject {
     private var dirtyRulesVersion = false
     /// Marks touched (value before or after, so a removed one can be deleted), statement imports.
     private var dirtyRecon: [String: Reconciliation] = [:], dirtyStmt = Set<Int64>(), dirtyReconKV = false
+    private var dirtyAI = Set<String>()
     /// (last4, day) of transactions whose money changed while marks exist: cleared at the end of the write.
     private var reconTouched: [(String, Int64)] = []
     /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
@@ -256,6 +260,7 @@ final class Repository: ObservableObject {
                         if let cur = reconciliations[id] { try s.putReconciliation(cur) } else { try s.deleteReconciliation(accountKey: r.accountKey, throughDay: r.throughDay) }
                     }
                     for id in dirtyStmt { if let x = statementImports[id] { try s.putStatementImport(x) } else { try s.deleteStatementImport(id) } }
+                    for h in dirtyAI { if let t = aiRecords[h] { try s.putAIRecord(h, createdAt: t) } else { try s.deleteAIRecord(h) } }
                     if dirtyReconKV { try s.setValue(Self.RECON_KEPT_KEY, reconKept.sorted()); try s.setValue(Self.RECON_CLEARED_KEY, reconCleared) }
                 }
             } catch {
@@ -264,7 +269,7 @@ final class Repository: ObservableObject {
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
         dirtyDismissal = []; dirtyDeletedHash = []; dirtyAccount = []; dirtySelfId = []; dirtyRulesVersion = false
-        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false
+        dirtyRecon = [:]; dirtyStmt = []; dirtyReconKV = false; dirtyAI = []
         // Names (most frequent bank) may have changed; the book is rebuilt on next use.
         bookCache = nil
         version += 1
@@ -858,6 +863,27 @@ final class Repository: ObservableObject {
 
     func restoreDismissal(_ key: String) { setDismissal(key, nil) }
 
+    // MARK: on-device AI (docs/specs/on-device-ai.md)
+
+    /// "Add" on an AI reading the user checked: the record goes through the normal ingest (duplicates,
+    /// transfers, tombstones), the skipped message leaves the list, and the record is marked as
+    /// read by AI when it was actually stored.
+    @discardableResult
+    func addAIRead(_ r: ParsedRecord, unparsedId: Int64?, now: Int64 = Clock.nowMs()) -> Outcome {
+        write {
+            let o = ingestLocked(r)
+            applyRulesAfterIngest()
+            if o != .DUPLICATE && recHashCount[r.rawHash] != nil { aiRecords[r.rawHash] = now; dirtyAI.insert(r.rawHash) }
+            if let id = unparsedId, var u = unparsed[id] { u.dismissed = true; unparsed[id] = u; dirtyUnp.insert(id) }
+            return o
+        }
+    }
+
+    /// A transaction with a record added from an AI reading.
+    func isAIRead(_ txnId: Int64) -> Bool {
+        !aiRecords.isEmpty && (recIdsByTxn[txnId] ?? []).contains { records[$0].map { aiRecords[$0.p.rawHash] != nil } ?? false }
+    }
+
     // MARK: reconciliation
 
     /// The newest "Reconciled ✓" mark of an account.
@@ -996,6 +1022,7 @@ final class Repository: ObservableObject {
         var selfIds: [SelfId] = []
         var reconciliations: [Reconciliation] = []
         var statementImports: [StatementImport] = []
+        var aiRecords: [String: Int64] = [:]
     }
 
     var snapshot: Snapshot {
@@ -1004,7 +1031,7 @@ final class Repository: ObservableObject {
                  dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes,
                  accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value },
                  reconciliations: reconciliations.values.sorted { ($0.accountKey, $0.throughDay) < ($1.accountKey, $1.throughDay) },
-                 statementImports: statementImports.values.sorted { $0.id < $1.id })
+                 statementImports: statementImports.values.sorted { $0.id < $1.id }, aiRecords: aiRecords)
     }
 
     /// Replaces all data (backup restore).
@@ -1012,10 +1039,11 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
         accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
         rebuildIndexes()
         resetSession()
         write {
+            for (h, t) in s.aiRecords { aiRecords[h] = t; dirtyAI.insert(h) }
             for t in s.txns { putTxn(t) }
             for r in s.records { putRec(r) }
             for e in s.cardEvents { cardEvents[e.id] = e; dirtyCard.insert(e.id) }
@@ -1039,7 +1067,7 @@ final class Repository: ObservableObject {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
         dismissals = [:]; deletedHashes = [:]; accountRows = [:]; selfIds = [:]
-        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []
+        reconciliations = [:]; statementImports = [:]; reconKept = []; reconCleared = [:]; reconTouched = []; aiRecords = [:]
         rebuildIndexes()
         resetSession()
         version += 1

@@ -28,6 +28,12 @@ final class AppModel: ObservableObject {
     @Published var askReminderPermission = false
     /// DEBUG screenshots: a screen to open on the Overview tab (-PLScreen balances|cards|card|upcoming).
     @Published var demoScreen: String?
+    /// Settings toggle "On-device AI" (default on; only matters when the model is available).
+    @Published var aiEnabled: Bool { didSet { if !isDemo { UserDefaults.standard.set(aiEnabled, forKey: Self.AI_KEY) } } }
+    /// Apple's on-device model, or a fake in DEBUG screenshots (-PLAIFake, -PLAIOff).
+    let aiReader: MessageReader
+    let aiQueue = AIReadQueue()
+    static let AI_KEY = "aiEnabled"
 
     enum Tab: Hashable { case overview, transactions, insights, privacy }
 
@@ -51,6 +57,14 @@ final class AppModel: ObservableObject {
         onboarded = UserDefaults.standard.bool(forKey: "onboarded")
         lockEnabled = UserDefaults.standard.bool(forKey: "lockEnabled")
         billReminders = BillReminders.enabled
+        aiEnabled = UserDefaults.standard.object(forKey: Self.AI_KEY) as? Bool ?? true
+        #if DEBUG
+        if args.contains("-PLDemo") && args.contains("-PLAIOff") { aiReader = FakeMessageReader(state: .notSupported) }
+        else if args.contains("-PLDemo") && args.contains("-PLAIFake") { aiReader = DemoData.fakeAIReader }
+        else { aiReader = AppleMessageReader() }
+        #else
+        aiReader = AppleMessageReader()
+        #endif
         // Never touches disk until `start()`; tests and demo mode stay in memory.
         repo = try! Repository(store: nil)
         if underTest { return }
@@ -61,6 +75,7 @@ final class AppModel: ObservableObject {
             if args.contains("-PLDemoAccounts") { DemoData.seedAccounts(repo) }
             if args.contains("-PLDemoBillPay") { DemoData.seedBillPayment(repo) }
             if args.contains("-PLDemoRecon") { DemoData.seedRecon(repo) }
+            if args.contains("-PLAIFake") { DemoData.seedSkipped(repo) }
             onboarded = !args.contains("-PLOnboarding")
             if let i = args.firstIndex(of: "-PLTab"), i + 1 < args.count {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
@@ -531,6 +546,26 @@ final class AppModel: ObservableObject {
             skipped: report.skippedRows, skippedLines: report.skippedLines, importedAt: now))
     }
 
+    // MARK: on-device AI
+
+    var aiAvailability: AIAvailability { aiReader.availability() }
+
+    /// The skipped-message AI actions show only when the OS reports the model available and the
+    /// toggle is on.
+    static func showsAIActions(enabled: Bool, reader: MessageReader) -> Bool { enabled && reader.isAvailable() }
+    var showsAIActions: Bool { Self.showsAIActions(enabled: aiEnabled, reader: aiReader) }
+
+    func addAIRead(_ r: ParsedRecord, unparsedId: Int64) {
+        let o = repo.addAIRead(r, unparsedId: unparsedId)
+        aiQueue.forget(unparsedId)
+        status = o == .DUPLICATE ? "Already there: matched an existing transaction" : (o == .MERGED ? "Matched an existing transaction" : "Added")
+    }
+
+    func notATransaction(_ unparsedId: Int64) {
+        repo.dismissUnparsed(unparsedId)
+        aiQueue.forget(unparsedId)
+    }
+
     // MARK: reconciliation
 
     /// The report for an account and period, with the statement it was opened from (or one
@@ -636,6 +671,9 @@ final class AppModel: ObservableObject {
         Task { await BillReminders.removeAll(delivered: true) }
         if !isDemo { UserDefaults.standard.removeObject(forKey: BillReminders.enabledKey) }
         billReminders = true
+        aiQueue.cancel()
+        if !isDemo { UserDefaults.standard.removeObject(forKey: Self.AI_KEY) }
+        aiEnabled = true
         (try? Spool.default())?.clear()
         Connections.reset()
         if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {

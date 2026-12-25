@@ -184,6 +184,49 @@ enum SmsParser {
         return parse(sender: fallbackSender, body: body, timestamp: timestamp)
     }
 
+    // MARK: helpers for the on-device AI validator (docs/specs/on-device-ai.md)
+
+    /// OTP, promo, collect request, due / reminder, statement of dues, or a balance-only alert:
+    /// never a transaction, whatever a model says.
+    static func isNonTransaction(_ body: String) -> Bool {
+        let text = body.collapseSpaces()
+        if IGNORE_PATTERNS.contains(where: { $0.contains(text) }) { return true }
+        let lower = text.lowercased()
+        return !DEBIT_WORDS.contains(text) && !CREDIT_WORDS.contains(text) && !FAILED.contains(lower) && BAL_WORD.contains(lower)
+    }
+
+    /// The direction an explicit word gives (the first of debited / credited / spent / received /
+    /// Dr / Cr …), as the parser reads it; nil when the text has none.
+    static func explicitDirection(_ body: String) -> Direction? {
+        let text = body.collapseSpaces()
+        if SENT_TO_YOU.contains(text) { return .CREDIT }
+        let d = DEBIT_WORDS.find(text)?.start ?? Int.max
+        let c = CREDIT_WORDS.find(text)?.start ?? Int.max
+        if d == Int.max && c == Int.max { return nil }
+        return d <= c ? .DEBIT : .CREDIT
+    }
+
+    /// INR amounts written in the text (currency-marked, or right after a debit/credit verb), in
+    /// paise. Balance and card-limit figures are left out; so is everything in a foreign-currency
+    /// message before its first INR figure.
+    static func inrAmounts(_ body: String) -> Set<Int64> {
+        let text = body.collapseSpaces()
+        let exclude = [BALANCE.find(text)?.range, LIMIT.find(text)?.range].compactMap { $0 }
+        func ok(_ r: NSRange) -> Bool { !exclude.contains { r.location >= $0.location && r.location < $0.location + $0.length } }
+        var out = Set<Int64>()
+        for (i, rx) in [Amounts.CURRENCY_AMOUNT, VERB_AMOUNT, Amounts.AMOUNT_THEN_CURRENCY].enumerated() {
+            for m in rx.findAll(text) where ok(m.range) {
+                // "USD 11.80 spent": the number after a verb in a foreign-currency message isn't INR.
+                if i == 1, let f = FOREIGN_AMOUNT.find(text), f.range.location < m.range.location + m.range.length { continue }
+                if let p = Amounts.toPaise(m.g(1)), p > 0 { out.insert(p) }
+            }
+        }
+        return out
+    }
+
+    static func balance(_ body: String) -> Int64? { BALANCE.find(body.collapseSpaces()).flatMap { Amounts.toPaise($0.g(1)) } }
+    static func ref(_ body: String) -> String? { REF_PATTERNS.lazy.compactMap { $0.find(body.collapseSpaces())?.g(1) }.first?.uppercased() }
+
     private static func firstAmountOutside(_ text: String, exclude: [NSRange]) -> Int64? {
         func ok(_ r: NSRange) -> Bool {
             !exclude.contains { r.location >= $0.location && r.location < $0.location + $0.length }

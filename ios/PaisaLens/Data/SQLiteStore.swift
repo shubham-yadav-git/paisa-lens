@@ -15,14 +15,14 @@ final class SQLiteStore {
 
     /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
     static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                         "reconciliations", "statement_imports"]
+                         "reconciliations", "statement_imports", "ai_records"]
     private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids",
-                                                    "reconciliations", "statement_imports"]
+                                                    "reconciliations", "statement_imports", "ai_records"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
     /// 2: + dismissals, deleted_hashes (dismiss-delete spec). 3: + accounts, self_ids (my-accounts spec).
-    /// 4: + reconciliations, statement_imports (reconciliation spec).
-    static let schemaVersion: Int32 = 4
+    /// 4: + reconciliations, statement_imports (reconciliation spec). 5: + ai_records (on-device AI spec).
+    static let schemaVersion: Int32 = 5
 
     init(url: URL) throws {
         self.url = url
@@ -110,6 +110,9 @@ final class SQLiteStore {
                         skippedText TEXT,
                         importedAt INTEGER NOT NULL)
                     """)
+            }
+            if v < 5 {
+                try exec("CREATE TABLE IF NOT EXISTS ai_records (rawHash TEXT PRIMARY KEY NOT NULL, createdAt INTEGER NOT NULL)")
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -421,6 +424,33 @@ final class SQLiteStore {
             out.append(StatementImport(id: sqlite3_column_int64(st, 0), accountKey: text(1), fileName: text(2) ?? "", fromDay: int(3), toDay: int(4),
                                        openingPaise: int(5), closingPaise: int(6), rows: Int(int(7) ?? 0), skipped: Int(int(8) ?? 0),
                                        skippedLines: StatementImport.lines(fromSkippedText: text(9)), importedAt: int(10) ?? 0))
+        }
+        return out
+    }
+
+    // MARK: ai_records
+
+    func putAIRecord(_ hash: String, createdAt: Int64) throws {
+        let st = try prepare("INSERT OR REPLACE INTO ai_records (rawHash, createdAt) VALUES (?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, hash)
+        sqlite3_bind_int64(st, 2, createdAt)
+        try step(st)
+    }
+
+    func deleteAIRecord(_ hash: String) throws {
+        let st = try prepare("DELETE FROM ai_records WHERE rawHash = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, hash)
+        try step(st)
+    }
+
+    func allAIRecords() throws -> [String: Int64] {
+        let st = try prepare("SELECT rawHash, createdAt FROM ai_records")
+        defer { sqlite3_finalize(st) }
+        var out: [String: Int64] = [:]
+        while sqlite3_step(st) == SQLITE_ROW {
+            if let h = sqlite3_column_text(st, 0) { out[String(cString: h)] = sqlite3_column_int64(st, 1) }
         }
         return out
     }

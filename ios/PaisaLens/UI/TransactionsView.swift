@@ -182,6 +182,11 @@ struct TxnRow: View {
                     if t.kind != .PAYMENT && t.kind.label != t.category.label { Text("· \(t.kind.label)") }
                     if t.excluded { Text("· excluded") }
                     if notMine { Text("· not mine") }
+                    if repo.isAIRead(t.id) {
+                        Text("AI").font(.caption2.weight(.bold)).padding(.horizontal, 4).padding(.vertical, 1)
+                            .foregroundStyle(Brand.primary).background(Brand.primaryContainer, in: Capsule())
+                            .accessibilityLabel("Read by on-device AI")
+                    }
                 }.font(.caption).foregroundStyle(Brand.muted).lineLimit(1)
             }
             Spacer()
@@ -235,6 +240,7 @@ struct TxnDetailView: View {
                         }
                     }
                     if let r = t.ref { LabeledContent("Reference", value: r) }
+                    if repo.isAIRead(t.id) { Label("Read by on-device AI", systemImage: "sparkles").font(.footnote) }
                     if t.category == .TRANSFER { Text("🔁 Transfer between your own accounts: not counted as spending or income.").font(.footnote) }
                     if t.category == .CARD_BILL && !t.categoryLocked { Text("💳 Credit card bill payment: the purchases on the card already counted.").font(.footnote) }
                     if repo.book.isNotMine(t.accountLast4) { Text("👪 On an account marked not mine: listed, never counted.").font(.footnote) }

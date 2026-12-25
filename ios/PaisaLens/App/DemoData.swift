@@ -169,6 +169,33 @@ enum DemoData {
         }
     }
 
+    // MARK: on-device AI (screenshots: the simulator's model can't be relied on)
+
+    static let skippedHinglish = "Aapke khate XX1234 se Rs 450.00 kat gaye, SWIGGY ko. Ref 436512349911 -HDFC Bank"
+    static let skippedForeign = "USD 11.80 spent on HDFC Bank Card x5678 at OPENAI *CHATGPT. Avl Lmt: INR 1,23,000.00"
+    static let skippedSample = "Your a/c XX4321 has a txn of INR 1,250 at MERCHANT 8812 (unrecognised format sample)"
+
+    /// -PLAIFake: two more skipped messages.
+    @MainActor
+    static func seedSkipped(_ repo: Repository) {
+        let now = Clock.nowMs()
+        repo.addUnparsed(sender: "AD-HDFCBK", timestamp: now - 3 * 3_600_000, body: skippedHinglish)
+        repo.addUnparsed(sender: "AD-HDFCBK", timestamp: now - 26 * 3_600_000, body: skippedForeign)
+    }
+
+    /// Canned model answers; the real validation still runs on them. The foreign-currency one
+    /// "reads" the card limit as the amount and is rejected.
+    static var fakeAIReader: FakeMessageReader {
+        FakeMessageReader(state: .available, answers: [
+            skippedHinglish: AICandidate(isTransaction: true, amount: "450.00", direction: "DEBIT", merchant: "Swiggy", date: nil,
+                                         accountLast4: "1234", kind: "payment", confidence: 0.86),
+            skippedForeign: AICandidate(isTransaction: true, amount: "1,23,000.00", direction: "DEBIT", merchant: "OpenAI", date: nil,
+                                        accountLast4: "5678", kind: "payment", confidence: 0.7),
+            skippedSample: AICandidate(isTransaction: true, amount: "1,250", direction: "DEBIT", merchant: "MERCHANT 8812", date: nil,
+                                       accountLast4: "4321", kind: "payment", confidence: 0.9),
+        ])
+    }
+
     /// -PLDemoHidden: a few dismissals so the "Hidden …" rows and lists show.
     @MainActor
     static func seedHidden(_ repo: Repository) {

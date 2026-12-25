@@ -89,6 +89,8 @@ enum Backup {
             "version": 1, "txns": txns, "records": recs, "cardEvents": cards,
             "dismissals": dismissals, "deletedHashes": deleted, "accounts": accounts, "selfIds": selfIds,
             "reconciliations": recons, "statementImports": imports,
+            // On-device AI spec: hashes of AI-read records (same key on Android; absent → empty).
+            "aiRecords": s.aiRecords.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] },
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -148,6 +150,8 @@ enum Backup {
             guard let v = str(o, "v"), let k = SelfIdKind(rawValue: str(o, "kind") ?? "") else { return nil }
             return SelfId.make(v, kind: k, now: i64(o, "t") ?? 0)
         }
+        var ai: [String: Int64] = [:]
+        for o in objs("aiRecords") { if let h = str(o, "h") { ai[h] = i64(o, "t") ?? 0 } }
         let recons = objs("reconciliations").compactMap { o -> Reconciliation? in
             guard let a = str(o, "a"), let d = i64(o, "d") else { return nil }
             return Reconciliation(accountKey: a, throughDay: d, closingPaise: i64(o, "c"), createdAt: i64(o, "t") ?? 0)
@@ -162,7 +166,7 @@ enum Backup {
         }
         return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
                                    dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds,
-                                   reconciliations: recons, statementImports: imports)
+                                   reconciliations: recons, statementImports: imports, aiRecords: ai)
     }
 
     @MainActor
