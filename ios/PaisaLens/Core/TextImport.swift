@@ -8,7 +8,8 @@ import Foundation
 /// is available the row is skipped and counted, never guessed.
 enum PdfStatementParser {
 
-    private static let LEAD_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b"#)
+    // An optional serial-number column ("1  01/12/2026 …", ICICI, Kotak) before the date.
+    private static let LEAD_DATE = Rx(#"^\s*(?:\d{1,4}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b"#)
     private static let MONEY = Rx(#"(?<![\w/.\-])(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*\(?(Dr|Cr|DR|CR|dr|cr)\)?)?(?![\w/])"#)
     private static let SECOND_DATE = Rx(#"^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+"#)
     private static let CREDIT_HINT = Rx(#"\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]"#, ignoreCase: true)
@@ -20,9 +21,12 @@ enum PdfStatementParser {
 
         // Join continuation lines (narrations wrap) onto the row that started with a date.
         var rows: [(StatementImporter.Day, String)] = []
-        var prevBalance: Int64? = nil
+        var opening: Int64? = nil
         for line in lines {
-            if OPENING.contains(line), let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) { prevBalance = v; continue }
+            if OPENING.contains(line), let b = MONEY.findAll(line).last, let v = StatementImporter.money(b.g(1)) {
+                if opening == nil && rows.isEmpty { opening = abs(v) }
+                continue
+            }
             if let m = LEAD_DATE.find(line), let day = StatementImporter.parseDate(m.g(1)) {
                 rows.append((day, String((line as NSString).substring(from: m.range.location + m.range.length)).trimmed))
             } else if !rows.isEmpty && MONEY.findAll(rows[rows.count - 1].1).isEmpty {
@@ -30,7 +34,10 @@ enum PdfStatementParser {
             }
         }
 
-        var records: [ParsedRecord] = []
+        // Pass 1: amounts, balance and any explicit direction for each row.
+        struct Cand { let day: StatementImporter.Day; let rest: String; let desc: String; let amount: Int64; let balance: Int64?
+                      let direction: Direction?; let creditHint: Bool }
+        var cands: [Cand] = []
         var skipped = 0
         for (day, rest0) in rows {
             // Drop a value-date column right after the transaction date.
@@ -41,31 +48,36 @@ enum PdfStatementParser {
             let desc = (rest as NSString).substring(to: first.range.location).trimmed
             let values = amounts.compactMap { m -> (Int64, String)? in StatementImporter.money(m.g(1)).map { ($0, m.g(2).lowercased()) } }
             guard !values.isEmpty else { skipped += 1; continue }
-
-            var amount: Int64
+            let amt = values.count >= 2 ? values[values.count - 2] : values[0]
+            let balance: Int64? = values.count >= 2 ? abs(values[values.count - 1].0) : nil
             var direction: Direction? = nil
-            var balance: Int64? = nil
-            if values.count >= 2 {
-                balance = abs(values[values.count - 1].0)
-                amount = abs(values[values.count - 2].0)
-                let marker = values[values.count - 2].1
-                if marker == "dr" { direction = .DEBIT } else if marker == "cr" { direction = .CREDIT }
-                if direction == nil, let pb = prevBalance, let b = balance {
-                    if b == pb - amount { direction = .DEBIT } else if b == pb + amount { direction = .CREDIT }
-                }
-                if direction == nil, values[values.count - 2].0 < 0 { direction = .DEBIT }
-            } else {
-                amount = abs(values[0].0)
-                let marker = values[0].1
-                if marker == "dr" || values[0].0 < 0 { direction = .DEBIT } else if marker == "cr" { direction = .CREDIT }
-            }
-            if direction == nil && prevBalance == nil && CREDIT_HINT.contains(desc) { direction = .CREDIT }
-            if let b = balance { prevBalance = b }
-            guard let dir = direction, amount > 0 else { skipped += 1; continue }
-            let ts = day.timestamp(hour: StatementImporter.STATEMENT_HOUR, zone: zone)
-            let rowText = "\(day.year)-\(day.month)-\(day.day) \(rest)"
-            records.append(StatementImporter.record(fileName: fileName, desc: desc, amount: amount, direction: dir, ts: ts,
-                                                    ref: nil, accountLast4: accountLast4, balance: balance, rowText: rowText))
+            if amt.1 == "dr" || amt.0 < 0 { direction = .DEBIT } else if amt.1 == "cr" { direction = .CREDIT }
+            let amount = abs(amt.0)
+            guard amount > 0 else { skipped += 1; continue }
+            cands.append(Cand(day: day, rest: rest, desc: desc, amount: amount, balance: balance, direction: direction, creditHint: CREDIT_HINT.contains(desc)))
+        }
+
+        // Pass 2: direction from the running balance. Statements are printed oldest-first or
+        // newest-first; use whichever order makes more balances add up.
+        func fromBalance(_ prev: Int64?, _ c: Cand) -> Direction? {
+            guard let b = c.balance, let p = prev else { return nil }
+            if b == p - c.amount { return .DEBIT }
+            if b == p + c.amount { return .CREDIT }
+            return nil
+        }
+        let n = cands.count
+        let forward = (0..<n).map { i in fromBalance(i == 0 ? opening : cands[i - 1].balance, cands[i]) }
+        let backward = (0..<n).map { i in fromBalance(i == n - 1 ? nil : cands[i + 1].balance, cands[i]) }
+        let chosen = backward.compactMap { $0 }.count > forward.compactMap { $0 }.count ? backward : forward
+        let anyBalance = cands.contains { $0.balance != nil }
+
+        var records: [ParsedRecord] = []
+        for (i, c) in cands.enumerated() {
+            guard let dir = c.direction ?? chosen[i] ?? ((!anyBalance && c.creditHint) ? .CREDIT : nil) else { skipped += 1; continue }
+            let ts = c.day.timestamp(hour: StatementImporter.STATEMENT_HOUR, zone: zone)
+            let rowText = "\(c.day.year)-\(c.day.month)-\(c.day.day) \(c.rest)"
+            records.append(StatementImporter.record(fileName: fileName, desc: c.desc, amount: c.amount, direction: dir, ts: ts,
+                                                    ref: nil, accountLast4: accountLast4, balance: c.balance, rowText: rowText))
         }
         return StatementImporter.Report(records: records, skippedRows: skipped, headerFound: !rows.isEmpty)
     }

@@ -61,4 +61,31 @@ class PdfTextTest {
     @Test fun garbageIsFailedNotLocked() {
         assertEquals(PdfText.Result.Failed, PdfText.extract("%PDF-1.4 nonsense".toByteArray(), null))
     }
+
+    /** A table stored column by column (all dates, then narrations, then amounts), as many bank PDFs are. */
+    @Test fun columnWiseTableKeepsRowsTogether() {
+        val rows = listOf(
+            listOf("Date", "Narration", "Withdrawal", "Deposit", "Balance"),
+            listOf("", "Opening Balance", "", "", "11,000.00"),
+            listOf("24/12/2026", "UPI-SWIGGY-436512345678", "450.00", "", "10,550.00"),
+            listOf("25/12/2026", "NEFT CR-ACME PVT LTD-SALARY", "", "85,000.00", "95,550.00"),
+            listOf("26/12/2026", "POS BIG BAZAAR", "1,550.00", "", "94,000.00"),
+        )
+        val xs = listOf(30f, 110f, 330f, 410f, 490f)
+        val bytes = PDDocument().use { doc ->
+            val page = PDPage(); doc.addPage(page)
+            PDPageContentStream(doc, page).use { cs ->
+                for (col in xs.indices) for ((r, row) in rows.withIndex()) {
+                    if (row[col].isEmpty()) continue
+                    cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 9f)
+                    cs.newLineAtOffset(xs[col], 740f - r * 18f); cs.showText(row[col]); cs.endText()
+                }
+            }
+            ByteArrayOutputStream().also { doc.save(it) }.toByteArray()
+        }
+        val text = (PdfText.extract(bytes, null) as PdfText.Result.Text).text
+        val rep = PdfStatementParser.parse("s.pdf", text, "1234", ZoneId.of("Asia/Kolkata"))
+        assertEquals(text, listOf(450_00L, 85_000_00L, 1_550_00L), rep.records.map { it.amountPaise })
+        assertEquals(text, listOf(Direction.DEBIT, Direction.CREDIT, Direction.DEBIT), rep.records.map { it.direction })
+    }
 }

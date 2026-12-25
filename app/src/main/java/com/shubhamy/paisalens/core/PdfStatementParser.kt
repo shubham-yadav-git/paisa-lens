@@ -17,7 +17,8 @@ import java.util.Locale
  */
 object PdfStatementParser {
 
-    private val LEAD_DATE = Regex("""^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b""")
+    // An optional serial-number column ("1  01/12/2026 …", ICICI, Kotak) before the date.
+    private val LEAD_DATE = Regex("""^\s*(?:\d{1,4}[.)]?\s+)?(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4}|[A-Za-z]{3} \d{1,2}, \d{4})\b""")
     private val MONEY = Regex("""(?<![\w/.\-])(-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{2})(?:\s*\(?(Dr|Cr|DR|CR|dr|cr)\)?)?(?![\w/])""")
     private val SECOND_DATE = Regex("""^\s*(\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}|\d{1,2}[ \-/][A-Za-z]{3}[ \-/]\d{2,4})\s+""")
     private val CREDIT_HINT = Regex("""\b(neft cr|imps cr|by transfer|by clg|salary|refund|reversal|interest|cashback|deposit|credited|received)\b|^(?:upi[-/])?cr[-/]""", RegexOption.IGNORE_CASE)
@@ -38,11 +39,11 @@ object PdfStatementParser {
         // Join continuation lines (narrations wrap) onto the row that started with a date.
         data class Row(val day: java.time.LocalDate, var rest: String)
         val rows = mutableListOf<Row>()
-        var prevBalance: Long? = null
+        var opening: Long? = null
         for (line in lines) {
             if (OPENING.containsMatchIn(line)) {
                 val v = MONEY.findAll(line).lastOrNull()?.let { StatementImporter.money(it.groupValues[1]) }
-                if (v != null) { prevBalance = v; continue }
+                if (v != null) { if (opening == null && rows.isEmpty()) opening = kotlin.math.abs(v); continue }
             }
             val m = LEAD_DATE.find(line)
             val day = m?.let { StatementImporter.parseDate(it.groupValues[1]) }?.toLocalDate()
@@ -53,7 +54,10 @@ object PdfStatementParser {
             }
         }
 
-        val records = mutableListOf<ParsedRecord>()
+        // Pass 1: amounts, balance and any explicit direction for each row.
+        class Cand(val day: java.time.LocalDate, val rest: String, val desc: String, val amount: Long, val balance: Long?,
+                   var direction: Direction?, val creditHint: Boolean)
+        val cands = mutableListOf<Cand>()
         var skipped = 0
         for ((day, rest0) in rows) {
             // Drop a value-date column right after the transaction date.
@@ -65,32 +69,39 @@ object PdfStatementParser {
             val desc = rest.substring(0, first.range.first).trim()
             val values = amounts.mapNotNull { m -> StatementImporter.money(m.groupValues[1])?.let { it to m.groupValues[2].lowercase() } }
             if (values.isEmpty()) { skipped++; continue }
-
-            val amount: Long
-            var direction: Direction? = null
-            var balance: Long? = null
-            if (values.size >= 2) {
-                balance = kotlin.math.abs(values[values.size - 1].first)
-                amount = kotlin.math.abs(values[values.size - 2].first)
-                val marker = values[values.size - 2].second
-                if (marker == "dr") direction = Direction.DEBIT else if (marker == "cr") direction = Direction.CREDIT
-                val pb = prevBalance
-                if (direction == null && pb != null) {
-                    if (balance == pb - amount) direction = Direction.DEBIT else if (balance == pb + amount) direction = Direction.CREDIT
-                }
-                if (direction == null && values[values.size - 2].first < 0) direction = Direction.DEBIT
-            } else {
-                amount = kotlin.math.abs(values[0].first)
-                val marker = values[0].second
-                if (marker == "dr" || values[0].first < 0) direction = Direction.DEBIT else if (marker == "cr") direction = Direction.CREDIT
+            val amt = if (values.size >= 2) values[values.size - 2] else values[0]
+            val balance = if (values.size >= 2) kotlin.math.abs(values.last().first) else null
+            val direction = when {
+                amt.second == "dr" || amt.first < 0 -> Direction.DEBIT
+                amt.second == "cr" -> Direction.CREDIT
+                else -> null
             }
-            if (direction == null && prevBalance == null && CREDIT_HINT.containsMatchIn(desc)) direction = Direction.CREDIT
-            if (balance != null) prevBalance = balance
-            if (direction == null || amount <= 0) { skipped++; continue }
-            val ts = day.atTime(StatementImporter.STATEMENT_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
+            val amount = kotlin.math.abs(amt.first)
+            if (amount <= 0) { skipped++; continue }
+            cands += Cand(day, rest, desc, amount, balance, direction, CREDIT_HINT.containsMatchIn(desc))
+        }
+
+        // Pass 2: direction from the running balance. Statements are printed oldest-first or
+        // newest-first; use whichever order makes more balances add up.
+        fun fromBalance(prev: Long?, c: Cand): Direction? {
+            val b = c.balance ?: return null
+            if (prev == null) return null
+            return when (b) { prev - c.amount -> Direction.DEBIT; prev + c.amount -> Direction.CREDIT; else -> null }
+        }
+        val n = cands.size
+        val forward = (0 until n).map { i -> fromBalance(if (i == 0) opening else cands[i - 1].balance, cands[i]) }
+        val backward = (0 until n).map { i -> fromBalance(if (i == n - 1) null else cands[i + 1].balance, cands[i]) }
+        val chosen = if (backward.count { it != null } > forward.count { it != null }) backward else forward
+        val anyBalance = cands.any { it.balance != null }
+
+        val records = mutableListOf<ParsedRecord>()
+        for ((i, c) in cands.withIndex()) {
+            val direction = c.direction ?: chosen[i] ?: if (!anyBalance && c.creditHint) Direction.CREDIT else null
+            if (direction == null) { skipped++; continue }
+            val ts = c.day.atTime(StatementImporter.STATEMENT_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
             // Same row text as iOS ("2026-12-24 …", no zero padding) so both apps hash a row alike.
-            val rowText = "${day.year}-${day.monthValue}-${day.dayOfMonth} $rest"
-            records += StatementImporter.record(fileName, desc, amount, direction, ts, null, accountLast4, balance, rowText)
+            val rowText = "${c.day.year}-${c.day.monthValue}-${c.day.dayOfMonth} ${c.rest}"
+            records += StatementImporter.record(fileName, c.desc, c.amount, direction, ts, null, accountLast4, c.balance, rowText)
         }
         return StatementImporter.Report(records, skipped, headerFound = rows.isNotEmpty())
     }
