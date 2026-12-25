@@ -107,7 +107,7 @@ object Cards {
     /** Purchases on the card since [since] (the statement, or 30 days back). */
     fun cycleSpend(last4: String, since: Long, txns: List<TxnView>): Long {
         val f = cycleFilter(last4, since)
-        return txns.filter { f.basis.includes(it) && f.matches(it) }.sumOf { it.amountPaise }
+        return txns.filter { f.matches(it) }.sumOf { it.amountPaise }
     }
 
     /** Purchases on the card after [since] (strictly): debits of kind PAYMENT. Counted rows only ([Basis.COUNTED]). */

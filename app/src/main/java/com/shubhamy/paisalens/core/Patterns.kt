@@ -221,7 +221,7 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
             else if (r <= 0.7) out += Insight("💼", "Weekdays cost more than weekends", "A weekend day is ${(r * 100).roundToInt()}% of a weekday.", d.weekend!!)
         }
         o.peakHour?.let { h -> out += Insight("🕗", "Your busiest time to pay: around ${hourLabel(h)}", if (o.lateNightPct >= 15) "${o.lateNightPct}% happens between 10 pm and 4 am." else "From payments with a known time.",
-            if (o.lateNightPct >= 15 && d.lateNight != null) d.lateNight else d.peakHour!!) }
+            d.peakHour!!) }
         if (o.recurringCount > 0) out += Insight("🔁", "Fixed commitments: ${Amounts.format(o.recurringMonthlyPaise)} a month", "${o.recurringCount} regular payment${if (o.recurringCount > 1) "s" else ""} (subscriptions, rent, bills).", d.recurring!!)
         o.highestMonth?.let { (m, v) -> if (o.monthsCovered >= 3) out += Insight("📅", "Most expensive month: ${m.month.name.lowercase().replaceFirstChar(Char::uppercase)} ${m.year}", "${Amounts.format(v)}, against an average of ${Amounts.format(o.avgMonthlySpendPaise)}.", d.months.getValue(m)) }
         return out

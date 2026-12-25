@@ -47,6 +47,10 @@ class DrillDownTest {
         add(t(ts(2026, 12, 14, 9, 0), 10_000_00, Category.TRANSFER, "Me", acct = "1234"))
         add(t(ts(2026, 12, 15, 12, 0), 1_200_00, Category.REFUND, "Amazon", Direction.CREDIT, Kind.REFUND, acct = "5678"))
         add(t(ts(2026, 12, 16, 11, 0), 18_000_00, Category.CARD_BILL, "HDFC Card", Direction.CREDIT, Kind.BILL_PAYMENT, acct = "5678"))
+        // November: rows the savings figure must not count.
+        add(t(ts(2026, 11, 18, 9, 0), 5_000_00, Category.TRANSFER, "Me Again"))
+        add(t(ts(2026, 11, 19, 9, 0), 7_000_00, Category.CARD_BILL, "HDFC Card Pay", kind = Kind.BILL_PAYMENT))
+        add(t(ts(2026, 11, 20, 9, 0), 3_000_00, Category.SHOPPING, "Excluded Too", excluded = true))
         // October: refunds bigger than spending in a fresh category merchant.
         add(t(ts(2026, 10, 20, 12, 0), 90_000_00, Category.REFUND, "Big Refund", Direction.CREDIT, Kind.REFUND))
     }
@@ -77,12 +81,16 @@ class DrillDownTest {
         assertTrue(TxnFilter(hourFrom = 22, hourTo = 24).apply(data, zone).any { it.merchant == "Zomato" })
         // Basis decides the rows: SPEND drops excluded, failed and transfers; ALL keeps them.
         val dec = TxnFilter.month(dec, zone)
-        val all = dec.copy(basis = Basis.ALL).apply(data, zone).map { it.merchant }
-        assertTrue(all.containsAll(listOf("Excluded Shop", "Failed Cafe", "Me")))
+        val allNames = dec.copy(basis = Basis.ALL).apply(data, zone).map { it.merchant }
+        assertTrue(allNames.containsAll(listOf("Excluded Shop", "Failed Cafe", "Me")))
         assertTrue(dec.copy(basis = Basis.SPEND).apply(data, zone).none { it.merchant in setOf("Excluded Shop", "Failed Cafe", "Me", "ACME") })
         assertTrue(dec.copy(basis = Basis.COUNTED).apply(data, zone).none { it.merchant in setOf("Excluded Shop", "Failed Cafe") })
-        val flow = dec.copy(basis = Basis.FLOW).run(data, zone)
-        assertEquals(flow.inPaise - flow.outPaise, flow.totalPaise)
+        val all = dec.copy(basis = Basis.ALL).run(data, zone)
+        assertEquals(all.inPaise - all.outPaise, all.totalPaise)
+        assertEquals(DrillTotal.NET, all.total.label)
+        // COUNTED one way only: the plain sum.
+        assertEquals(dec.copy(basis = Basis.COUNTED, direction = Direction.DEBIT).run(data, zone).outPaise,
+            dec.copy(basis = Basis.COUNTED, direction = Direction.DEBIT).run(data, zone).totalPaise)
     }
 
     @Test fun monthBoundsAreInclusiveExclusive() {
@@ -98,7 +106,8 @@ class DrillDownTest {
         val late = TxnFilter.month(dec, zone).copy(hourFrom = 22, hourTo = 4).apply(data, zone).map { it.merchant }.toSet()
         assertEquals(setOf("SWIGGY LTD", "Myntra", "Zomato", "Swiggy"), late)   // 00:00, 03:59, 22:00, 23:30; not 04:00
         assertEquals(0, TxnFilter(hourFrom = 12, hourTo = 13, merchantKey = "indigo").apply(data, zone).size)   // no time known
-        assertEquals(1, TxnFilter(hourFrom = 4, merchantKey = "swiggy").apply(data, zone).size)                // one-hour default
+        assertEquals(1, TxnFilter(hourFrom = 4, hourTo = 5, merchantKey = "swiggy").apply(data, zone).size)
+        assertEquals(2, TxnFilter(hourFrom = 4, merchantKey = "swiggy").apply(data, zone).size)                  // hourTo defaults to 24
     }
 
     @Test fun weekdayIsIsoAndIgnoresTime() {
@@ -186,6 +195,11 @@ class DrillDownTest {
         assertEquals(o.avgMonthlyIncomePaise, total(d.income) / full / 100 * 100)
         val inc = total(d.income); val kept = total(d.saved)
         assertEquals(o.savingsRatePct, (kept * 100 / inc).toInt())
+        // Exactly income − net spending over the full months: transfers, card bills and excluded rows left out.
+        val fullRows = data.filter { val m = ins.monthOf(it.timestamp); m >= o.from && m < dec }
+        val net = (fullRows.filter { it.isSpend }.sumOf { it.amountPaise } - fullRows.filter { it.isRefund }.sumOf { it.amountPaise }).coerceAtLeast(0)
+        assertEquals(fullRows.filter { it.isIncome }.sumOf { it.amountPaise } - net, kept)
+        assertTrue(d.saved.run(data, zone).rows.none { it.merchant in setOf("Me Again", "HDFC Card Pay", "Excluded Too") })
         for ((m, v) in o.monthly) assertEquals("month $m", v, total(d.months.getValue(m)))
         for (c in o.categories) assertEquals("category ${c.category}", c.totalPaise, total(c.drill))
         for (m in o.merchants) {
@@ -234,6 +248,21 @@ class DrillDownTest {
         val upcoming = Upcoming.build(ins.recurring(data), data, listOf(c), today, zone)
         val netflix = upcoming.first { it.title == "Netflix" }
         assertTrue(netflix.drill!!.run(data, zone).rows.size >= 6)
+    }
+
+    @Test fun everyChipMatchesItsDrill() {
+        val s = ins.summary(data, dec)
+        val o = Patterns(zone).overview(data, dec, 6, endIsPartial = true)
+        val drills = listOf(s.spentDrill, s.countDrill, TxnFilter.spent(YearMonth.of(2026, 11), zone), TxnFilter.account("5678", "card"),
+            AccountBalance("1234", "HDFC", 0, 0).drill, o.drills.saved, o.drills.spend, s.categoryDrill(Category.FOOD))
+        for (d in drills) {
+            val r = d.run(data, zone)
+            assertTrue("${d.title}: no chips", r.chips.isNotEmpty())
+            for (c in r.chips) assertEquals("${d.title} › ${c.label}", c.paise, total(c.drill))
+        }
+        // Amazon on the hero: spend minus its refund.
+        val amazon = s.spentDrill.run(data, zone).chips.firstOrNull { it.label == "Amazon" }
+        if (amazon != null) assertEquals(1_000_00L + 5 * 700_00L - 1_200_00L, amazon.paise)
     }
 
     @Test fun chipsNarrow() {

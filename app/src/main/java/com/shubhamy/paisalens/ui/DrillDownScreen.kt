@@ -60,7 +60,7 @@ fun DrillDownScreen(vm: AppViewModel, drill: TxnFilter, open: (Overlay) -> Unit)
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     items(r.chips) { c ->
                         AssistChip(onClick = { open(Overlay.Drill(c.drill)) },
-                            label = { Text("${c.label} · ${rupees(c.paise)}", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp)) })
+                            label = { Text("${c.label} · ${if (c.paise < 0) "−" else ""}${rupees(kotlin.math.abs(c.paise))}", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp)) })
                     }
                 }
             }
@@ -79,21 +79,17 @@ private fun DrillHeader(r: DrillResult) {
     Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(20.dp)) {
             if (d.subtitle.isNotBlank()) Text(d.subtitle, style = MaterialTheme.typography.labelLarge)
-            val notCounted = r.rows.size - r.countedCount
-            val count = "${r.countedCount} transaction${if (r.countedCount == 1) "" else "s"}"
-            if (d.basis == Basis.FLOW || d.basis == Basis.ALL) {
-                // Labelled so the net isn't read as an account's balance.
-                Text((if (r.totalPaise > 0) "+" else if (r.totalPaise < 0) "−" else "") + Amounts.format(kotlin.math.abs(r.totalPaise)),
-                    style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text("${d.basis.label} · in ${Amounts.format(r.inPaise)}, out ${Amounts.format(r.outPaise)}", style = MaterialTheme.typography.bodyMedium)
-                Text(count + if (notCounted > 0) " · $notCounted more not counted (excluded or failed)" else "", style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
-            } else {
-                Text(Amounts.format(r.totalPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                if (d.basis == Basis.NET_SPEND && r.inPaise > 0)
-                    Text("${Amounts.format(r.outPaise)} spent − ${Amounts.format(r.inPaise)} refunds", style = MaterialTheme.typography.bodyMedium)
-                Text("${d.basis.label} · $count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+            val t = r.total
+            val notCounted = r.rows.size - t.count
+            Text((if (t.signed && t.paise > 0) "+" else if (t.paise < 0) "−" else "") + Amounts.format(kotlin.math.abs(t.paise)),
+                style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+            when {
+                t.signed -> Text("${t.label} · in ${Amounts.format(t.inPaise)}, out ${Amounts.format(t.outPaise)}", style = MaterialTheme.typography.bodyMedium)
+                d.basis == Basis.NET_SPEND && t.inPaise > 0 -> Text("${Amounts.format(t.outPaise)} spent − ${Amounts.format(t.inPaise)} refunds", style = MaterialTheme.typography.bodyMedium)
             }
+            Text((if (t.signed) "" else "${t.label} · ") + "${t.count} transaction${if (t.count == 1) "" else "s"}" +
+                (if (notCounted > 0) " · $notCounted more not counted (excluded or failed)" else ""),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
         }
     }
 }

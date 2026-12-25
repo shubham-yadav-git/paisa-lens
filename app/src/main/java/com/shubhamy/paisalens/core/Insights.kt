@@ -52,7 +52,7 @@ data class MonthSummary(
     val incomeDrill get() = f("Income").copy(basis = Basis.INCOME)
     val refundsDrill get() = f("Refunds").copy(basis = Basis.REFUNDS)
     /** [txnCount]: every counted transaction, in or out. */
-    val countDrill get() = f("Transactions").copy(basis = Basis.FLOW)
+    val countDrill get() = f("Transactions").copy(basis = Basis.COUNTED)
     fun categoryDrill(c: Category) = f(c.label).copy(category = c).copy(basis = Basis.SPEND)
     /** [topMerchants] group by display name, so this goes by ids rather than merchant key. */
     fun merchantDrill(name: String) = f(name).copy(ids = spendRows.filter { it.merchant == name }.mapTo(HashSet()) { it.id }).copy(basis = Basis.SPEND)
