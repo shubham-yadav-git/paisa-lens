@@ -9,6 +9,8 @@ data class BalanceObservation(val source: Source, val sender: String, val accoun
 
 data class AccountBalance(val last4: String, val bank: String, val balancePaise: Long, val asOf: Long) {
     val isMealCard get() = Banks.isMealCard(bank)
+    /** This account's transactions, all time (the balance itself is quoted by the bank, not a sum). */
+    val drill get() = DrillDown.account(last4, "$bank ••$last4")
 }
 
 data class BalancesView(

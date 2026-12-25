@@ -40,15 +40,55 @@ data class MonthSummary(
     val topMerchants: List<Pair<String, Long>>,
     val byChannel: List<Pair<Channel, Long>>,
     val txnCount: Int,
+    val zone: ZoneId = ZoneId.systemDefault(),
+    /** The month's spending rows, for drill-downs that are easier as ids. */
+    val spendRows: List<TxnView> = emptyList(),
 ) {
     val netSpentPaise get() = (spentPaise - refundsPaise).coerceAtLeast(0)
+
+    // Drill-downs: the transactions behind each number above.
+    private fun f(title: String) = TxnFilter.month(month, zone, title = title)
+    val spentDrill get() = DrillDown.spent(month, zone)
+    val incomeDrill get() = DrillDown(f("Income"), Measure.INCOME)
+    val refundsDrill get() = DrillDown(f("Refunds"), Measure.REFUND)
+    /** [txnCount]: every counted transaction, in or out. */
+    val countDrill get() = DrillDown(f("Transactions"), Measure.FLOW)
+    fun categoryDrill(c: Category) = DrillDown(f(c.label).copy(category = c), Measure.SPEND)
+    /** [topMerchants] group by display name, so this goes by ids rather than merchant key. */
+    fun merchantDrill(name: String) = DrillDown(f(name).copy(ids = spendRows.filter { it.merchant == name }.mapTo(HashSet()) { it.id }), Measure.SPEND)
+    fun channelDrill(ch: Channel) = DrillDown(f(Insights.channelLabel(ch)).copy(ids = spendRows.filter { it.channel == ch }.mapTo(HashSet()) { it.id }), Measure.SPEND)
 }
+
+/** A time-of-day bucket: hours [fromHour, toHour), wrapping past midnight. */
+data class TimeBucket(val label: String, val fromHour: Int, val toHour: Int)
 
 data class Recurring(val merchant: String, val typicalPaise: Long, val intervalDays: Int, val occurrences: Int, val lastTimestamp: Long, val nextExpected: Long)
 
-data class Insight(val emoji: String, val title: String, val detail: String)
+/** [drill]: the transactions behind it (every insight has one). */
+data class Insight(val emoji: String, val title: String, val detail: String, val drill: DrillDown)
 
 class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
+
+    companion object {
+        /** "By time of day" on Insights. Night includes the 4 am hour. */
+        val TIME_BUCKETS = listOf(TimeBucket("Morning", 5, 12), TimeBucket("Afternoon", 12, 17), TimeBucket("Evening", 17, 22), TimeBucket("Night", 22, 5))
+        /** The late-night insight: 10 pm to 4 am. */
+        const val LATE_FROM = 22
+        const val LATE_TO = 4
+        fun channelLabel(ch: Channel) = ch.name.lowercase().replaceFirstChar { it.uppercase() }.replace("Upi", "UPI").replace("Atm", "ATM").replace("Netbanking", "Net banking")
+    }
+
+    /** Spending in [month] on [day]: the weekday bars. */
+    fun weekdayDrill(month: YearMonth, day: DayOfWeek) =
+        DrillDown(TxnFilter.month(month, zone, title = day.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH) + "s").copy(weekday = day.value), Measure.SPEND)
+
+    /** Spending in [month] between [from] and [to] (exclusive, may wrap): the time-of-day bars. */
+    fun hourDrill(month: YearMonth, from: Int, to: Int, title: String = "${TxnFilter.hourLabel(from)} – ${TxnFilter.hourLabel(to)}") =
+        DrillDown(TxnFilter.month(month, zone, title = title).copy(hourFrom = from, hourTo = to), Measure.SPEND)
+
+    /** Totals per [TIME_BUCKETS] entry from [byHour] output. */
+    fun bucketTotals(hours: Map<Int, Long>): List<Pair<TimeBucket, Long>> =
+        TIME_BUCKETS.map { b -> b to hours.filterKeys { TxnFilter.inHours(it, b.fromHour, b.toHour) }.values.sum() }
 
     fun monthOf(ts: Long): YearMonth = YearMonth.from(Instant.ofEpochMilli(ts).atZone(zone))
 
@@ -64,6 +104,8 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
             topMerchants = spends.groupBy { it.merchant }.mapValues { (_, v) -> v.sumOf { it.amountPaise } }.toList().sortedByDescending { it.second }.take(10),
             byChannel = spends.groupBy { it.channel }.mapValues { (_, v) -> v.sumOf { it.amountPaise } }.toList().sortedByDescending { it.second },
             txnCount = inMonth.count { it.counts },
+            zone = zone,
+            spendRows = spends,
         )
     }
 
@@ -118,7 +160,8 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
             val pct = ((cur.netSpentPaise - prev.netSpentPaise) * 100.0 / prev.netSpentPaise).roundToInt()
             if (abs(pct) >= 10) out += Insight(if (pct > 0) "📈" else "📉",
                 "Spending ${if (pct > 0) "up" else "down"} ${abs(pct)}% vs last month",
-                "${Amounts.format(cur.netSpentPaise)} so far this month, ${Amounts.format(prev.netSpentPaise)} last month.")
+                "${Amounts.format(cur.netSpentPaise)} so far this month, ${Amounts.format(prev.netSpentPaise)} last month.",
+                cur.spentDrill.let { it.copy(filter = it.filter.copy(subtitle = "${it.subtitle} · ${Amounts.format(prev.netSpentPaise)} last month")) })
         }
         // Category spikes against the average of the previous three months.
         val history = (1..3).map { summary(txns, now.minusMonths(it.toLong())) }.filter { it.spentPaise > 0 }
@@ -127,24 +170,39 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
                 val avg = history.map { h -> h.byCategory.firstOrNull { it.first == cat }?.second ?: 0L }.average()
                 if (avg > 0 && amt >= avg * 1.5 && amt - avg >= 500_00) {
                     out += Insight(cat.emoji, "${cat.label} is ${(amt / avg * 100 - 100).roundToInt()}% above usual",
-                        "${Amounts.format(amt)} this month vs about ${Amounts.format(avg.toLong())} a month before.")
+                        "${Amounts.format(amt)} this month vs about ${Amounts.format(avg.toLong())} a month before.",
+                        cur.categoryDrill(cat).let { it.copy(filter = it.filter.copy(subtitle = "${it.subtitle} · usually about ${Amounts.format(avg.toLong())}")) })
                 }
             }
         }
         cur.topMerchants.firstOrNull()?.let { (m, amt) ->
-            if (cur.spentPaise > 0) out += Insight("🏪", "Top merchant: $m", "${Amounts.format(amt)}, ${(amt * 100 / cur.spentPaise)}% of this month's spending.")
+            if (cur.spentPaise > 0) out += Insight("🏪", "Top merchant: $m", "${Amounts.format(amt)}, ${(amt * 100 / cur.spentPaise)}% of this month's spending.", cur.merchantDrill(m))
         }
         val subs = recurring(txns)
         if (subs.isNotEmpty()) {
             val monthly = subs.sumOf { it.typicalPaise * 30 / it.intervalDays.coerceAtLeast(1) }
-            out += Insight("🔁", "${subs.size} regular payment${if (subs.size > 1) "s" else ""} found", "About ${Amounts.format(monthly / 100 * 100)} a month, e.g. ${subs.take(3).joinToString { it.merchant }}.")
+            out += Insight("🔁", "${subs.size} regular payment${if (subs.size > 1) "s" else ""} found", "About ${Amounts.format(monthly / 100 * 100)} a month, e.g. ${subs.take(3).joinToString { it.merchant }}.",
+                recurringDrill(txns, subs, TxnFilter(title = "Regular payments", subtitle = "All payments to ${subs.size} regular payee${if (subs.size > 1) "s" else ""} · about ${Amounts.format(monthly / 100 * 100)} a month")))
         }
-        val weekend = byWeekday(txns.filter { monthOf(it.timestamp) == now })
+        val nowRows = txns.filter { monthOf(it.timestamp) == now }
+        val weekend = byWeekday(nowRows)
         val we = (weekend[DayOfWeek.SATURDAY] ?: 0) + (weekend[DayOfWeek.SUNDAY] ?: 0)
         val total = weekend.values.sum()
-        if (total > 0 && we * 100 / total >= 45) out += Insight("🎉", "Weekends take ${we * 100 / total}% of your spending", "Saturdays and Sundays are only 29% of the days.")
-        val late = byHour(txns.filter { monthOf(it.timestamp) == now }).filterKeys { it >= 22 || it < 4 }.values.sum()
-        if (cur.spentPaise > 0 && late * 100 / cur.spentPaise >= 15) out += Insight("🌙", "Late-night spending: ${Amounts.format(late)}", "${late * 100 / cur.spentPaise}% of this month's spending happened between 10 pm and 4 am.")
+        if (total > 0 && we * 100 / total >= 45) out += Insight("🎉", "Weekends take ${we * 100 / total}% of your spending", "Saturdays and Sundays are only 29% of the days.",
+            DrillDown(TxnFilter.month(now, zone, title = "Weekend spending").copy(ids = weekendIds(nowRows)), Measure.SPEND))
+        val late = byHour(nowRows).filterKeys { TxnFilter.inHours(it, LATE_FROM, LATE_TO) }.values.sum()
+        if (cur.spentPaise > 0 && late * 100 / cur.spentPaise >= 15) out += Insight("🌙", "Late-night spending: ${Amounts.format(late)}", "${late * 100 / cur.spentPaise}% of this month's spending happened between 10 pm and 4 am.",
+            hourDrill(now, LATE_FROM, LATE_TO, "Late-night spending"))
         return out
+    }
+
+    /** Spending on Saturdays and Sundays among [rows]. */
+    fun weekendIds(rows: List<TxnView>): Set<Long> = rows.filter { it.isSpend }
+        .filter { Instant.ofEpochMilli(it.timestamp).atZone(zone).dayOfWeek.let { d -> d == DayOfWeek.SATURDAY || d == DayOfWeek.SUNDAY } }.mapTo(HashSet()) { it.id }
+
+    /** All spending to the merchants of [subs] (same keys [recurring] grouped by), within [base]'s range. */
+    fun recurringDrill(txns: List<TxnView>, subs: List<Recurring>, base: TxnFilter): DrillDown {
+        val keys = subs.mapTo(HashSet()) { Similarity.key(it.merchant) }
+        return DrillDown(base.copy(ids = txns.filter { it.isSpend && base.matches(it, zone) && Similarity.key(it.merchant) in keys }.mapTo(HashSet()) { it.id }), Measure.SPEND)
     }
 }
