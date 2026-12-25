@@ -1,0 +1,17 @@
+Transaction statement
+Transaction statement period
+01 June 2026 - 30 June 2026
+Sent ₹2,100
+Received ₹0
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to RAVI KUMAR
+UPI Transaction ID: 860000000001
+Paid by State Bank of India 1111
+₹2,000
+02 Jun, 2026
+10:00 AM
+Paid to NO AMOUNT SHOP
+UPI Transaction ID: 860000000002
+Paid by State Bank of India 1111

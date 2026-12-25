@@ -1,0 +1,40 @@
+Transaction statement
+TEST PERSON
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Sent
+₹5,000
+Received
+₹70
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to RAVI KUMAR
+Note: This statement reflects payments made by you on the Google Pay app.
+received. Any payments transactions and activity deleted will not show up.
+Page 1 of 2
+Transaction statement
+TEST PERSON
+9000000000, someone@example.com
+Date & time Transaction details Amount
+UPI Transaction ID: 840000000001
+Paid by State Bank of India 1111
+₹5,000
+
+   
+~~~
+02 Jun, 2026
+Note: This statement reflects payments made by you on the Google Pay app.
+received. Any payments transactions and activity deleted will not show up.
+Page 2 of 4
+Transaction statement
+TEST PERSON
+9000000000, someone@example.com
+Date & time Transaction details Amount
+11:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 840000000002
+Paid to Kotak Mahindra Bank 2222
+₹70
+Page 4 of 4

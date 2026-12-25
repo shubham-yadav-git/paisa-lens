@@ -1,0 +1,17 @@
+Transactionstatement
+Date&timeTransactiondetailsAmount
+01Jun,2026
+08:21PM
+PaidtoRAVIKUMAR
+UPITransactionID:870000000001
+PaidbyStateBankofIndia1111
+₹2,000
+02Jun,2026 ReceivedfromASHASINGH ₹5,000
+07:29AM UPITransactionID:870000000002
+PaidtoKotakMahindraBank2222
+03Jun,2026
+12:05AM
+SelftransfertoKotakMahindraBank2222
+UPITransactionID:870000000003
+PaidbyStateBankofIndia1111
+₹10,000

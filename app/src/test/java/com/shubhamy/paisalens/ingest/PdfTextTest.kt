@@ -59,7 +59,7 @@ class PdfTextTest {
     }
 
     @Test fun garbageIsFailedNotLocked() {
-        assertEquals(PdfText.Result.Failed, PdfText.extract("%PDF-1.4 nonsense".toByteArray(), null))
+        assertEquals("open", (PdfText.extract("%PDF-1.4 nonsense".toByteArray(), null) as PdfText.Result.Failed).stage)
     }
 
     /** A table stored column by column (all dates, then narrations, then amounts), as many bank PDFs are. */

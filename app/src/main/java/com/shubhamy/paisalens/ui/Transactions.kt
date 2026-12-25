@@ -201,6 +201,41 @@ fun PdfPasswordDialog(vm: AppViewModel) {
     )
 }
 
+@Composable
+fun ImportIssueDialog(vm: AppViewModel, open: (Overlay) -> Unit) {
+    val issue by vm.importIssue.collectAsState()
+    val i = issue ?: return
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var copied by remember(i) { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = vm::clearImportIssue,
+        title = { Text("Statement import") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(i.message, style = MaterialTheme.typography.bodyMedium)
+                if (i.lines.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Skipped lines", style = MaterialTheme.typography.labelLarge)
+                    i.lines.take(20).forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
+                    if (i.lines.size > 20) Text("and ${i.lines.size - 20} more", style = MaterialTheme.typography.bodySmall)
+                }
+                if (i.layoutReport != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("To help fix this, copy the layout report and send it to the developer. Names are replaced by letters and every number by 9. It is only copied; nothing is sent.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = {
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("Paisa Lens layout report", i.layoutReport))
+                        copied = true
+                    }) { Text(if (copied) "Copied" else "Copy layout report") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = vm::clearImportIssue) { Text("Done") } },
+        dismissButton = i.reconcile?.let { r -> { TextButton(onClick = { vm.clearImportIssue(); open(r) }) { Text("Reconcile") } } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -217,7 +252,7 @@ private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
         Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp).verticalScroll(rememberScrollState())) {
             Text("Import a statement", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Text("Import PhonePe, Paytm and bank statements (PDF, Excel or CSV). Password-protected PDFs ask for the password. The file is read on this phone; rows already known are matched, not doubled.",
+            Text("Import Google Pay, PhonePe, Paytm and bank statements (PDF, Excel or CSV). Password-protected PDFs ask for the password. The file is read on this phone; rows already known are matched, not doubled.",
                 style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
             Text("After choosing the file you'll pick which of your accounts it's for.", style = MaterialTheme.typography.bodySmall,

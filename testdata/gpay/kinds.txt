@@ -1,0 +1,47 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to RAVI KUMAR
+UPI Transaction ID: 780000000000
+Paid by State Bank of India 1111
+₹10
+02 Jun, 2026
+10:00 AM
+Sent to RAVI KUMAR
+UPI Transaction ID: 780000000001
+Paid by State Bank of India 1111
+₹10
+03 Jun, 2026
+10:00 AM
+Money sent to RAVI KUMAR
+UPI Transaction ID: 780000000002
+Paid by State Bank of India 1111
+₹10
+04 Jun, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 780000000003
+Paid to Kotak Mahindra Bank 2222
+₹10
+05 Jun, 2026
+10:00 AM
+Money received from ASHA SINGH
+UPI Transaction ID: 780000000004
+Paid to Kotak Mahindra Bank 2222
+₹10
+06 Jun, 2026
+10:00 AM
+Self transfer to Kotak Mahindra Bank 2222
+UPI Transaction ID: 780000000006
+Paid by State Bank of India 1111
+₹500
+07 Jun, 2026
+10:00 AM
+Self transfer from State Bank of India 1111
+UPI Transaction ID: 780000000007
+Paid to Kotak Mahindra Bank 2222
+₹600

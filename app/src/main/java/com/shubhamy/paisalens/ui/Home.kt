@@ -115,6 +115,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
 
     PdfPasswordDialog(vm)
     StatementAccountDialog(vm)
+    ImportIssueDialog(vm, open)
     val book by vm.book.collectAsState()
 
     BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) back() else tab = Tab.HOME }

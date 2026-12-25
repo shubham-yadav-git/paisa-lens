@@ -1,0 +1,14 @@
+{
+ "_about": "Shared vector for the masked layout report: both apps must produce exactly this.",
+ "input": "Transaction statement\r\n9876543210, ravi.k@example.com\r\n\r\n  01 Jun, 2026 Paid to RAVI KUMAR ₹2,000.00  \r\n08:21 PM UPI Transaction ID: 615200307444\r\nPaid by State Bank of India XXXXXX1234\r\nPaidtoASHASINGH Ò500\r\nरवि को ₹५ 😀\r\nUPI​Ref No. ab12@okaxis\r\nPage 1 of 2",
+ "pages": 2,
+ "reader": "gpay",
+ "rows": 3,
+ "skipped": {
+  "status": 2,
+  "amount": 1,
+  "kind": 0
+ },
+ "totals": "mismatch",
+ "expected": "Paisa Lens layout report v1\npages: 2\nlines: 9\nreader: gpay\nrows: 3\nskipped: amount=1, status=2\ntotals: mismatch\n---\nTransaction statement\n9999999999, aaaa.a@aaaaaaa.aaa\n99 Jun, 9999 Paid to AAAA AAAAA ₹9,999.99\n99:99~PM UPI Transaction ID: 999999999999\nPaid by Aaaaa Bank of Aaaaa AAAAAA9999\nPaidtoAAAAAAAAA Ò999\naaa aa ₹9 *\nUPI^Ref Aa. aa99@aaaaaa\nPage 9 of 9"
+}

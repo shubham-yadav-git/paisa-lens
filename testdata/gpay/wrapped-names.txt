@@ -1,0 +1,28 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to SUNRISE GENERAL STORES AND
+PROVISIONS
+UPI Transaction ID: 830000000001
+Paid by State Bank of India 1111
+₹10
+02 Jun, 2026
+10:00 AM
+Paid to
+MOONLIGHT BAKERY
+UPI Transaction ID: 830000000002
+Paid by State Bank of India 1111
+₹20
+03 Jun, 2026 Paid to BLUE RIVER HOSPITALITY ₹30
+10:00 AM PRIVATE LIMITED
+UPI Transaction ID: 830000000003
+Paid by State Bank of India 1111
+04 Jun, 2026
+10:00 AM
+Received from GREEN VALLEY
+FARMS
+₹40

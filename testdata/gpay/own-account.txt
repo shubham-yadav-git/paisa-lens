@@ -1,0 +1,64 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000000
+Paid by State Bank of India 1111
+₹10
+02 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000001
+Paid by State Bank of India XXXXXX1234
+₹10
+03 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000002
+Debited from HDFC Bank XX4444
+₹10
+04 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000003
+Paid by XXXXXX5555
+₹10
+05 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000004
+Debited from: Axis Bank ••6666
+₹10
+06 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000005
+Paid by UPI Lite
+₹10
+07 Jun, 2026
+10:00 AM
+Paid to OWN SHOP
+UPI Transaction ID: 810000000006
+₹10
+01 Jul, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 810000000100
+Credited to Kotak Mahindra Bank 2222
+₹10
+02 Jul, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 810000000101
+Received in Kotak Mahindra Bank XXXXXX3333
+₹10
+03 Jul, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 810000000102
+Paid to Kotak Mahindra Bank 2459
+₹10

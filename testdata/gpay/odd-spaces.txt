@@ -1,0 +1,11 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+08:21 PM
+Paid to	RAVI  KU​MAR
+UPI Trans­action ID:  880000000001
+Paid by State Bank of India 1111
+₹ 2,0‍00

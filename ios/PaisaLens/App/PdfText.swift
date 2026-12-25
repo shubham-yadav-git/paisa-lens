@@ -11,6 +11,9 @@ enum PdfText {
         return extract(doc, password: password)
     }
 
+    /// Pages in the file, for the layout report; 0 when it can't be opened.
+    static func pageCount(_ url: URL) -> Int { PDFDocument(url: url)?.pageCount ?? 0 }
+
     static func extract(_ doc: PDFDocument, password: String?) -> Result {
         if doc.isLocked {
             guard let p = password, doc.unlock(withPassword: p) else { return .locked }

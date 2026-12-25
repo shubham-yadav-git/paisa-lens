@@ -1,0 +1,30 @@
+Transaction statement
+9000000000, someone@example.com
+Transaction statement period
+01 June 2026 - 30 November 2026
+Date & time Transaction details Amount
+01 Jun, 2026
+10:00 AM
+Corner Store
+UPI Transaction ID: 770000000001
+- ₹120
+02 Jun, 2026
+10:00 AM
+Office Canteen
+UPI Transaction ID: 770000000002
++₹80
+03 Jun, 2026
+10:00 AM
+Metro Card
+UPI Transaction ID: 770000000003
+−₹45
+04 Jun, 2026
+10:00 AM
+Received from ASHA SINGH
+UPI Transaction ID: 770000000004
+-₹10
+05 Jun, 2026
+10:00 AM
+Mystery Line
+UPI Transaction ID: 770000000005
+₹99

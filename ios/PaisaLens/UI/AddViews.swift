@@ -92,6 +92,7 @@ struct ImportFileSheet: View {
     @State private var result: String?
     @State private var statementId: Int64?
     @State private var busy = false
+    @State private var reportCopied = false
 
     var isBackup: Bool { url.pathExtension.lowercased() == "plb" }
 
@@ -127,6 +128,7 @@ struct ImportFileSheet: View {
                                 NavigationLink(value: MoneyRoute.reconReport(req)) { Label("Reconcile", systemImage: "checkmark.seal") }
                             }
                         }
+                        importIssueSections
                     }
                 }
             }
@@ -153,6 +155,28 @@ struct ImportFileSheet: View {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// What a PDF import left out, and the masked layout report to copy.
+    @ViewBuilder private var importIssueSections: some View {
+        if let issue = model.importIssue {
+            if !issue.lines.isEmpty {
+                Section("Skipped lines") {
+                    ForEach(Array(issue.lines.prefix(20).enumerated()), id: \.offset) { _, l in Text(l).font(.caption) }
+                    if issue.lines.count > 20 { Text("and \(issue.lines.count - 20) more").font(.caption) }
+                }
+            }
+            if let report = issue.layoutReport {
+                Section {
+                    Button {
+                        UIPasteboard.general.string = report
+                        reportCopied = true
+                    } label: { Label(reportCopied ? "Copied" : "Copy layout report", systemImage: reportCopied ? "checkmark" : "doc.on.doc") }
+                } footer: {
+                    Text("To help fix this, send the copied report to the developer. Names are replaced by letters and every number by 9. It is only copied; nothing is sent.")
                 }
             }
         }
