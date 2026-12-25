@@ -21,6 +21,10 @@ data class CardSummary(
     val creditLimitPaise: Long?,
     val availableLimitPaise: Long?,
     val utilisation: Double?,
+    /** The purchases in [cycleSpendPaise]. */
+    val cycleDrill: TxnFilter = TxnFilter(basis = Basis.COUNTED),
+    /** The bill payments in [paidPaise]. */
+    val paidDrill: TxnFilter = TxnFilter(basis = Basis.COUNTED, ids = emptySet()),
 ) {
     val totalDuePaise get() = statement?.amountPaise ?: 0L
     /** What is still to pay on the latest statement. */
@@ -46,14 +50,18 @@ object Cards {
     fun summary(last4: String, events: List<CardEvent>, txns: List<TxnView>, now: Long, today: LocalDate): CardSummary {
         val issuer = events.maxBy { it.timestamp }.issuer
         val st = latestStatement(events)
-        val paid = st?.let { paidSince(last4, issuer, it.timestamp, txns) } ?: 0L
+        val payments = st?.let { paymentsSince(last4, issuer, it.timestamp, txns) } ?: emptyList()
+        val paid = payments.sumOf { it.amountPaise }
         val since = st?.timestamp ?: (now - 30 * DAY)
+        val title = "$issuer ••$last4"
         val creditLimit = events.filter { it.type == CardEventType.CREDIT_LIMIT }.maxByOrNull { it.timestamp }?.amountPaise
         val available = events.filter { it.type == CardEventType.LIMIT }.maxByOrNull { it.timestamp }?.amountPaise
         return CardSummary(
             last4, issuer, st, state(st, paid, today), paid,
             st?.dueDate?.let { ChronoUnit.DAYS.between(today, it) },
             cycleSpend(last4, since, txns), creditLimit, available, utilisation(creditLimit, available),
+            cycleDrill = cycleFilter(last4, since).copy(title = if (st != null) "Spent since statement" else "Spent, last 30 days", subtitle = title).copy(basis = Basis.COUNTED),
+            paidDrill = TxnFilter(kinds = setOf(Kind.BILL_PAYMENT), ids = payments.mapTo(HashSet()) { it.id }, title = "Bill payments", subtitle = "$title · since the statement").copy(basis = Basis.COUNTED),
         )
     }
 
@@ -73,15 +81,18 @@ object Cards {
      * Bill payments after [since]: credits on the card itself (BILL_PAYMENT, same last4), or,
      * when the card's own SMS didn't arrive, bank debits paying the issuer or CRED.
      */
-    fun paidSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): Long {
+    fun paidSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): Long = paymentsSince(last4, issuer, since, txns).sumOf { it.amountPaise }
+
+    /** The payments [paidSince] adds up. */
+    fun paymentsSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): List<TxnView> {
         val after = txns.filter { it.counts && it.kind == Kind.BILL_PAYMENT && it.timestamp > since }
         val onCard = after.filter { it.direction == Direction.CREDIT && it.accountLast4 == last4 }
-        if (onCard.isNotEmpty()) return onCard.sumOf { it.amountPaise }
+        if (onCard.isNotEmpty()) return onCard
         val issuerWord = issuer.substringBefore(' ').lowercase()
         return after.filter { t ->
             t.direction == Direction.DEBIT && t.accountLast4 != last4 &&
                 (t.counterparty ?: t.merchant).let { cp -> CRED.containsMatchIn(cp) || (issuerWord.length >= 2 && cp.lowercase().contains(issuerWord)) }
-        }.sumOf { it.amountPaise }
+        }
     }
 
     fun state(statement: CardEvent?, paidPaise: Long, today: LocalDate): CardPayState = when {
@@ -94,9 +105,13 @@ object Cards {
     }
 
     /** Purchases on the card since [since] (the statement, or 30 days back). */
-    fun cycleSpend(last4: String, since: Long, txns: List<TxnView>): Long =
-        txns.filter { it.counts && it.direction == Direction.DEBIT && it.kind == Kind.PAYMENT && it.accountLast4 == last4 && it.timestamp > since }
-            .sumOf { it.amountPaise }
+    fun cycleSpend(last4: String, since: Long, txns: List<TxnView>): Long {
+        val f = cycleFilter(last4, since)
+        return txns.filter { f.matches(it) }.sumOf { it.amountPaise }
+    }
+
+    /** Purchases on the card after [since] (strictly): debits of kind PAYMENT. Counted rows only ([Basis.COUNTED]). */
+    fun cycleFilter(last4: String, since: Long) = TxnFilter(basis = Basis.COUNTED, from = since + 1, accountLast4 = last4, direction = Direction.DEBIT, kinds = setOf(Kind.PAYMENT))
 
     /** Share of the credit limit in use; null unless both the limit and the available limit are known. */
     fun utilisation(creditLimitPaise: Long?, availablePaise: Long?): Double? {

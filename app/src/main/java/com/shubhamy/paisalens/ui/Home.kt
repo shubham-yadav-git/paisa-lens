@@ -1,6 +1,7 @@
 package com.shubhamy.paisalens.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -41,6 +43,10 @@ sealed interface Overlay {
     data object Cards : Overlay
     data class Card(val last4: String) : Overlay
     data object Upcoming : Overlay
+    /** The transactions behind a tapped number. */
+    data class Drill(val drill: TxnFilter) : Overlay
+    /** Debug demo only: a drill-down named by `-e PLOpen drill:<key>`, resolved once data loads. */
+    data class DemoDrill(val key: String) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -50,9 +56,19 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
     // Screens opened on top of the tabs; Back goes one step (card detail -> card list -> home).
     var stack by remember { mutableStateOf(initialOverlays) }
     val overlay = stack.lastOrNull()
+    // Each tab and stack entry keeps its saved state (scroll, chosen view) while covered, so Back returns to where the user was.
+    val saved = rememberSaveableStateHolder()
     val open: (Overlay) -> Unit = { stack = stack + it }
-    val back: () -> Unit = { stack = stack.dropLast(1) }
+    val back: () -> Unit = { if (stack.isNotEmpty()) { saved.removeState("o${stack.lastIndex}"); stack = stack.dropLast(1) } }
     val money by vm.money.collectAsState()
+    val demoViews by vm.views.collectAsState()
+    (overlay as? Overlay.DemoDrill)?.let { d ->
+        LaunchedEffect(d, demoViews, money) {
+            if (demoViews.isEmpty()) return@LaunchedEffect
+            val drill = demoDrill(d.key.removePrefix("drill:"), demoViews, money) ?: return@LaunchedEffect
+            stack = stack.dropLast(1) + Overlay.Drill(drill)
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val status by vm.status.collectAsState()
     LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
@@ -80,6 +96,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                             is Overlay.Txn -> "Transaction"; Overlay.Review -> "Review"; Overlay.Unparsed -> "Skipped messages"; Overlay.Budgets -> "Budgets"
                             Overlay.Balances -> "Balances"; Overlay.Cards -> "Credit cards"; Overlay.Upcoming -> "Upcoming"
                             is Overlay.Card -> money.cards.firstOrNull { it.last4 == overlay.last4 }?.title ?: "Card"
+                            is Overlay.Drill -> overlay.drill.title.ifBlank { "Transactions" }
+                            is Overlay.DemoDrill -> "Transactions"
                             null -> "Paisa Lens"
                         },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
@@ -98,20 +116,24 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            when (val o = overlay) {
-                is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
-                Overlay.Review -> ReviewScreen(vm)
-                Overlay.Unparsed -> UnparsedScreen(vm)
-                Overlay.Budgets -> BudgetsScreen(vm)
-                Overlay.Balances -> BalancesScreen(vm)
-                Overlay.Cards -> CardsScreen(vm, open)
-                is Overlay.Card -> CardDetailScreen(vm, o.last4, open, back)
-                Overlay.Upcoming -> UpcomingScreen(vm, open)
-                null -> when (tab) {
-                    Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
-                    Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })
-                    Tab.INSIGHTS -> InsightsScreen(vm, openBudgets = { open(Overlay.Budgets) })
-                    Tab.PRIVACY -> PrivacyScreen(vm, onRequestLock, onWiped, open = open)
+            saved.SaveableStateProvider(if (overlay != null) "o${stack.lastIndex}" else "tab:${tab.name}") {
+                when (val o = overlay) {
+                    is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
+                    Overlay.Review -> ReviewScreen(vm)
+                    Overlay.Unparsed -> UnparsedScreen(vm)
+                    Overlay.Budgets -> BudgetsScreen(vm)
+                    Overlay.Balances -> BalancesScreen(vm, open)
+                    Overlay.Cards -> CardsScreen(vm, open)
+                    is Overlay.Card -> CardDetailScreen(vm, o.last4, open, back)
+                    Overlay.Upcoming -> UpcomingScreen(vm, open)
+                    is Overlay.Drill -> DrillDownScreen(vm, o.drill, open)
+                    is Overlay.DemoDrill -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    null -> when (tab) {
+                        Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
+                        Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })
+                        Tab.INSIGHTS -> InsightsScreen(vm, open = open)
+                        Tab.PRIVACY -> PrivacyScreen(vm, onRequestLock, onWiped, open = open)
+                    }
                 }
             }
         }
@@ -158,7 +180,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
             return@LazyColumn
         }
         item {
-            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+            Surface(onClick = { open(Overlay.Drill(summary.spentDrill)) }, shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp)) {
                     Text("Spent in ${month.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)}", style = MaterialTheme.typography.labelLarge)
                     Text(Amounts.format(summary.netSpentPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
@@ -169,13 +191,15 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
                         LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth(), color = if (pct >= 1f) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
                         Text("${(pct * 100).toInt()}% of ${Amounts.format(overall.monthlyPaise)} budget", style = MaterialTheme.typography.labelSmall)
                     }
-                    Text("${summary.txnCount} transactions", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                    // Every counted transaction, in or out: its own drill-down so the count matches.
+                    Text("${summary.txnCount} transactions ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(top = 4.dp).clickable(onClickLabel = "Show all transactions this month") { open(Overlay.Drill(summary.countDrill)) }.padding(vertical = 4.dp))
                 }
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatTile("Income", Amounts.format(summary.incomePaise), Modifier.weight(1f), accent = MaterialTheme.colorScheme.secondary)
-                StatTile("Refunds", Amounts.format(summary.refundsPaise), Modifier.weight(1f))
+                StatTile("Income", Amounts.format(summary.incomePaise), Modifier.weight(1f), accent = MaterialTheme.colorScheme.secondary) { open(Overlay.Drill(summary.incomeDrill)) }
+                StatTile("Refunds", Amounts.format(summary.refundsPaise), Modifier.weight(1f)) { open(Overlay.Drill(summary.refundsDrill)) }
             }
         }
         moneyPanels(money, open)
@@ -203,31 +227,31 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
         if (notes.isNotEmpty()) {
             item { SectionTitle("What stands out") }
             items(notes) { n ->
-                ListItem(leadingContent = { Text(n.emoji, style = MaterialTheme.typography.titleLarge) },
+                ListItem(modifier = Modifier.clickable { open(Overlay.Drill(n.drill)) }, leadingContent = { Text(n.emoji, style = MaterialTheme.typography.titleLarge) },
                     headlineContent = { Text(n.title, fontWeight = FontWeight.Medium) }, supportingContent = { Text(n.detail) })
             }
         }
         item {
             SectionTitle("Last 6 months")
-            ColumnChart(trend.map { (m, v) -> m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH) to v })
+            ColumnChart(trend.map { (m, v) -> m.month.getDisplayName(TextStyle.SHORT, Locale.ENGLISH) to v }) { i -> open(Overlay.Drill(TxnFilter.spent(trend[i].first))) }
         }
         if (summary.byCategory.isNotEmpty()) {
             item { SectionTitle("Where it went") }
             val max = summary.byCategory.first().second
             items(summary.byCategory) { (c, v) ->
-                BarRow(c.label, v, max, categoryColor(c), leading = c.emoji, sub = "${v * 100 / summary.spentPaise.coerceAtLeast(1)}%")
+                BarRow(c.label, v, max, categoryColor(c), leading = c.emoji, sub = "${v * 100 / summary.spentPaise.coerceAtLeast(1)}%") { open(Overlay.Drill(summary.categoryDrill(c))) }
             }
         }
         if (summary.topMerchants.isNotEmpty()) {
             item { SectionTitle("Top merchants") }
             val max = summary.topMerchants.first().second
-            items(summary.topMerchants.take(6)) { (m, v) -> BarRow(m, v, max, MaterialTheme.colorScheme.secondary) }
+            items(summary.topMerchants.take(6)) { (m, v) -> BarRow(m, v, max, MaterialTheme.colorScheme.secondary) { open(Overlay.Drill(summary.merchantDrill(m))) } }
         }
         if (summary.byChannel.size > 1) {
             item {
                 SectionTitle("How you paid")
                 val max = summary.byChannel.first().second
-                summary.byChannel.forEach { (ch, v) -> BarRow(ch.name.lowercase().replaceFirstChar { it.uppercase() }.replace("Upi", "UPI").replace("Atm", "ATM"), v, max, Brand.Series[4]) }
+                summary.byChannel.forEach { (ch, v) -> BarRow(Insights.channelLabel(ch), v, max, Brand.Series[4]) { open(Overlay.Drill(summary.channelDrill(ch))) } }
             }
         }
         item { Spacer(Modifier.height(24.dp)) }
