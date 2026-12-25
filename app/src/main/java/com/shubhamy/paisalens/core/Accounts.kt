@@ -215,17 +215,37 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
         return Similarity.merchant(counterparty, self) >= 0.8
     }
 
-    /** One of the user's other MINE accounts named in a narration ("TRANSFER TO XXXX9876"); never the row's own account. */
-    fun namedAccount(narration: String, ownLast4: String?): Account? = namedAccounts(narration, ownLast4).firstOrNull()
+    /**
+     * One of the user's other MINE accounts named as where money went ("TRANSFER TO XXXX9876", or a
+     * masked number inside a counterparty); never the row's own account.
+     */
+    fun namedAccount(narration: String, ownLast4: String?, counterparties: List<String> = emptyList()): Account? =
+        (counterparties.asSequence().flatMap { namedAccounts(it, ownLast4, isCounterparty = true) } + namedAccounts(narration, ownLast4)).firstOrNull()
 
-    /** Every such account, in the order named. */
-    fun namedAccounts(narration: String, ownLast4: String?): Sequence<Account> {
-        if (narration.isBlank()) return emptySequence()
-        return MASKED.findAll(narration).mapNotNull { m ->
+    /**
+     * Every such account in [text], in the order named. In a narration (not [isCounterparty]) a number
+     * only counts in transfer context ([inTransferContext]): elsewhere it says which account the row is on.
+     */
+    fun namedAccounts(text: String, ownLast4: String?, isCounterparty: Boolean = false): Sequence<Account> {
+        if (text.isBlank()) return emptySequence()
+        return MASKED.findAll(text).mapNotNull { m ->
             val a = mineEndingIn(m.groupValues[1]) ?: return@mapNotNull null
+            if (!isCounterparty && !inTransferContext(text, m.range)) return@mapNotNull null
             // "from A/c XX1234 via Debit Card XX9999": a card is how money left, not where it went.
             a.takeUnless { ownLast4 != null && same(it.last4, ownLast4) || it.type == AccountType.DEBIT_CARD }
         }
+    }
+
+    /**
+     * The closest cue in the 25 characters before [at] (same line) is to / trf / tfr / transfer / self /
+     * imps / neft / rtgs, not "by" or "from"; and the number is not a cell of its own (an "Account" column).
+     */
+    private fun inTransferContext(text: String, at: IntRange): Boolean {
+        val before = text.substring(0, at.first).substringAfterLast('\n')
+        val after = text.substring(at.last + 1).substringBefore('\n')
+        if (CELL_START.containsMatchIn(before) && CELL_END.containsMatchIn(after)) return false
+        val cue = CUE.findAll(before.takeLast(25)).lastOrNull()?.value?.lowercase() ?: return false
+        return cue != "by" && cue != "from"
     }
 
     /** [text] names any account of the user's ("XX2459"). */
@@ -238,6 +258,10 @@ class AccountBook(val accounts: List<Account>, val selfIds: List<SelfId> = empty
     companion object {
         /** No account knowledge: the matcher and categoriser behave as before accounts existed. */
         val EMPTY = AccountBook(emptyList(), emptyList(), enabled = false)
+
+        private val CUE = Regex("""(?i)(?<![a-z])(?:to|trf|tfr|transfer|self|imps|neft|rtgs|by|from)(?![a-z])""")
+        private val CELL_START = Regex("""(?:^|[,\t|;])[\s"]*$""")
+        private val CELL_END = Regex("""^[\s"]*(?:$|[,\t|;])""")
 
         /** Masked account numbers only (helpline numbers, years and "BLOCK 4002" don't match). */
         private val MASKED = Regex(
@@ -349,7 +373,7 @@ object AccountRules {
             else -> {}
         }
         if (book.isSelf(f.counterparties, f.narration)) return Decision(Category.TRANSFER, Why.SelfName)
-        book.namedAccount(f.narration, f.accountLast4)?.let { target ->
+        book.namedAccount(f.narration, f.accountLast4, f.counterparties)?.let { target ->
             val c = when (target.type) {
                 AccountType.CREDIT_CARD -> if (f.direction == Direction.DEBIT) Category.CARD_BILL else Category.TRANSFER
                 AccountType.LOAN -> if (f.direction == Direction.DEBIT) Category.EMI else Category.TRANSFER
@@ -424,7 +448,8 @@ object AccountRules {
     fun transferEvidence(counterparties: List<String>, narrations: List<String>, ownLast4: String?, peerLast4: String?, book: AccountBook): TransferEvidence {
         val texts = counterparties + narrations
         if (texts.any { SELF_TRANSFER.containsMatchIn(it) } || book.isSelf(counterparties, narrations.joinToString("\n")) ||
-            peerLast4 != null && texts.any { t -> book.namedAccounts(t, ownLast4).any { book.same(it.last4, peerLast4) } } ||
+            peerLast4 != null && (counterparties.asSequence().flatMap { book.namedAccounts(it, ownLast4, isCounterparty = true) } +
+                narrations.asSequence().flatMap { book.namedAccounts(it, ownLast4) }).any { book.same(it.last4, peerLast4) } ||
             namesWallet(texts, book.find(peerLast4))
         ) return TransferEvidence.OWN_ACCOUNT
         val third = counterparties.any { isRealName(it) && !book.isSelf(listOf(it)) && !book.namesMine(it) }
@@ -510,7 +535,7 @@ object AccountRules {
     fun key(a: Long, b: Long) = minOf(a, b) to maxOf(a, b)
 
     /** A bank debit paying a card: its transfer peer, or the card its text names ("To HDFC CC XX5678"). */
-    data class CardBillRow(val txnId: Long, val accountLast4: String?, val peerLast4: String?, val raw: String)
+    data class CardBillRow(val txnId: Long, val accountLast4: String?, val peerLast4: String?, val raw: String, val counterparty: String? = null)
 
     /** Which of the user's credit cards each bill-payment debit pays (for Paid / Partly paid), when it can be told. */
     fun cardPayments(rows: List<CardBillRow>, book: AccountBook): Map<Long, String> {
@@ -518,7 +543,7 @@ object AccountRules {
         for (r in rows) {
             if (r.txnId in out) continue
             val peer = r.peerLast4?.let { book.find(it) }?.takeIf { it.type == AccountType.CREDIT_CARD }
-            val card = peer ?: book.namedAccount(r.raw, r.accountLast4)?.takeIf { it.type == AccountType.CREDIT_CARD }
+            val card = peer ?: book.namedAccount(r.raw, r.accountLast4, listOfNotNull(r.counterparty))?.takeIf { it.type == AccountType.CREDIT_CARD }
             if (card != null) out[r.txnId] = card.last4
         }
         return out

@@ -72,6 +72,21 @@ object StatementImporter {
     private val REF_COLS = listOf("upi ref no", "utr", "utr no", "reference no", "ref no", "chq/ref no", "chq./ref.no.", "reference", "transaction id", "ref")
     private val BAL_COLS = listOf("closing balance", "balance", "running balance", "available balance")
 
+    /** Columns that say which of the user's accounts each row is on (PhonePe's "Account": "XXXXXXXX3531"). */
+    private val ACCOUNT_COLS = listOf("account", "account no", "paid by", "debited from", "credited to")
+    private val MASKED_CELL = Regex("""^[Xx*•]{2,}\d{3,6}$""")
+    private val TRAILING_DIGITS = Regex("""\d{3,}$""")
+
+    /** The named account columns, else the first column whose cells are mostly masked account numbers. */
+    private fun accountColumns(header: List<String>, rows: List<List<String>>): List<Int> {
+        val named = ACCOUNT_COLS.map { header.indexOf(it) }.filter { it >= 0 }
+        if (named.isNotEmpty()) return named
+        return listOfNotNull(header.indices.firstOrNull { i ->
+            val cells = rows.mapNotNull { r -> r.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() } }
+            cells.count(MASKED_CELL::matches) * 2 > cells.size
+        })
+    }
+
     fun import(fileName: String, content: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): Report =
         importRows(fileName, parseCsv(content), accountLast4, zone)
 
@@ -89,6 +104,7 @@ object StatementImporter {
         val cDate = col(DATE_COLS); val cDesc = col(DESC_COLS); val cDebit = col(DEBIT_COLS)
         val cCredit = col(CREDIT_COLS); val cAmount = col(AMOUNT_COLS); val cType = col(TYPE_COLS)
         val cRef = col(REF_COLS); val cBal = col(BAL_COLS)
+        val cAccounts = accountColumns(header, rows.drop(headerIdx + 1))
 
         val out = mutableListOf<ParsedRecord>()
         var skipped = 0
@@ -119,7 +135,9 @@ object StatementImporter {
             }
             val ts = date.atZone(zone).toInstant().toEpochMilli()
             val refCell = cell(cRef).takeIf { it.length >= 9 && it.any(Char::isDigit) && !it.all { ch -> ch == '0' } }
-            out += record(fileName, desc, amount, direction, ts, refCell, accountLast4, money(cell(cBal))?.let { kotlin.math.abs(it) }, row.joinToString(","))
+            // The row's own account wins over the one picked for the whole statement.
+            val account = cAccounts.firstNotNullOfOrNull { TRAILING_DIGITS.find(cell(it))?.value?.takeLast(4) } ?: accountLast4
+            out += record(fileName, desc, amount, direction, ts, refCell, account, money(cell(cBal))?.let { kotlin.math.abs(it) }, row.joinToString(","))
         }
         return withBalances(Report(out, skipped, headerFound = true, skippedLines = skippedLines))
     }

@@ -166,7 +166,9 @@ class AccountsTest {
         val b = book(acct("1234"), acct("9876", bank = "SBI"))
         fun cat(narr: String, dir: Direction = Direction.DEBIT) = AccountRules.category(Facts(dir, Kind.PAYMENT, "1234", "X", narration = narr), b)
         assertEquals(Category.TRANSFER, cat("NEFT TRANSFER TO XXXX9876 SELF"))
-        assertEquals(Category.TRANSFER, cat("IMPS FROM A/C XX9876", Direction.CREDIT))
+        // After "from" a number in the text alone names nobody; as the counterparty (how statement rows read it) it does.
+        assertEquals(Category.INCOME, cat("IMPS FROM A/C XX9876", Direction.CREDIT))
+        assertEquals(Category.TRANSFER, AccountRules.category(Facts(Direction.CREDIT, Kind.PAYMENT, "1234", "A/C XX9876", narration = "IMPS FROM A/C XX9876"), b))
         // Own account, helpline numbers, "BLOCK 9876" without a mask, unknown accounts: not a transfer.
         assertEquals(Category.OTHER, cat("Sent from A/C *1234. Not you? Call 18002586161"))
         assertEquals(Category.OTHER, cat("To dispute SMS BLOCK 9876 to 9215676766"))
@@ -231,7 +233,7 @@ class AccountsTest {
         assertEquals(Category.FOOD, cat(Direction.DEBIT, "7777", "XYZ"))
         assertEquals(Category.GROCERIES, cat(Direction.DEBIT, "7777", "BLINKIT"))
         // Loan: EMI debits are spending (EMI), the loan's credit side is not income.
-        assertEquals(Category.EMI, cat(Direction.DEBIT, "1234", "X", "ACH D- EMI LOAN A/C XXXX8888"))
+        assertEquals(Category.EMI, cat(Direction.DEBIT, "1234", "ACH D- EMI LOAN A/C XXXX8888", "ACH D- EMI LOAN A/C XXXX8888"))
         assertEquals(Category.EMI, cat(Direction.DEBIT, "8888", "BAJAJ"))
         assertEquals(Category.TRANSFER, cat(Direction.CREDIT, "8888", "EMI RECEIVED"))
         assertTrue(Category.EMI.isSpending)

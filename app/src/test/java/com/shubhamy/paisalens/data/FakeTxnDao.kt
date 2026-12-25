@@ -113,7 +113,7 @@ class FakeTxnDao : TxnDao {
     private fun cardBills() = recs.values.mapNotNull { r ->
         val t = txns[r.txnId] ?: return@mapNotNull null
         if (t.direction != com.shubhamy.paisalens.core.Direction.DEBIT || (t.category != com.shubhamy.paisalens.core.Category.CARD_BILL && t.kind != com.shubhamy.paisalens.core.Kind.BILL_PAYMENT)) null
-        else CardBillRaw(t.id, t.accountLast4, t.transferPeerId?.let { txns[it]?.accountLast4 }, r.raw)
+        else CardBillRaw(t.id, t.accountLast4, t.transferPeerId?.let { txns[it]?.accountLast4 }, r.raw, r.counterparty)
     }
     override fun observeCardBillRaws(): Flow<List<CardBillRaw>> = flowOf(cardBills())
     override suspend fun cardBillRaws() = cardBills()

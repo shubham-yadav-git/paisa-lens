@@ -149,10 +149,10 @@ interface TxnDao {
     /** Every record, slim (no IN list: thousands of ids would pass SQLite's bind limit). */
     @Query("SELECT txnId, source, accountLast4, counterparty, ref, raw FROM record") suspend fun allRecordsSlim(): List<RecordSlim>
     @Query("SELECT * FROM review") suspend fun allReviews(): List<ReviewEntity>
-    @Query("SELECT r.txnId AS txnId, t.accountLast4 AS accountLast4, p.accountLast4 AS peerLast4, r.raw AS raw FROM record r JOIN txn t ON t.id = r.txnId " +
+    @Query("SELECT r.txnId AS txnId, t.accountLast4 AS accountLast4, p.accountLast4 AS peerLast4, r.raw AS raw, r.counterparty AS counterparty FROM record r JOIN txn t ON t.id = r.txnId " +
         "LEFT JOIN txn p ON p.id = t.transferPeerId WHERE t.direction = 'DEBIT' AND (t.category = 'CARD_BILL' OR t.kind = 'BILL_PAYMENT')")
     fun observeCardBillRaws(): Flow<List<CardBillRaw>>
-    @Query("SELECT r.txnId AS txnId, t.accountLast4 AS accountLast4, p.accountLast4 AS peerLast4, r.raw AS raw FROM record r JOIN txn t ON t.id = r.txnId " +
+    @Query("SELECT r.txnId AS txnId, t.accountLast4 AS accountLast4, p.accountLast4 AS peerLast4, r.raw AS raw, r.counterparty AS counterparty FROM record r JOIN txn t ON t.id = r.txnId " +
         "LEFT JOIN txn p ON p.id = t.transferPeerId WHERE t.direction = 'DEBIT' AND (t.category = 'CARD_BILL' OR t.kind = 'BILL_PAYMENT')")
     suspend fun cardBillRaws(): List<CardBillRaw>
     @Query("SELECT COUNT(*) FROM txn") suspend fun txnCount(): Int
