@@ -315,7 +315,7 @@ struct UpcomingView: View {
                 Text("\(Fmt.epochDay(u.dueDay)) · \(Fmt.days(u.days))")
                     .font(.caption).foregroundStyle(u.days < 0 ? Brand.tertiary : Brand.muted)
                 if let p = u.priceChange {
-                    Label(p.label, systemImage: p.up ? "arrow.up.right" : "arrow.down.right")
+                    Text("\(p.up ? "↑" : "↓") \(p.label)")
                         .font(.caption.weight(.medium)).foregroundStyle(p.up ? Brand.tertiary : Brand.secondary)
                 }
             }
