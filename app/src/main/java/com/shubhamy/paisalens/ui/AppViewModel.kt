@@ -277,7 +277,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val dup = (res[Repository.Outcome.DUPLICATE] ?: 0) + (res[Repository.Outcome.DELETED] ?: 0)
             val asked = res[Repository.Outcome.ASKED] ?: 0
             val summary = "Imported ${report.records.size} rows: $added new, $merged matched existing, $dup already there" +
-                (if (asked > 0) ", $asked to review" else "") + (if (report.skippedRows > 0) " (${report.skippedRows} rows skipped)" else "")
+                (if (asked > 0) ", $asked to review" else "") + (if (report.skippedRows > 0) " (${report.skippedRows} row${if (report.skippedRows == 1) "" else "s"} skipped)" else "")
             // A bank statement for a known account can be reconciled: keep what it read and offer the report.
             val accountKey = acct?.let { repo.loadBook().find(it)?.key ?: AccountSetting.keyOf(it) }
             val meta = if (accountKey == null) null else StatementImportEntity.of(report, accountKey, name, System.currentTimeMillis())

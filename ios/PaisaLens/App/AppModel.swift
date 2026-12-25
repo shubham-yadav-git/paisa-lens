@@ -597,7 +597,7 @@ final class AppModel: ObservableObject {
         }
         var counts = repo.ingestAll(fresh)
         if fresh.count < report.records.count { counts[.DUPLICATE, default: 0] += report.records.count - fresh.count }
-        var msg = Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) rows skipped" : nil])
+        var msg = Self.describe(counts, total: report.records.count, extra: [report.skippedRows > 0 ? "\(report.skippedRows) row\(report.skippedRows == 1 ? "" : "s") skipped" : nil])
         if let notice { msg += ". " + notice }
         // Kept even when every row was already there, so the report can be reopened.
         if let id = saveStatementImport(report, fileName: name, accountLast4: acct) { return .statement(msg, id) }
