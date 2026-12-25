@@ -128,4 +128,35 @@ class AiValidationTest {
         assertFalse(NoMessageReader.isAvailable())
         assertEquals("Not supported on this phone", AiUi.statusText(AiStatus.UNAVAILABLE))
     }
+
+    @Test fun cardNamesAreNotDirections() {
+        val card = "Txn of INR 1,180.00 at IRCTC on Kotak Credit Card x5521 on 23-12-2026"
+        assertEquals(Direction.DEBIT, accepted(check(ok(), card)).direction)
+        // "Credit Card" is not a credit word: no explicit word, so an unsure CREDIT is refused.
+        assertEquals(Reason.LOW_CONFIDENCE, reason(check(ok(dir = "CREDIT", conf = 0.6), card)))
+        val spent = "Rs 500.00 spent on HDFC Bank Credit Card XX4002 at AMAZON on 23-12-26"
+        assertEquals(Reason.DIRECTION_CONFLICT, reason(check(ok(amount = "500.00", dir = "CREDIT", merchant = null, last4 = null, date = null), spent)))
+        assertEquals(Direction.DEBIT, accepted(check(ok(amount = "500.00", merchant = "AMAZON", last4 = "4002", date = null), spent)).direction)
+        // A limit-only message is not a movement.
+        val limit = "Available credit limit on your card XX4002 is Rs 1,20,000.00"
+        assertEquals(Reason.NOT_ALLOWED, reason(check(ok(amount = "1,20,000.00", merchant = null, last4 = null, date = null, conf = 1.0), limit)))
+    }
+
+    @Test fun bothWordsTheFirstOneDecides() {
+        val both = "Rs.750.00 debited from A/c XX1234 and credited to RAHUL K (UPI Ref 512345678901)"
+        assertEquals(Direction.DEBIT, accepted(check(ok(amount = "750.00", merchant = "RAHUL K", last4 = "1234", date = null), both)).direction)
+        assertEquals(Reason.DIRECTION_CONFLICT, reason(check(ok(amount = "750.00", dir = "CREDIT", merchant = null, last4 = null, date = null), both)))
+        val toYou = "Rs 300.00 sent to your A/c XX1234 by PRIYA"
+        assertEquals(Reason.DIRECTION_CONFLICT, reason(check(ok(amount = "300.00", merchant = null, last4 = null, date = null), toYou)))
+    }
+
+    @Test fun yearPhoneAndRefAreNotAmounts() {
+        assertEquals(Reason.AMOUNT_NOT_IN_TEXT, reason(check(ok(amount = "2026"))))
+        assertEquals(Reason.AMOUNT_NOT_IN_TEXT, reason(check(ok(amount = "23"))))
+        assertEquals(Reason.AMOUNT_NOT_IN_TEXT, reason(check(ok(amount = "18602662666"))))
+        assertEquals(Reason.AMOUNT_NOT_IN_TEXT, reason(check(ok(amount = "436512349911", merchant = null, last4 = null, date = null), idfc, "VK-IDFCFB")))
+        // No currency marker at all: a bare figure is accepted.
+        val bare = "A/c XX1234 debited by 500.00 on 23-12-26 towards ELECTRICITY"
+        assertEquals(500_00L, accepted(check(ok(amount = "500.00", merchant = null, last4 = "1234", date = null), bare)).amountPaise)
+    }
 }

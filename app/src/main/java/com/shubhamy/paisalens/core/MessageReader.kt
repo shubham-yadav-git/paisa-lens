@@ -85,6 +85,8 @@ object AiValidation {
     )
     private val DEBIT_WORDS = Regex("""\b(debited|debit|spent|sent|paid|withdrawn|withdrawal|purchase|deducted|dr|(?:trf|transfer(?:red)?) to)\b""", I)
     private val CREDIT_WORDS = Regex("""\b(credited|credit|received|deposited|refund(?:ed)?|reversed|reversal|cr|(?:trf|transfer(?:red)?) from)\b""", I)
+    private val NOT_MOVEMENT = Regex("""\b(?:credit|debit)\s+card\b|\bcredit\s+(?:limit|line)\b|\bcr(?:edit)?\.?\s*lmt\b""", I)
+    private val LIMIT_WORD = Regex("""\b(?:limit|lmt)\b""", I)
     private val BALANCE_WORD = Regex("""\b(?:avl|avbl|available|aval|clr|closing)?\.?\s*bal(?:ance)?\b""", I)
     /** "Rs 500 sent to your a/c" — a debit verb that means money came in. */
     private val SENT_TO_YOU = Regex("""\b(?:sent|transferred|paid)\b.{0,30}\bto your\b""", I)
@@ -97,25 +99,33 @@ object AiValidation {
     fun validate(c: AiCandidate, text: String, sender: String, timestamp: Long, rawHash: String, zone: ZoneId = ZoneId.systemDefault()): Result {
         if (!c.isTransaction) return Result.Rejected(Reason.NOT_TRANSACTION)
         if (NEVER.any { it.containsMatchIn(text) }) return Result.Rejected(Reason.NOT_ALLOWED)
-        val hasDebit = DEBIT_WORDS.containsMatchIn(text) && !SENT_TO_YOU.containsMatchIn(text)
-        val hasCredit = CREDIT_WORDS.containsMatchIn(text) || SENT_TO_YOU.containsMatchIn(text)
-        // Balance-only: a balance and no word saying money moved.
-        if (!hasDebit && !hasCredit && BALANCE_WORD.containsMatchIn(text)) return Result.Rejected(Reason.NOT_ALLOWED)
+        // "Credit Card", "credit limit" name things, they don't say money moved.
+        val words = text.replace(NOT_MOVEMENT, " ")
+        val debitAt = DEBIT_WORDS.find(words)?.range?.first
+        val creditAt = CREDIT_WORDS.find(words)?.range?.first
+        // The message's own direction, by the same rule as SmsParser: the first word wins; "sent to your a/c" is money in.
+        val textDir = when {
+            SENT_TO_YOU.containsMatchIn(words) -> Direction.CREDIT
+            debitAt == null && creditAt == null -> null
+            creditAt == null || (debitAt != null && debitAt <= creditAt) -> Direction.DEBIT
+            else -> Direction.CREDIT
+        }
+        // Balance- or limit-only: a balance and no word saying money moved.
+        if (textDir == null && (BALANCE_WORD.containsMatchIn(text) || LIMIT_WORD.containsMatchIn(text))) return Result.Rejected(Reason.NOT_ALLOWED)
 
         // Amount: parsed with the app's own parser, and present in the text (not only as the balance).
         val amount = c.amount?.let(::parseAmount)?.takeIf { it > 0 } ?: return Result.Rejected(Reason.NO_AMOUNT)
         val balances = BALANCE_AMOUNT.findAll(text).mapNotNull { Amounts.toPaise(it.groupValues[1]) }.toList()
-        val inText = (NUMBER.findAll(text) + Amounts.CURRENCY_AMOUNT.findAll(text)).mapNotNull { Amounts.toPaise(it.groupValues[1]) }.toMutableList()
-        // Each balance figure was read once by each regex above.
-        balances.forEach { b -> repeat(2) { inText.remove(b) } }
+        fun minusBalances(r: Regex) = r.findAll(text).mapNotNull { Amounts.toPaise(it.groupValues[1]) }.toMutableList().also { l -> balances.forEach { l.remove(it) } }
+        // Amounts marked Rs / INR / ₹ when the message has any (so a year, phone number or ref can't pass); bare numbers otherwise.
+        val inText = minusBalances(Amounts.CURRENCY_AMOUNT).ifEmpty { minusBalances(NUMBER) }
         if (amount !in inText) return Result.Rejected(Reason.AMOUNT_NOT_IN_TEXT)
 
         // Direction must agree with any explicit word; with none, only a confident answer is taken.
         val dir = when (c.direction?.trim()?.uppercase(Locale.ROOT)) { "DEBIT", "DR" -> Direction.DEBIT; "CREDIT", "CR" -> Direction.CREDIT; else -> null }
             ?: return Result.Rejected(Reason.DIRECTION_CONFLICT)
-        if (hasDebit || hasCredit) {
-            val ok = (dir == Direction.DEBIT && hasDebit) || (dir == Direction.CREDIT && hasCredit)
-            if (!ok) return Result.Rejected(Reason.DIRECTION_CONFLICT)
+        if (textDir != null) {
+            if (dir != textDir) return Result.Rejected(Reason.DIRECTION_CONFLICT)
         } else if (c.confidence < MIN_CONFIDENCE_NO_WORD) return Result.Rejected(Reason.LOW_CONFIDENCE)
 
         val last4 = c.accountLast4?.filter(Char::isDigit)?.takeIf { it.length in 3..6 }?.takeLast(4)
