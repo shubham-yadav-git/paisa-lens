@@ -14,7 +14,7 @@ struct TransactionsView: View {
     @State private var pendingDelete: [Int64]?
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<Int64>()
-    @State private var path: [Int64] = []
+    @State private var path = NavigationPath()
 
     var body: some View {
         let all = repo.allTxns
@@ -78,7 +78,8 @@ struct TransactionsView: View {
             }
             .background(Brand.background)
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: Int64.self) { TxnDetailView(txnId: $0) }
+            .drillDestinations()
+            .moneyDestinations()
             .deleteTxnsAlert($pendingDelete) { ids in
                 model.deleteTxns(ids)
                 selection.subtract(ids)
@@ -117,7 +118,7 @@ struct TransactionsView: View {
         case "select": model.demoScreen = nil; editMode = .active; selection = Set(list.prefix(2).map(\.id))
         case "deleteConfirm": model.demoScreen = nil; pendingDelete = [first.id]
         case "deleted": model.demoScreen = nil; model.deleteTxns([first.id])
-        case "txnDetail": model.demoScreen = nil; path = [first.id]
+        case "txnDetail": model.demoScreen = nil; path = NavigationPath([first.id])
         default: break
         }
         #endif

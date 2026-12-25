@@ -286,6 +286,76 @@ final class AccountsTests: XCTestCase {
         XCTAssertEqual(spent(repo), 10_000_00)
     }
 
+    func testCardLearnedAfterItsPaymentsStillCounts() throws {
+        let repo = try memRepo()
+        repo.ingest(rec(10_000_00, .DEBIT, t0 - 3 * day, acct: "4002", who: "CROMA", channel: .CARD))
+        repo.ingest(rec(10_000_00, .DEBIT, t0, acct: "1234", who: "BILLDESK", channel: .NETBANKING))
+        repo.ingest(sms("AD-ICICIT", "We have received payment of Rs.10,000.00 towards your ICICI Bank Credit Card XX4002.", t0 + 3_600_000))
+        XCTAssertNotEqual(repo.allTxns.first { $0.accountLast4 == "1234" }?.category, .CARD_BILL, "4002 isn't known as a card yet")
+        repo.addCardEvent(cardStatement("4002", total: 10_000_00, ts: t0 - 2 * day))
+        XCTAssertEqual(repo.allTxns.first { $0.accountLast4 == "1234" }?.category, .CARD_BILL, "re-evaluated once the card is known")
+        XCTAssertEqual(spent(repo), 10_000_00)
+    }
+
+    func testPastedBatchWithStatementLinksBillPayment() throws {
+        let model = AppModel.shared
+        try model.repo.wipe()
+        defer { try? model.repo.wipe() }
+        _ = model.pasteMessages("""
+            ICICI Bank Credit Card XX4002 statement: Total amount due Rs 10,000.00, minimum amount due Rs 500.00, due by 10-JAN-27.
+
+            Sent Rs.10000.00 From HDFC Bank A/C *1234 To BILLDESK Ref 436599990011
+
+            We have received payment of Rs.10,000.00 towards your ICICI Bank Credit Card XX4002.
+            """)
+        XCTAssertEqual(model.repo.allCardEvents.count, 1)
+        let bill = try XCTUnwrap(model.repo.allTxns.first { $0.accountLast4 == "1234" })
+        XCTAssertEqual(bill.category, .CARD_BILL)
+        XCTAssertNotNil(bill.transferPeerId)
+    }
+
+    func testTransferToAccountSeenLaterIsReevaluated() throws {
+        let repo = try memRepo()
+        repo.ingest(rec(7_000_00, .DEBIT, t0, acct: "1234", who: "FUNDS TRANSFER", raw: "Rs.7000 debited from A/c XX1234 TRANSFER TO XXXX9876"))
+        XCTAssertNotEqual(txn(repo, 7_000_00, .DEBIT).category, .TRANSFER, "9876 unknown")
+        repo.ingest(rec(100_00, .CREDIT, t0 + 10 * day, acct: "9876", who: "INTEREST", sender: "AD-SBIINB"))
+        XCTAssertEqual(txn(repo, 7_000_00, .DEBIT).category, .TRANSFER)
+    }
+
+    /// Through the real parsers: card bills named by payee, by "towards Credit Card", by
+    /// statement narration; a debit-card purchase stays spending.
+    func testCardBillWordingThroughParsers() throws {
+        let repo = try memRepo()
+        repo.addCardEvent(CardEvent(cardLast4: "5678", issuer: "SBI Card", type: .STATEMENT, amountPaise: 9_000_00, dueDate: EpochDay.from(ms: t0, zone: zone) + 10, timestamp: t0 - 5 * day, rawHash: "s1"))
+        repo.addCardEvent(cardStatement("4002", total: 5_000_00, ts: t0 - 5 * day))
+        repo.ingest(sms("AD-HDFCBK", "Sent Rs.300.00 From HDFC Bank A/C *1234 To SWIGGY On 24/12/26 Ref 436512340001", t0 - day))
+        let payee = sms("AD-HDFCBK", "Sent Rs.9000.00 From HDFC Bank A/C *1234 To SBI CARD On 24/12/26 Ref 436512340002", t0)
+        repo.ingest(payee)
+        XCTAssertEqual(repo.allTxns.first { $0.amountPaise == 9_000_00 }?.category, .CARD_BILL, "\(payee)")
+        let towards = sms("JD-KOTAKB", "Rs.5000.00 debited from A/c XX1234 towards Credit Card XX4002 payment on 24-12-26", t0 + min)
+        repo.ingest(towards)
+        let t = try XCTUnwrap(repo.allTxns.first { $0.amountPaise == 5_000_00 })
+        XCTAssertEqual(t.category, .CARD_BILL, "parsed on \(t.accountLast4 ?? "-") channel \(t.channel)")
+        let csv = "Date,Narration,Withdrawal Amt.,Deposit Amt.\n24/12/2026,CC PAYMENT ONLINE 436500007777,2500.00,\n"
+        for r in StatementImporter.import(fileName: "hdfc.csv", content: csv, accountLast4: "1234", zone: zone).records { repo.ingest(r) }
+        XCTAssertEqual(repo.allTxns.first { $0.amountPaise == 2_500_00 }?.category, .CARD_BILL)
+        repo.ingest(sms("AD-SBIINB", "Rs.500.00 debited from A/c XX7001 using SBI Debit Card at DMART on 24Dec26", t0 + 2 * min))
+        XCTAssertNotEqual(repo.allTxns.first { $0.amountPaise == 500_00 }?.category, .CARD_BILL)
+        XCTAssertEqual(spent(repo), 300_00 + 500_00)
+        let cards = Cards.summaries(events: repo.allCardEvents, txns: Array(repo.txns.values), now: t0 + day, zone: zone, book: repo.book)
+        XCTAssertEqual(cards.first { $0.last4 == "4002" }?.cycleSpendPaise, 0, "the bank debit filed under the card isn't card spending")
+        XCTAssertEqual(cards.first { $0.last4 == "4002" }?.status, .paid)
+    }
+
+    func testGuessedCardSharingLast4KeepsSalaryIncome() throws {
+        let repo = try memRepo()
+        repo.addCardEvent(cardStatement("4002", total: 5_000_00, ts: t0 - 5 * day))
+        repo.ingest(rec(85_000_00, .CREDIT, t0, acct: "4002", who: "ACME PVT LTD", channel: .NETBANKING))
+        XCTAssertEqual(txn(repo, 85_000_00, .CREDIT).category, .INCOME)
+        repo.saveAccount(row("4002", type: .CREDIT_CARD))
+        XCTAssertEqual(txn(repo, 85_000_00, .CREDIT).category, .CARD_BILL, "once the user says it's a card")
+    }
+
     // MARK: §5.3 wallets and meal cards
 
     func testWalletTopUpAndMealCard() throws {
@@ -556,6 +626,8 @@ final class AccountsTests: XCTestCase {
         XCTAssertEqual(AccountRules.preselect("Account Number: XXXXXXXX9876", choices: choices)?.last4, "9876")
         XCTAssertNil(AccountRules.preselect("Statement for 01/12/2026 to 31/12/2026", choices: choices))
         XCTAssertNil(AccountRules.preselect("A/c XXXX5555", choices: choices), "not one of the choices")
+        XCTAssertNil(AccountRules.preselect("Date,Narration,Withdrawal Amt.,Deposit Amt.\n24/12/2026,TRANSFER TO XXXX9876,500.00,\n", choices: choices),
+                     "a transaction row isn't the statement's account")
         repo.saveAccount(row("9876", mine: false))
         XCTAssertEqual(AccountRules.statementChoices(repo.book).map(\.last4), ["1234"], "only your accounts")
     }

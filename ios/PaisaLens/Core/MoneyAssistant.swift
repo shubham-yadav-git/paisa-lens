@@ -221,6 +221,10 @@ enum Cards {
         let onlyCard = book.mineCreditCards.count == 1 && book.mineCreditCards[0].last4 == s.cardLast4
         return after.filter { t in
             guard t.direction == .DEBIT else { return false }
+            // Someone else's account paying: not counted (the drill-down leaves it out too).
+            if book.isNotMine(t.accountLast4) { return false }
+            // A bank debit the parser filed under the card ("from A/c XX1234 towards Card XX4002").
+            if !book.isEmpty && t.accountLast4 == s.cardLast4 && t.category == .CARD_BILL { return true }
             // A purchase on a credit card never pays a card bill.
             if !book.isEmpty && (onCard(t.accountLast4) || book.rootType(t.accountLast4) == .CREDIT_CARD) { return false }
             if let p = t.transferPeerId, let peer = byId[p] { return onCard(peer.accountLast4) }
@@ -239,7 +243,7 @@ enum Cards {
     /// PAYMENT debits on the card since `since` (exclusive).
     static func cycleSpend(last4: String, since: Int64, txns: [TxnEntity]) -> Int64 {
         // Exact last4: purchases are recorded on the card itself.
-        txns.filter { $0.accountLast4 == last4 && $0.direction == .DEBIT && $0.kind == .PAYMENT && !$0.excluded && $0.timestamp > since }
+        txns.filter { $0.accountLast4 == last4 && $0.direction == .DEBIT && $0.kind == .PAYMENT && $0.category != .CARD_BILL && !$0.excluded && $0.timestamp > since }
             .reduce(Int64(0)) { $0 + $1.amountPaise }
     }
 

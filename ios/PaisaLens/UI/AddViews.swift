@@ -129,6 +129,8 @@ struct ImportFileSheet: View {
                 if !isBackup && result == nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Import") {
+                            // A locked PDF: guess the account once the password is known.
+                            if accountKey.isEmpty && last4.isEmpty && needsPassword && !password.isEmpty { preselect() }
                             let l4 = accountKey.isEmpty ? (last4.isEmpty ? nil : last4) : model.statementAccounts.first { $0.key == accountKey }?.last4
                             switch model.importFile(url, accountLast4: l4, password: needsPassword ? password : nil) {
                             case .message(let m): result = m; model.status = m

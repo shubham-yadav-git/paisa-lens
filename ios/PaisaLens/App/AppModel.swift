@@ -285,11 +285,11 @@ final class AppModel: ObservableObject {
     }
 
     func hideAccount(_ last4: String) {
-        dismiss(DismissalKeys.account(last4), .HIDE_ACCOUNT, message: "Account ••\(last4) hidden")
+        dismiss(DismissalKeys.account(last4), .HIDE_ACCOUNT, message: "\(repo.book.account(last4)?.displayName ?? "Account ••\(last4)") hidden")
     }
 
     func hideCard(_ last4: String) {
-        dismiss(DismissalKeys.card(last4), .HIDE_CARD, message: "Card ••\(last4) hidden")
+        dismiss(DismissalKeys.card(last4), .HIDE_CARD, message: "\(repo.book.nickname(last4) ?? "Card ••\(last4)") hidden")
     }
 
     /// Active dismissals in a group, newest first.
@@ -311,6 +311,7 @@ final class AppModel: ObservableObject {
         switch d.kind {
         case .HIDE_ACCOUNT:
             let l4 = DismissalKeys.last4(d.key) ?? d.key
+            if let a = repo.book.account(l4), a.nickname != nil || a.bank != "Account" { return a.fullName }
             let rec = repo.records.values.filter { $0.p.accountLast4 == l4 }.max { $0.p.timestamp < $1.p.timestamp }
             return rec.map { "\(Banks.displayName(sender: $0.p.sender, body: $0.p.raw)) ••\(l4)" } ?? "Account ••\(l4)"
         case .HIDE_CARD: return cardName(DismissalKeys.last4(d.key) ?? d.key)

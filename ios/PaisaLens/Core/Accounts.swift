@@ -310,6 +310,41 @@ enum AccountRules {
     /// "TRANSFER TO XXXX9876", "A/c *1234", "4160XXXXXX5678": masked numbers only, never bare digits.
     private static let MASKED = Rx(#"(?:[x*•]{2,}|(?<![\w*])\*)\s?(\d{3,6})\b"#, ignoreCase: true)
     private static let OFFSET_KINDS: Set<Kind> = [.REFUND, .REVERSAL, .CASHBACK, .FAILED]
+    /// "debited from A/c XX1234": the bank account a message says the money left.
+    private static let BANK_AC = Rx(#"\b(?:a/c|acct|account)\.?\s*(?:no\.?)?\s*[:\-]?\s*[x*.]*\s*(\d{3,6})\b"#, ignoreCase: true)
+    /// A payee / narration that is a credit-card bill: CRED, "credit card", card-only issuers.
+    private static let CARD_BILL_WORDS = Rx(#"\bcred\b|credit\s*card|\bcc\s*(?:bill|payment|pay|dues)?\b|ccpay|card\s*(?:bill|payment|dues)|\bonecard\b|\bamex\b|american\s+express|\bsbi\s*card\b"#, ignoreCase: true)
+
+    /// "… To SBI CARD", "towards your credit card", "paid to CRED": a raw message naming a card bill
+    /// as where the money went (the parser marks these as card payments and keeps no payee).
+    private static let TO_CARD_BILL = Rx(#"\b(?:to|towards)\s+(?:your\s+)?(?:[a-z]+\s+){0,3}?(?:credit\s*card|sbi\s*card|cred\b|onecard|amex|american\s+express|cc\s+bill)"#, ignoreCase: true)
+
+    /// Text that names a credit-card bill as the payee. Raw bank SMS are left out (every HDFC
+    /// message says "HDFC"); statement narrations and counterparties are checked.
+    static func looksLikeCardBill(_ t: TxnEntity, records: [ParsedRecord], book: AccountBook) -> Bool {
+        let cards = book.mineCreditCards
+        if cards.isEmpty { return false }
+        let texts = records.compactMap(\.counterparty) + [t.counterparty].compactMap { $0 } + records.filter { $0.source == .STATEMENT }.map(\.raw)
+        for x in texts {
+            if CARD_BILL_WORDS.contains(x) { return true }
+            let l = x.lowercased()
+            if l.contains("card") && cards.contains(where: { l.contains(Cards.issuerKeyword($0.bank).lowercased()) }) { return true }
+        }
+        return false
+    }
+
+    /// One of your bank accounts named with "A/c" in the text, other than `own`.
+    static func namedBankAccount(_ texts: [String], own: String?, book: AccountBook) -> Account? {
+        for t in texts {
+            for m in BANK_AC.findAll(t) {
+                let d = m.g(1)
+                guard let r = book.root(d), book.isMine(d), r.type.holdsMoney, r.type != .MEAL_CARD else { continue }
+                if let o = own, book.same(o, d) { continue }
+                return r
+            }
+        }
+        return nil
+    }
     /// Kinds that can be one side of a transfer between your accounts.
     static let PAIR_KINDS: Set<Kind> = [.PAYMENT, .BILL_PAYMENT, .WALLET_TOPUP]
 
@@ -359,7 +394,15 @@ enum AccountRules {
 
         switch t.direction {
         case .DEBIT:
-            let fromCard = ownType == .CREDIT_CARD || (t.channel == .CARD && peer == nil)
+            let ownHoldsMoney = ownType.map { $0.holdsMoney || $0 == .DEBIT_CARD } ?? true
+            // Banks often say "card" when paying a card bill; a named credit card of yours from
+            // your bank account is a bill payment even then. A debit-card purchase is not.
+            let paysNamedCard = target?.type == .CREDIT_CARD && ownType != .CREDIT_CARD && ownType != .DEBIT_CARD && ownHoldsMoney
+            let fromCard = ownType == .CREDIT_CARD || (t.channel == .CARD && peer == nil && !paysNamedCard)
+            // "Rs.5000 debited from A/c XX1234 towards Credit Card XX4002": parsers read the card's
+            // digits, but the money left your bank account.
+            if ownType == .CREDIT_CARD && peer == nil && PAIR_KINDS.contains(t.kind) &&
+                namedBankAccount(records.map(\.raw), own: t.accountLast4, book: book) != nil { return .CARD_BILL }
             if let tt = target?.type, !fromCard {
                 switch tt {
                 case .CREDIT_CARD: return .CARD_BILL
@@ -369,14 +412,19 @@ enum AccountRules {
                 }
             }
             if linked { return .TRANSFER }
+            if ownType != .CREDIT_CARD && peer == nil && ownMine && ownHoldsMoney && t.kind == .PAYMENT && !book.mineCreditCards.isEmpty &&
+                ((t.channel != .CARD && looksLikeCardBill(t, records: records, book: book)) ||
+                 records.contains { $0.source != .STATEMENT && TO_CARD_BILL.contains($0.raw) }) { return .CARD_BILL }
             if isSelf && !fromCard { return .TRANSFER }
             if ownType == .MEAL_CARD && base == .OTHER { return .FOOD }
             return base
         case .CREDIT:
             switch ownType {
             case .CREDIT_CARD?:
-                // The card's own "payment received" is not income.
-                if base == .INCOME || linked || target != nil { return .CARD_BILL }
+                // The card's own "payment received" is not income. A guessed card type (a bank
+                // account may share the last four digits) only converts card-like credits.
+                let sure = book.root(t.accountLast4)?.typeSetByUser == true || t.channel == .CARD || t.kind == .BILL_PAYMENT
+                if (base == .INCOME && sure) || linked || target != nil { return .CARD_BILL }
             case .LOAN?:
                 if base == .INCOME || linked || target != nil { return .EMI }
             case .MEAL_CARD?:
@@ -512,10 +560,18 @@ enum AccountRules {
         Rx(#"[x*]{4,}\s?(\d{4})\b"#, ignoreCase: true),
     ]
 
+    private static let COLUMN_HEADER = Rx(#"\b(?:narration|description|particulars|withdrawal|remarks|transaction details)\b"#, ignoreCase: true)
+
     /// Account number ending printed on a statement ("XXXXXXXX1234", "A/c No: …1234",
     /// "Account Number: 50100012341234"), last four digits.
     static func statementLast4(_ text: String) -> String? {
-        let head = String(text.prefix(4000))
+        // Only above the column header: a row saying "TRANSFER TO XXXX9876" isn't the account.
+        var headLines: [Substring] = []
+        for line in text.prefix(4000).split(separator: "\n", omittingEmptySubsequences: false) {
+            if COLUMN_HEADER.contains(String(line)) { break }
+            headLines.append(line)
+        }
+        let head = headLines.joined(separator: "\n")
         for re in STATEMENT_ACCOUNT {
             if let m = re.find(head) { return String(m.g(1).suffix(4)) }
         }

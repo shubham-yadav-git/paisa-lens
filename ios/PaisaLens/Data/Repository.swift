@@ -142,7 +142,7 @@ final class Repository: ObservableObject {
         let after: AccountType? = st.records > 0 ? AccountBook.guess(st, creditCard: false) : nil
         accountStats[l4] = st.records > 0 ? st : nil
         // A new account or a changed type guess changes the rules; bank counts only change names.
-        if before != after { bookCache = nil }
+        if before != after { bookCache = nil; rulesStale = true }
     }
     private func unindexRec(_ r: RecordEntity) {
         recIdsByTxn[r.txnId]?.remove(r.id)
@@ -255,7 +255,7 @@ final class Repository: ObservableObject {
     func ingest(_ record: ParsedRecord) -> Outcome {
         write {
             let o = ingestLocked(record)
-            _ = applyRulesLocked(scope: Array(dirtyTxn))
+            applyRulesAfterIngest()
             return o
         }
     }
@@ -268,7 +268,7 @@ final class Repository: ObservableObject {
             for r in list.enumerated().sorted(by: { $0.element.timestamp != $1.element.timestamp ? $0.element.timestamp < $1.element.timestamp : $0.offset < $1.offset }) {
                 counts[ingestLocked(r.element), default: 0] += 1
             }
-            _ = applyRulesLocked(scope: Array(dirtyTxn))
+            applyRulesAfterIngest()
             return counts
         }
     }
@@ -374,6 +374,14 @@ final class Repository: ObservableObject {
     // MARK: account rules (docs/specs/my-accounts.md §5)
 
     private var bookCache: AccountBook?
+    /// A new account, card or type guess appeared: the next ingest re-evaluates everything, not
+    /// only the touched transactions (a card learned after its payments, a first SMS from an account).
+    private var rulesStale = false
+
+    private func applyRulesAfterIngest() {
+        _ = applyRulesLocked(scope: rulesStale ? nil : Array(dirtyTxn))
+        rulesStale = false
+    }
 
     /// The user's accounts and self IDs as the rules see them. Rebuilt only when accounts, self IDs,
     /// card events or the set of seen accounts change, so ingest never rescans the history.
@@ -598,10 +606,22 @@ final class Repository: ObservableObject {
     /// pasted), which gives a different hash. A statement is the same when card, total and due
     /// date match; a limit snapshot when card, type and amount match within 36 hours.
     @discardableResult
-    func addCardEvent(_ e: CardEvent) -> Bool { write { addCardEventLocked(e) } }
+    func addCardEvent(_ e: CardEvent) -> Bool {
+        write {
+            let added = addCardEventLocked(e)
+            if rulesStale { applyRulesAfterIngest() }
+            return added
+        }
+    }
 
     @discardableResult
-    func addCardEvents(_ list: [CardEvent]) -> Int { write { list.filter { addCardEventLocked($0) }.count } }
+    func addCardEvents(_ list: [CardEvent]) -> Int {
+        write {
+            let n = list.filter { addCardEventLocked($0) }.count
+            if rulesStale { applyRulesAfterIngest() }
+            return n
+        }
+    }
 
     private func addCardEventLocked(_ e: CardEvent) -> Bool {
         let dup = cardEvents.values.contains { o in
@@ -613,7 +633,7 @@ final class Repository: ObservableObject {
         if dup { return false }
         var c = e
         c.id = nextId(cardEvents)
-        if !cardEvents.values.contains(where: { $0.cardLast4 == c.cardLast4 }) { bookCache = nil }
+        if !cardEvents.values.contains(where: { $0.cardLast4 == c.cardLast4 }) { bookCache = nil; rulesStale = true }
         cardEvents[c.id] = c
         dirtyCard.insert(c.id)
         return true
