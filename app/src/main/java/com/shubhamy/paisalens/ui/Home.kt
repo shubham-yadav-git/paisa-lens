@@ -47,6 +47,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
     val status by vm.status.collectAsState()
     LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
 
+    PdfPasswordDialog(vm)
+
     BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) overlay = null else tab = Tab.HOME }
 
     Scaffold(

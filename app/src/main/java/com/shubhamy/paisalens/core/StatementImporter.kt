@@ -29,8 +29,11 @@ object StatementImporter {
     private val REF_COLS = listOf("upi ref no", "utr", "utr no", "reference no", "ref no", "chq/ref no", "chq./ref.no.", "reference", "transaction id", "ref")
     private val BAL_COLS = listOf("closing balance", "balance", "running balance", "available balance")
 
-    fun import(fileName: String, content: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): Report {
-        val rows = parseCsv(content)
+    fun import(fileName: String, content: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): Report =
+        importRows(fileName, parseCsv(content), accountLast4, zone)
+
+    /** Rows of cells from any tabular source (CSV, an Excel sheet); the header row is found by column names. */
+    fun importRows(fileName: String, rows: List<List<String>>, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): Report {
         val headerIdx = rows.indexOfFirst { row ->
             val cells = row.map(::norm)
             cells.any { c -> DATE_COLS.any { c == norm(it) } } &&
@@ -48,7 +51,7 @@ object StatementImporter {
         var skipped = 0
         for (row in rows.drop(headerIdx + 1)) {
             fun cell(i: Int) = if (i in row.indices) row[i].trim() else ""
-            val date = parseDate(cell(cDate))
+            val date = parseDate(cell(cDate)) ?: excelSerialDate(cell(cDate))
             if (date == null) { skipped++; continue }
             val desc = cell(cDesc)
             val debit = money(cell(cDebit)); val credit = money(cell(cCredit))
@@ -62,49 +65,74 @@ object StatementImporter {
                     when {
                         a == null || a == 0L -> { skipped++; continue }
                         t.startsWith("d") || raw.trim().startsWith("-") || raw.lowercase().endsWith("dr") -> kotlin.math.abs(a) to Direction.DEBIT
-                        t.startsWith("c") || raw.lowercase().endsWith("cr") -> kotlin.math.abs(a) to Direction.CREDIT
+                        // Paytm writes received money as "+1,000".
+                        t.startsWith("c") || raw.trim().startsWith("+") || raw.lowercase().endsWith("cr") -> kotlin.math.abs(a) to Direction.CREDIT
                         else -> { skipped++; continue }
                     }
                 }
                 else -> { skipped++; continue }
             }
             val ts = date.atZone(zone).toInstant().toEpochMilli()
-            val lower = desc.lowercase()
-            val kind = when {
-                Regex("""\brev(?:ersal|ersed)?\b""").containsMatchIn(lower) -> Kind.REVERSAL
-                lower.contains("refund") -> Kind.REFUND
-                lower.contains("cashback") && direction == Direction.CREDIT -> Kind.CASHBACK
-                Regex("""\batm\b|cash wdl|nwd|cash withdrawal""").containsMatchIn(lower) -> Kind.CASH_WITHDRAWAL
-                Regex("""\bcred\b|cc ?payment|credit card|card ?bill""").containsMatchIn(lower) && direction == Direction.DEBIT -> Kind.BILL_PAYMENT
-                else -> Kind.PAYMENT
-            }
             val refCell = cell(cRef).takeIf { it.length >= 9 && it.any(Char::isDigit) && !it.all { ch -> ch == '0' } }
-            val rowText = row.joinToString(",")
-            out += ParsedRecord(
-                source = Source.STATEMENT,
-                sender = fileName,
-                timestamp = ts,
-                amountPaise = amount,
-                direction = direction,
-                kind = kind,
-                channel = when {
-                    lower.contains("upi") -> Channel.UPI
-                    Regex("""\b(pos|card|ecom)\b""").containsMatchIn(lower) -> Channel.CARD
-                    kind == Kind.CASH_WITHDRAWAL -> Channel.ATM
-                    Regex("""\b(neft|imps|rtgs)\b""").containsMatchIn(lower) -> Channel.NETBANKING
-                    else -> Channel.OTHER
-                },
-                ref = (refCell ?: Regex("""\b(\d{12})\b""").find(desc)?.groupValues?.get(1))?.uppercase(),
-                accountLast4 = accountLast4,
-                counterparty = narrationCounterparty(desc),
-                balancePaise = money(cell(cBal))?.let { kotlin.math.abs(it) },
-                // Statement rows are identified by content, not file name, so re-importing
-                // the same or an overlapping statement never adds rows twice.
-                rawHash = rawHashOf(Source.STATEMENT, accountLast4 ?: "", ts, rowText.lowercase()),
-                raw = rowText,
-            )
+            out += record(fileName, desc, amount, direction, ts, refCell, accountLast4, money(cell(cBal))?.let { kotlin.math.abs(it) }, row.joinToString(","))
         }
         return Report(out, skipped, headerFound = true)
+    }
+
+    private val REV = Regex("""\brev(?:ersal|ersed)?\b""")
+    private val ATM = Regex("""\batm\b|cash wdl|nwd|cash withdrawal""")
+    private val BILL = Regex("""\bcred\b|cc ?payment|credit card|card ?bill""")
+    private val CARDISH = Regex("""\b(pos|card|ecom)\b""")
+    private val NETB = Regex("""\b(neft|imps|rtgs)\b""")
+    private val REF12 = Regex("""\b(\d{12})\b""")
+
+    /** One statement row as a record; shared by the CSV, Excel and PDF importers. */
+    fun record(
+        fileName: String, desc: String, amount: Long, direction: Direction, ts: Long, ref: String?,
+        accountLast4: String?, balance: Long?, rowText: String, channel: Channel? = null, counterparty: String? = null,
+    ): ParsedRecord {
+        val lower = desc.lowercase()
+        val kind = when {
+            REV.containsMatchIn(lower) -> Kind.REVERSAL
+            lower.contains("refund") -> Kind.REFUND
+            lower.contains("cashback") && direction == Direction.CREDIT -> Kind.CASHBACK
+            ATM.containsMatchIn(lower) -> Kind.CASH_WITHDRAWAL
+            BILL.containsMatchIn(lower) && direction == Direction.DEBIT -> Kind.BILL_PAYMENT
+            else -> Kind.PAYMENT
+        }
+        return ParsedRecord(
+            source = Source.STATEMENT,
+            sender = fileName,
+            timestamp = ts,
+            amountPaise = amount,
+            direction = direction,
+            kind = kind,
+            channel = channel ?: when {
+                lower.contains("upi") -> Channel.UPI
+                CARDISH.containsMatchIn(lower) -> Channel.CARD
+                kind == Kind.CASH_WITHDRAWAL -> Channel.ATM
+                NETB.containsMatchIn(lower) -> Channel.NETBANKING
+                else -> Channel.OTHER
+            },
+            ref = (ref ?: REF12.find(desc)?.groupValues?.get(1))?.uppercase(),
+            accountLast4 = accountLast4,
+            counterparty = counterparty ?: narrationCounterparty(desc),
+            balancePaise = balance,
+            // Statement rows are identified by content, not file name, so re-importing
+            // the same or an overlapping statement never adds rows twice.
+            rawHash = rawHashOf(Source.STATEMENT, accountLast4 ?: "", ts, rowText.lowercase()),
+            raw = rowText,
+        )
+    }
+
+    /**
+     * Excel stores dates as days since 1899-12-30 ("46015" is 24 Dec 2025). Only used for the
+     * date column, and only for values between 1970 and 2099, so amounts are never read as dates.
+     */
+    fun excelSerialDate(s: String): LocalDateTime? {
+        val v = s.trim().toDoubleOrNull() ?: return null
+        if (v < 25569 || v >= 73051) return null
+        return LocalDate.of(1899, 12, 30).plusDays(v.toLong()).atTime(STATEMENT_HOUR, 0)
     }
 
     /** "UPI-SWIGGY-swiggy@icici-ICIC0001-436512345678-Payment" -> "SWIGGY". */
@@ -137,8 +165,9 @@ object StatementImporter {
     }
 
     private val DATE_FORMATS: List<DateTimeFormatter> = listOf(
-        "dd/MM/yyyy", "dd/MM/yy", "dd-MM-yyyy", "dd-MM-yy", "yyyy-MM-dd", "dd.MM.yyyy",
-        "dd MMM yyyy", "dd-MMM-yyyy", "dd-MMM-yy", "dd MMM yy", "MMM dd, yyyy", "MMM d, yyyy", "d MMM yyyy", "dd/MMM/yyyy",
+        // Single-letter fields also read two digits, so "1/12/2026" and "01/12/2026" both work (as on iOS).
+        "d/M/yyyy", "d/M/yy", "d-M-yyyy", "d-M-yy", "yyyy-M-d", "d.M.yyyy",
+        "d MMM yyyy", "d-MMM-yyyy", "d-MMM-yy", "d MMM yy", "MMM d, yyyy", "d/MMM/yyyy", "d/MMM/yy",
     ).map {
         DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern(it)
             .parseDefaulting(ChronoField.HOUR_OF_DAY, STATEMENT_HOUR.toLong())

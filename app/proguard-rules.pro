@@ -4,3 +4,6 @@
 # Notification listener / receivers are referenced from the manifest (kept by AAPT rules), keep names for logs.
 -keepattributes SourceFile,LineNumberTable
 -dontwarn org.slf4j.**
+# PdfBox-Android (PDF statements). Its AAR keeps the reflectively created SecurityHandlers;
+# the JPEG2000 decoder is an optional separate artifact we don't ship.
+-dontwarn com.gemalto.jp2.**
