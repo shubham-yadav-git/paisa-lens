@@ -675,7 +675,12 @@ final class Repository: ObservableObject {
             // The moved record's reason goes. If it had none, it was the one the others joined:
             // one of them takes that place.
             if mergeReasons[p.rawHash] != nil { removeReason(p.rawHash) }
-            else if let next = records(of: old).first(where: { mergeReasons[$0.p.rawHash]?.withHash == p.rawHash }) { removeReason(next.p.rawHash) }
+            else {
+                let rest = records(of: old).filter { $0.id != recordId }
+                let next = rest.first { mergeReasons[$0.p.rawHash]?.withHash == p.rawHash }
+                    ?? (rest.allSatisfy { mergeReasons[$0.p.rawHash] != nil } ? rest.first : nil)
+                if let next { removeReason(next.p.rawHash) }
+            }
             let id = max(maxTxnId, txnFloor) + 1
             var nt = TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
                                timestamp: p.timestamp, counterparty: p.counterparty, category: .OTHER,

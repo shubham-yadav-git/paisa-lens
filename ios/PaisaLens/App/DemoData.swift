@@ -232,9 +232,28 @@ enum DemoData {
         repo.ingest(StatementImporter.record(fileName: "hdfc.csv", desc: "UPI-THIRD WAVE ROASTERS-PAYMENT", amount: 264_00, direction: .DEBIT,
                                              ts: at(4, 12), ref: nil, accountLast4: "1234", balance: 40_000_00,
                                              rowText: duplicateRow("UPI-THIRD WAVE ROASTERS-PAYMENT")))
+        // Two real payments a day apart: the balances show it ("No duplicates found").
+        for (daysAgo, balance) in [(6, "8,450.00"), (5, "8,000.00")] {
+            let body = "Sent Rs.450.00 From HDFC Bank A/C *4455 To SWIGGY On 24/12/26 Avl Bal Rs.\(balance)"
+            if let r = SmsParser.parse(sender: "AD-HDFCBK", body: body, timestamp: at(daysAgo, 13)).record { repo.ingest(r) }
+        }
         var card = AccountRow(key: AccountKeys.key("7788"), last4: "7788", bank: "HDFC Bank", type: .DEBIT_CARD, createdAt: Clock.nowMs())
         card.linkedTo = AccountKeys.key("1234")
         repo.saveAccount(card)
+    }
+
+    /// The transaction a "Why this?" screenshot is about.
+    @MainActor
+    static func explainSubject(_ screen: String, _ repo: Repository) -> Int64? {
+        repo.allTxns.first { t in
+            switch screen {
+            case "whyMerged": Set(repo.records(of: t.id).map(\.p.source)).isSuperset(of: [.SMS, .STATEMENT])
+            case "whyTransfer": t.category == .TRANSFER && t.direction == .DEBIT && t.transferPeerId != nil
+            case "whyBill": t.category == .CARD_BILL && t.direction == .DEBIT && t.transferPeerId != nil
+            case "dupFound": !repo.checkDuplicates(t.id).suspects.isEmpty && t.counterparty == "BLUE TOKAI"
+            default: t.accountLast4 == "4455"
+            }
+        }?.id
     }
 
     static func duplicateRow(_ narration: String) -> String { "24/12/2026  \(narration)  debit" }

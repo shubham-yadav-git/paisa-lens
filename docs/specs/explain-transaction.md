@@ -58,3 +58,38 @@ transfer between own accounts; card bill payment; not mine; excluded; refund lin
 category; reconciled; open duplicate question; per-txn check finds a planted duplicate; per-txn check
 rules out a consecutive payment by balance with the reason; AI summary with an invented amount is
 discarded (fake model). Migration + backup for merge reasons.
+
+## Shared files (written by the iOS implementation; Android reuses them unchanged)
+
+### Stored merge reasons
+Table `merge_reasons` (`user_version` 7): `rawHash TEXT PRIMARY KEY NOT NULL, withHash TEXT, code TEXT NOT NULL,
+createdAt INTEGER NOT NULL`. One row per record that joined others (the first record of a transaction has none);
+`withHash` is the record that showed it was the same payment. Backup key `"mergeReasons"`:
+`[{"h": rawHash, "w": withHash or null, "c": code, "t": createdAt}]`; absent → empty; unknown codes are skipped.
+`code`, strongest first: `ref`, `balance` (same printed balance), `balance_chain` (the account balance moved
+once), `merchant` (name similarity ≥ 0.8, aliases included), `similar` (≥ 0.5), `time` (nothing else),
+`confirmed` (the user). Separating a record drops its reason; deleting drops the rows (Undo restores them).
+
+### Line kinds
+`source`, `merge_reason`, `counted`, `category`, `account`, `link`, `recurring`, `reconciled`, `question`, in this
+order. Dates are in the data's time zone, `d MMM` (plus the year when it isn't the current one), times `h:mm a`
+with lower-case am/pm.
+
+### testdata/explain.json (generator: testdata/tools/make_explain.py)
+`{version, zone, now, cases: [...]}`; `now` is the clock for date texts. A case, applied in this order on an empty store:
+- `accounts`: `[{last4, type?, nickname?, mine?, linkedTo?}]`
+- `cardEvents`: `[{cardLast4, issuer, type, amountPaise, timestamp, dueDay?}]`
+- `records`: the duplicates.json record shape, ingested one by one (rawHash = hash of source, sender, timestamp,
+  `raw`). `"ai": true`: added as an on-device AI reading.
+- `actions`: `answer {accept}` (the open question), `exclude {record}`, `category {record, category, all}`,
+  `link {card, account}` (a debit card linked afterwards), `reconcile {account, throughDay, statement}` (an imported
+  statement of that file name plus the mark), `forgetReasons` (data from before reasons were recorded).
+- `subject`: index of a record; the case is about the transaction holding it.
+- `lines` (optional): the exact kind sequence; each `{kind, contains: [substrings]}`.
+- `check` (optional): `{suspects: [{record, proven, for: [substrings], against: [substrings]}], ruledOut:
+  [{record, contains: [substrings]}]}`, in order. An empty `against` means there is none. The check changes nothing.
+- `summary` (optional): `{model, shown}`: what a fake model returns for this case's line texts, and whether it is shown.
+
+### Summary validation
+Money amounts in the summary (`₹450`, `Rs. 450`, `450 rupees`) must be money amounts in the lines; every other
+number must be a number in the lines; `hundred`, `thousand`, `lakh`, `crore`, `million` only if a line says it.

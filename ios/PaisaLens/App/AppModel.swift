@@ -160,6 +160,21 @@ final class AppModel: ObservableObject {
         judgePairs()
     }
 
+    /// "Same payment — combine" on one transaction, with Undo.
+    func combine(keep: Int64, other: Int64) {
+        guard let u = repo.combine(keep: keep, other: other) else { return }
+        toast("Combined into one payment") { [weak self] in
+            guard let self else { return }
+            self.status = self.repo.undoMerges(u) ? "Merge undone" : "Couldn't undo"
+        }
+    }
+
+    /// "Different payments": remembered.
+    func keepSeparate(_ a: Int64, _ b: Int64) {
+        repo.keepSeparate(a, b)
+        status = "Kept as separate payments"
+    }
+
     // MARK: money assistant
 
     /// Every card, hidden ones included (the "Hidden cards" list).

@@ -113,7 +113,8 @@ struct TransactionsView: View {
         TxnDayRows(days: days, pendingDelete: $pendingDelete)
     }
 
-    /// DEBUG -PLScreen select | deleteConfirm | deleted | txnDetail (screenshots of states that need gestures).
+    /// DEBUG -PLScreen select | deleteConfirm | deleted | txnDetail | whyMerged | whyTransfer | whyBill |
+    /// dupFound | dupNone (screenshots of states that need gestures; add -whyExpanded YES).
     private func demoSetup(_ list: [TxnEntity]) {
         #if DEBUG
         guard let s = model.demoScreen, let first = list.first else { return }
@@ -122,6 +123,11 @@ struct TransactionsView: View {
         case "deleteConfirm": model.demoScreen = nil; pendingDelete = [first.id]
         case "deleted": model.demoScreen = nil; model.deleteTxns([first.id])
         case "txnDetail": model.demoScreen = nil; path = NavigationPath([first.id])
+        case "whyMerged", "whyTransfer", "whyBill", "dupFound", "dupNone":
+            if let id = DemoData.explainSubject(s, repo) {
+                model.demoScreen = s.hasPrefix("dup") ? "dupSheet" : nil
+                path = NavigationPath([id])
+            }
         default: break
         }
         #endif
@@ -215,6 +221,8 @@ struct TxnDetailView: View {
     @State private var note = ""
     @State private var pickCategory = false
     @State private var pendingDelete: [Int64]?
+    @State private var shownRecord: RecordEntity?
+    @State private var checkingDuplicates = false
 
     var body: some View {
         if let t = repo.txns[txnId] {
@@ -227,6 +235,8 @@ struct TxnDetailView: View {
                         Text(Fmt.dayTime(t.timestamp, timeKnown: t.timeKnown)).font(.subheadline).foregroundStyle(Brand.muted)
                     }.padding(.vertical, 6)
                 }
+                WhyThisSection(txnId: t.id, changeCategory: { pickCategory = true },
+                               showRecord: { shownRecord = repo.records[$0] }, checkDuplicates: { checkingDuplicates = true })
                 Section("Details") {
                     Button { pickCategory = true } label: {
                         LabeledContent("Category", value: "\(t.category.emoji) \(t.category.label)")
@@ -254,11 +264,7 @@ struct TxnDetailView: View {
                 }
                 Section {
                     ForEach(repo.records(of: t.id)) { r in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Label(r.p.source.label, systemImage: r.p.source.icon).font(.caption.weight(.semibold)).foregroundStyle(Brand.primary)
-                            Text(r.p.raw).font(.footnote).textSelection(.enabled)
-                            Text(Fmt.dayTime(r.p.timestamp, timeKnown: r.p.timeKnown) + (r.p.sender.isEmpty ? "" : " · \(r.p.sender)")).font(.caption2).foregroundStyle(Brand.muted)
-                        }
+                        RecordRow(record: r)
                         .swipeActions {
                             if repo.records(of: t.id).count > 1 { Button("Separate") { repo.unmerge(r.id) }.tint(Brand.coral) }
                         }
@@ -273,7 +279,14 @@ struct TxnDetailView: View {
                 }
             }
             .navigationTitle("Transaction").navigationBarTitleDisplayMode(.inline)
-            .onAppear { note = t.note ?? "" }
+            .onAppear {
+                note = t.note ?? ""
+                #if DEBUG
+                if model.demoScreen == "dupSheet" { model.demoScreen = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { checkingDuplicates = true } }
+                #endif
+            }
+            .sheet(item: $shownRecord) { RecordSheet(record: $0) }
+            .sheet(isPresented: $checkingDuplicates) { DuplicateCheckView(txnId: t.id, queue: model.aiPairs) }
             .sheet(isPresented: $pickCategory) { NavigationStack { CategoryPicker(txn: t) } }
             .deleteTxnsAlert($pendingDelete) { ids in model.deleteTxns(ids); dismiss() }
         } else {
