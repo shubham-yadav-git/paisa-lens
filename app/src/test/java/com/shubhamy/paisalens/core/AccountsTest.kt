@@ -196,6 +196,10 @@ class AccountsTest {
         assertEquals(Category.CARD_BILL, cat("PAYMENT RECEIVED", dir = Direction.CREDIT, a = "5678"))
         // A purchase on the card is still spending.
         assertEquals(Category.SHOPPING, cat("AMAZON", a = "5678"))
+        // Money back on the card is a refund, whatever the source says the kind is (SMS kind or a statement's generic row).
+        assertEquals(Category.REFUND, AccountRules.category(Facts(Direction.CREDIT, Kind.REFUND, "5678", "AMAZON"), b))
+        assertEquals(Category.REFUND, cat("FUEL SURCHARGE WAIVER", dir = Direction.CREDIT, a = "5678"))
+        assertEquals(Category.REFUND, cat("REWARD POINTS REDEMPTION", dir = Direction.CREDIT, a = "5678"))
         // Without a card of the user's, a "credit card" word on a plain payment changes nothing.
         assertEquals(Category.OTHER, AccountRules.category(Facts(Direction.DEBIT, Kind.PAYMENT, "1234", "X", narration = "credit card offers"), book(acct("1234"))))
     }

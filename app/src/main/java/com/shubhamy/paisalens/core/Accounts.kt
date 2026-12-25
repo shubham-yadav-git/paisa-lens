@@ -267,6 +267,7 @@ object AccountRules {
     private const val DAY = 86_400_000L
     const val CARD_PAYMENT_WINDOW_MS = 3 * DAY
     private val NO_PAIR = setOf(Kind.FAILED, Kind.REFUND, Kind.REVERSAL, Kind.CASHBACK)
+    private val CARD_GIVEBACK = Regex("""waiver|waived|reward|redemption|redeem|surcharge|merchant ?credit|chargeback|dispute|credit ?adj|cashback|refund""", RegexOption.IGNORE_CASE)
     private val CARD_BILL_TEXT = Regex("""\bcred\b|credit ?card|\bcc ?(?:bill|payment|pymt)|card ?bill""", RegexOption.IGNORE_CASE)
     private val EMI_TEXT = Regex("""\bemi\b|\bloan\b""", RegexOption.IGNORE_CASE)
 
@@ -298,7 +299,10 @@ object AccountRules {
         if (f.kind in NO_PAIR || !ownMine) return base
         when (own?.type) {
             // The card's own "payment received" is not income.
-            AccountType.CREDIT_CARD -> if (f.direction == Direction.CREDIT) return Category.CARD_BILL
+            // Waivers, reward redemptions and merchant credits are money back, not a payment.
+            AccountType.CREDIT_CARD -> if (f.direction == Direction.CREDIT) {
+                return if (CARD_GIVEBACK.containsMatchIn(f.narration + " " + (f.counterparty ?: ""))) Category.REFUND else Category.CARD_BILL
+            }
             // EMI debits on a loan account are spending (EMI); its credit side is not income.
             AccountType.LOAN -> return if (f.direction == Direction.DEBIT) Category.EMI else Category.TRANSFER
             // Meal-card loads are an employer benefit, not income; spends are Food unless something better is known.
