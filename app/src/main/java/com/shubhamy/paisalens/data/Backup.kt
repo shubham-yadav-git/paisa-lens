@@ -39,6 +39,7 @@ object Backup {
         root.put("selfIds", selfIdsJson(dao.selfIds()))
         root.put("reconciliations", reconciliationsJson(dao.reconciliations()))
         root.put("statementImports", statementImportsJson(dao.statementImports()))
+        root.put("aiRecords", aiRecordsJson(dao.aiRecords()))
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -74,6 +75,7 @@ object Backup {
             // Backups made before reconciliation have neither: restored as empty.
             reconciliationsFrom(root.optJSONArray("reconciliations")).forEach { dao.putReconciliation(it) }
             statementImportsFrom(root.optJSONArray("statementImports")).forEach { dao.putStatementImport(it) }
+            aiRecordsFrom(root.optJSONArray("aiRecords")).forEach { dao.putAiRecord(it) }
         }
     }
 
@@ -175,6 +177,15 @@ object Backup {
             add(StatementImportEntity(o.getLong("id"), o.optStr("a"), o.optStr("f"), o.optLongOrNull("fd"), o.optLongOrNull("td"), o.optLongOrNull("o"),
                 o.optLongOrNull("c"), o.optLongOrNull("r")?.toInt(), o.optLongOrNull("s")?.toInt(), o.optStr("st"), o.optLong("t", 0)))
         }
+    }
+
+    /** "aiRecords": [{"h","t"}]: rawHash of a record read by on-device AI, when (or null). Same keys on iOS. */
+    internal fun aiRecordsJson(list: List<AiRecordEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("h", it.rawHash).put("t", it.createdAt ?: JSONObject.NULL)) }
+    }
+
+    internal fun aiRecordsFrom(a: JSONArray?): List<AiRecordEntity> = buildList {
+        a?.forEachObj { add(AiRecordEntity(it.getString("h"), it.optLongOrNull("t"))) }
     }
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),

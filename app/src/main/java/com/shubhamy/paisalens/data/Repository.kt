@@ -496,6 +496,20 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         return changed
     }
 
+    // ---- on-device AI ----
+
+    /**
+     * Adds a record the on-device model read from skipped message [unparsedId] (after the user tapped Add):
+     * normal ingest (duplicates, transfers, tombstones apply), its rawHash marked AI-read, the skipped
+     * message dismissed.
+     */
+    suspend fun addAiRead(record: ParsedRecord, unparsedId: Long?): Outcome {
+        val out = ingest(record)
+        if (out == Outcome.ADDED || out == Outcome.MERGED || out == Outcome.LINKED || out == Outcome.ASKED) dao.putAiRecord(AiRecordEntity(record.rawHash, clock()))
+        if (unparsedId != null) dao.dismissUnparsed(unparsedId)
+        return out
+    }
+
     // ---- reconciliation ----
 
     /** Called with the marks a change cleared ("A later change … clears the mark"), so the UI can say so. */

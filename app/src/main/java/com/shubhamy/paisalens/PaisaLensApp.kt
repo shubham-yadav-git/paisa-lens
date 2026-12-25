@@ -14,6 +14,8 @@ class PaisaLensApp : Application() {
     val db: AppDatabase get() = dbInstance ?: synchronized(this) { dbInstance ?: AppDatabase.open(this).also { dbInstance = it } }
     val repo: Repository get() = repoInstance ?: synchronized(this) { repoInstance ?: Repository(db).also { wire(it); repoInstance = it } }
     val prefs: Prefs by lazy { Prefs(this) }
+    /** The phone's built-in model (Gemini Nano via AICore); debug demo builds may swap in a stand-in. */
+    @Volatile var aiReader: com.shubhamy.paisalens.core.MessageReader = com.shubhamy.paisalens.ingest.GeminiNanoReader()
 
     /**
      * Reconciliation marks a later change cleared ("accountKey|throughDay"), for the small note on the
@@ -79,5 +81,7 @@ class Prefs(context: Context) {
     var accountsRecomputed: Boolean get() = p.getBoolean("accountsRecomputed", false); set(v) { p.edit().putBoolean("accountsRecomputed", v).apply() }
     /** Reconciliation marks cleared by a later change ("accountKey|throughDay"), see [PaisaLensApp.clearedMarks]. */
     var clearedMarks: Set<String> get() = p.getStringSet("clearedMarks", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("clearedMarks", v).apply() }
+    /** "On-device AI" switch (Privacy); on by default, used only when the OS says the model is available. */
+    var aiEnabled: Boolean get() = p.getBoolean("aiEnabled", true); set(v) { p.edit().putBoolean("aiEnabled", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

@@ -234,3 +234,7 @@ data class StatementImportEntity(
             org.json.JSONArray().apply { lines.take(StatementImporter.MAX_SKIPPED_LINES).forEach { put(it.take(StatementImporter.MAX_SKIPPED_LINE_CHARS)) } }.toString()
     }
 }
+
+/** A record read by the on-device model (its rawHash), so the "AI" badge survives. Same table on iOS. */
+@Entity(tableName = "ai_records")
+data class AiRecordEntity(@PrimaryKey val rawHash: String, val createdAt: Long?)

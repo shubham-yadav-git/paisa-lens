@@ -170,6 +170,13 @@ interface TxnDao {
     @Query("SELECT * FROM record WHERE timestamp BETWEEN :from AND :to") fun observeRecordsBetween(from: Long, to: Long): Flow<List<RecordEntity>>
     @Query("UPDATE record SET accountLast4 = :last4 WHERE txnId = :txnId") suspend fun setRecordsAccount(txnId: Long, last4: String?)
 
+    // records read by on-device AI
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAiRecord(a: AiRecordEntity)
+    @Query("SELECT * FROM ai_records") suspend fun aiRecords(): List<AiRecordEntity>
+    @Query("SELECT rawHash FROM ai_records") fun observeAiHashes(): Flow<List<String>>
+    @Query("SELECT DISTINCT r.txnId FROM record r JOIN ai_records a ON a.rawHash = r.rawHash") fun observeAiTxnIds(): Flow<List<Long>>
+    @Query("SELECT * FROM unparsed WHERE id = :id") suspend fun unparsed(id: Long): UnparsedEntity?
+
     /** Drops SKIP rows whose occurrence is long past. */
     @Query("DELETE FROM dismissals WHERE untilEpochDay IS NOT NULL AND untilEpochDay < :today") suspend fun pruneDismissals(today: Long)
 }
@@ -179,8 +186,8 @@ data class SourceCount(val source: Source, val n: Int)
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
         CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class,
-        ReconciliationEntity::class, StatementImportEntity::class],
-    version = 5,
+        ReconciliationEntity::class, StatementImportEntity::class, AiRecordEntity::class],
+    version = 6,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -195,7 +202,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }
@@ -230,6 +237,11 @@ object Migrations {
         "CREATE TABLE IF NOT EXISTS `statement_imports` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `accountKey` TEXT, `fileName` TEXT, `fromDay` INTEGER, `toDay` INTEGER, " +
             "`openingPaise` INTEGER, `closingPaise` INTEGER, `rows` INTEGER, `skipped` INTEGER, `skippedText` TEXT, `importedAt` INTEGER NOT NULL)",
     )
+
+    /** v6: rawHashes of records read by on-device AI (the "AI" badge). Same table on iOS. */
+    val V5_TO_V6 = listOf(
+        "CREATE TABLE IF NOT EXISTS `ai_records` (`rawHash` TEXT NOT NULL, `createdAt` INTEGER, PRIMARY KEY(`rawHash`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
@@ -257,5 +269,12 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
 val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V4_TO_V5.forEach(db::execSQL)
+    }
+}
+
+/** Adds the ai_records table; existing data is untouched. */
+val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V5_TO_V6.forEach(db::execSQL)
     }
 }

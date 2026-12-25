@@ -329,4 +329,50 @@ class MigrationSqlTest {
             assertNull(e.optJSONArray("indices")?.takeIf { it.length() > 0 })
         }
     }
+
+    // ---- v6: ai_records ----
+
+    private fun assertV6Works(c: Connection) {
+        exec(c, listOf("INSERT INTO ai_records (rawHash, createdAt) VALUES ('h1', 1)", "INSERT INTO ai_records (rawHash) VALUES ('h2')"))
+        assertEquals(2, count(c, "SELECT COUNT(*) FROM ai_records"))
+        assertThrows(java.sql.SQLException::class.java) { exec(c, listOf("INSERT INTO ai_records (rawHash, createdAt) VALUES ('h1', 2)")) }
+    }
+
+    @Test fun migration5to6MatchesFreshV6AndKeepsData() {
+        assertEquals(6, schema(6).getInt("version"))
+        mem().use { migrated ->
+            create(migrated, schema(5))
+            seedV2(migrated); assertV3Works(migrated); assertV4Works(migrated); assertV5Works(migrated)
+            exec(migrated, Migrations.V5_TO_V6)
+            mem().use { fresh -> create(fresh, schema(6)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM record WHERE rawHash = 'h1'"))
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM reconciliations"))
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM statement_imports"))
+            assertV6Works(migrated)
+            exec(migrated, Migrations.V5_TO_V6)
+        }
+    }
+
+    @Test fun migration1to6ChainMatchesFreshV6AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(1))
+            exec(migrated, listOf(
+                "INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, counterparty, category, categoryLocked, accountLast4, ref, timeKnown, excluded) " +
+                    "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'NETFLIX', 'ENTERTAINMENT', 0, '1234', NULL, 1, 0)",
+            ))
+            listOf(Migrations.V1_TO_V2, Migrations.V2_TO_V3, Migrations.V3_TO_V4, Migrations.V4_TO_V5, Migrations.V5_TO_V6).forEach { exec(migrated, it) }
+            mem().use { fresh -> create(fresh, schema(6)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertV6Works(migrated)
+        }
+    }
+
+    @Test fun v5TablesUnchangedInV6AndSqlMatches() {
+        fun tables(db: JSONObject) = db.getJSONArray("entities").let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("tableName") to a.getJSONObject(it) } }
+        val t5 = tables(schema(5)); val t6 = tables(schema(6))
+        for ((name, json) in t5) assertEquals("table $name changed between v5 and v6", json.toString(), t6[name].toString())
+        assertEquals(t5.keys + "ai_records", t6.keys)
+        assertEquals(t6.getValue("ai_records").getString("createSql").replace("\${TABLE_NAME}", "ai_records"), Migrations.V5_TO_V6.single())
+    }
 }

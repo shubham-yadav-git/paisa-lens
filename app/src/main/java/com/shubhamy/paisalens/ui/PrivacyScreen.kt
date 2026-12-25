@@ -23,6 +23,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.BuildConfig
 import com.shubhamy.paisalens.app
+import com.shubhamy.paisalens.core.AiStatus
+import com.shubhamy.paisalens.core.AiUi
 import com.shubhamy.paisalens.core.Source
 import com.shubhamy.paisalens.ingest.Alerts
 
@@ -84,6 +86,9 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
         val hidden = money.hiddenUpcoming.map { HiddenRow(it.dismissal.key, it.title, it.detail) } +
             money.hiddenCards.map { HiddenRow(it.key, it.title, "Hidden card") } + money.hiddenAccounts.map { HiddenRow(it.key, it.title, "Hidden account") }
         HiddenItemsRow("Hidden or dismissed", hidden, vm::showAgain)
+
+        SectionTitle("On-device AI")
+        AiSection(vm)
 
         SectionTitle("Security")
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -171,4 +176,24 @@ private fun BillRemindersRow(vm: AppViewModel) {
     if (on && !allowed && Build.VERSION.SDK_INT >= 33) {
         TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications so reminders can show") }
     }
+}
+
+/** Status as reported by the OS, the switch, and the privacy line. */
+@Composable
+private fun AiSection(vm: AppViewModel) {
+    val status by vm.aiStatus.collectAsState()
+    val enabled by vm.aiEnabled.collectAsState()
+    LaunchedEffect(Unit) { vm.refreshAiStatus() }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.AutoAwesome, null); Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Read skipped messages with AI")
+            Text(AiUi.statusText(status), style = MaterialTheme.typography.bodySmall,
+                color = if (status == AiStatus.AVAILABLE) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (status != AiStatus.UNAVAILABLE) Switch(enabled, vm::setAiEnabled)
+    }
+    Text("Runs on this phone with Gemini Nano. Nothing is sent anywhere.", style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 40.dp, top = 4.dp))
+    if (status == AiStatus.DOWNLOADABLE && enabled) TextButton(onClick = vm::downloadAiModel, modifier = Modifier.padding(start = 28.dp)) { Text("Get the model (downloaded by Android)") }
 }

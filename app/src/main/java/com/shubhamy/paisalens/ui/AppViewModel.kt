@@ -371,6 +371,89 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun unmarkReconciled(key: String, day: Long) = viewModelScope.launch(Dispatchers.IO) { repo.unmarkReconciled(key, day) }
     fun dismissClearedNote(note: String) = app.updateClearedMarks { it - note }
 
+    // ---- on-device AI ----
+
+    private val _aiStatus = MutableStateFlow(AiStatus.UNAVAILABLE)
+    val aiStatus: StateFlow<AiStatus> = _aiStatus
+    private val _aiEnabled = MutableStateFlow(app.prefs.aiEnabled)
+    val aiEnabled: StateFlow<Boolean> = _aiEnabled
+    /** Transactions with a record read by on-device AI (the "AI" badge). */
+    val aiTxnIds: StateFlow<Set<Long>> = dao.observeAiTxnIds().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val aiHashes: StateFlow<Set<String>> = dao.observeAiHashes().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    fun refreshAiStatus() = viewModelScope.launch(Dispatchers.IO) { _aiStatus.value = app.aiReader.status() }
+    fun setAiEnabled(on: Boolean) { app.prefs.aiEnabled = on; _aiEnabled.value = on }
+    fun downloadAiModel() = viewModelScope.launch(Dispatchers.IO) {
+        _aiStatus.value = AiStatus.DOWNLOADING
+        app.aiReader.requestDownload()
+        _aiStatus.value = app.aiReader.status()
+    }
+
+    /** One skipped message's AI result, shown as a preview until the user adds or dismisses it. */
+    sealed interface AiResult {
+        data object Reading : AiResult
+        data class Read(val record: ParsedRecord, val preview: String) : AiResult
+        data class Rejected(val reason: String) : AiResult
+    }
+
+    private val _aiResults = MutableStateFlow<Map<Long, AiResult>>(emptyMap())
+    val aiResults: StateFlow<Map<Long, AiResult>> = _aiResults
+    /** "12 of 40" while Read all runs; null otherwise. */
+    private val _aiProgress = MutableStateFlow<Pair<Int, Int>?>(null)
+    val aiProgress: StateFlow<Pair<Int, Int>?> = _aiProgress
+    private var aiJob: kotlinx.coroutines.Job? = null
+
+    private suspend fun readOne(u: UnparsedEntity) {
+        _aiResults.value = _aiResults.value + (u.id to AiResult.Reading)
+        val c = app.aiReader.read(u.body, u.sender, u.timestamp)
+        val res = if (c == null) AiResult.Rejected("The on-device model couldn't read this one")
+        else when (val v = AiValidation.validate(c, u.body, u.sender, u.timestamp, u.rawHash)) {
+            is AiValidation.Result.Accepted -> AiResult.Read(v.record, AiValidation.preview(v.record, v.record.accountLast4?.let { repo.loadBook().shortName(it) }))
+            is AiValidation.Result.Rejected -> AiResult.Rejected(v.reason.label)
+        }
+        _aiResults.value = _aiResults.value + (u.id to res)
+    }
+
+    fun readWithAi(u: UnparsedEntity) {
+        if (aiJob?.isActive == true) return
+        aiJob = viewModelScope.launch(Dispatchers.IO) { readOne(u) }
+    }
+
+    /** Sequential, cancellable, with progress. Messages already read are skipped. */
+    fun readAllWithAi(list: List<UnparsedEntity>) {
+        if (aiJob?.isActive == true) return
+        val todo = list.filter { _aiResults.value[it.id] !is AiResult.Read }
+        aiJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                todo.forEachIndexed { i, u -> _aiProgress.value = i to todo.size; readOne(u) }
+            } finally {
+                _aiProgress.value = null
+                _aiResults.value = _aiResults.value.filterValues { it != AiResult.Reading }
+            }
+        }
+    }
+
+    fun cancelAi() { aiJob?.cancel() }
+
+    /** Add: nothing is added without this tap. [edited] = the user's corrections. */
+    fun addAiRead(id: Long, edited: ParsedRecord? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val r = edited ?: (_aiResults.value[id] as? AiResult.Read)?.record ?: return@launch
+        val out = repo.addAiRead(r, id)
+        _aiResults.value = _aiResults.value - id
+        _status.value = when (out) {
+            Repository.Outcome.MERGED, Repository.Outcome.LINKED -> "Added and matched to an existing transaction"
+            Repository.Outcome.DUPLICATE, Repository.Outcome.DELETED -> "Already there"
+            Repository.Outcome.ASKED -> "Added; please confirm whether it's the same payment as another one"
+            else -> "Added (${Amounts.format(r.amountPaise)})"
+        }
+        Alerts.checkBudgets(app)
+    }
+
+    fun notATransaction(id: Long) = viewModelScope.launch(Dispatchers.IO) {
+        dao.dismissUnparsed(id)
+        _aiResults.value = _aiResults.value - id
+    }
+
     private val _importing = MutableStateFlow(false)
     val importing: StateFlow<Boolean> = _importing
 

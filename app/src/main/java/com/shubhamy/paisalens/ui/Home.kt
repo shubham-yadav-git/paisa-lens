@@ -141,7 +141,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) { CompositionLocalProvider(LocalAccountBook provides book) {
+        val aiTxnIds by vm.aiTxnIds.collectAsState()
+        Box(Modifier.padding(pad).fillMaxSize()) { CompositionLocalProvider(LocalAccountBook provides book, LocalAiTxnIds provides aiTxnIds) {
             saved.SaveableStateProvider(if (overlay != null) "o${stack.lastIndex}" else "tab:${tab.name}") {
                 when (val o = overlay) {
                     is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
