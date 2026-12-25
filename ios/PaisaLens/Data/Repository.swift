@@ -850,7 +850,16 @@ final class Repository: ObservableObject {
     private func recordMerge(keep: Int64, gone: Int64, why: Matcher.MergeCode?) {
         let moved = records(of: gone)
         guard let r = (moved.first { mergeReasons[$0.p.rawHash] == nil } ?? moved.first)?.p, let c = candidate(keep), !c.records.isEmpty else { return }
-        let found = Matcher.mergeReason(r, c, book: book, evidence: duplicateEvidence)
+        let evidence = duplicateEvidence
+        var found = Matcher.mergeReason(r, c, book: book, evidence: evidence)
+        // A reference or balance may sit on any of the moved records.
+        let strength = Matcher.MergeCode.allCases
+        for m in moved where m.p.rawHash != r.rawHash {
+            let other = Matcher.mergeReason(m.p, c, book: book, evidence: evidence)
+            if [.ref, .balance, .balanceChain].contains(other.code), strength.firstIndex(of: other.code)! < strength.firstIndex(of: found.code)! {
+                found = other
+            }
+        }
         putReason(MergeReason(recordHash: r.rawHash, withHash: found.with?.rawHash, code: why ?? found.code, createdAt: Clock.nowMs()))
     }
 
@@ -917,7 +926,8 @@ final class Repository: ObservableObject {
             func edited(_ t: TxnEntity) -> Bool { t.categoryLocked || t.note != nil || t.excluded || t.transferPeerId != nil || t.offsetOfId != nil }
             var asks = 0
             var merges: [(keep: Int64, gone: Int64)] = []
-            var before: [TxnEntity] = [], beforeRecs: [RecordEntity] = [], beforeRevs: [ReviewEntity] = []
+            var beforeRecs: [RecordEntity] = []
+            let originalTxns = txns, originalReviews = reviews
             var beforeReasons: [String: MergeReason?] = [:]
             // Best first, closest in time first: one-to-one.
             for f in found.sorted(by: { ($0.proven ? 0 : 1, -$0.score, $0.gap, $0.a, $0.b) < ($1.proven ? 0 : 1, -$1.score, $1.gap, $1.a, $1.b) }) {
@@ -926,9 +936,7 @@ final class Repository: ObservableObject {
                 if f.proven && partners[f.a] == 1 && partners[f.b] == 1 && !(edited(x) && edited(y)) {
                     let (keep, gone) = edited(y) ? (y, x) : (x, y)
                     let was = beforeMerge(keep: keep.id, gone: gone.id)
-                    before += was.txns
                     beforeRecs += was.records
-                    beforeRevs += was.reviews
                     beforeReasons.merge(was.reasons) { a, _ in a }
                     merges.append((keep.id, gone.id))
                     mergeLocked(keep: keep.id, gone: gone.id)
@@ -938,7 +946,8 @@ final class Repository: ObservableObject {
                 }
             }
             if !merges.isEmpty { _ = applyRulesLocked(scope: merges.map(\.keep)) }
-            let undo = merges.isEmpty ? nil : MergeUndo(generation: generation, txns: before, records: beforeRecs, reviews: beforeRevs, pairs: merges,
+            let was = changedSince(originalTxns, originalReviews)
+            let undo = merges.isEmpty ? nil : MergeUndo(generation: generation, txns: was.txns, records: beforeRecs, reviews: was.reviews, pairs: merges,
                                                         reasons: beforeReasons)
             return ScanResult(found: asks, merged: merges.count, undo: undo)
         }
@@ -969,14 +978,17 @@ final class Repository: ObservableObject {
         return nil
     }
 
-    private func beforeMerge(keep: Int64, gone: Int64) -> (txns: [TxnEntity], records: [RecordEntity], reviews: [ReviewEntity], reasons: [String: MergeReason?]) {
-        let peers = [txns[keep]?.transferPeerId, txns[gone]?.transferPeerId]
-        let touched = Set(([keep, gone] + peers).compactMap { $0 })
-            .union(txns.values.filter { $0.offsetOfId == gone }.map(\.id))
+    /// The records a merge moves, and their reasons, as they are.
+    private func beforeMerge(keep: Int64, gone: Int64) -> (records: [RecordEntity], reasons: [String: MergeReason?]) {
         let recs = records(of: keep) + records(of: gone)
-        let revs = reviews.values.filter { [keep, gone].contains($0.txnId) || [keep, gone].contains($0.otherTxnId) }
-        let reasons = Dictionary(recs.map { ($0.p.rawHash, mergeReasons[$0.p.rawHash]) }, uniquingKeysWith: { a, _ in a })
-        return (touched.sorted().compactMap { txns[$0] }, recs, Array(revs), reasons)
+        return (recs, Dictionary(recs.map { ($0.p.rawHash, mergeReasons[$0.p.rawHash]) }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    /// The old values of everything changed or removed since the copies were taken, including what
+    /// the account rules did after a merge (a transfer that became unambiguous gets linked).
+    private func changedSince(_ oldTxns: [Int64: TxnEntity], _ oldReviews: [Int64: ReviewEntity]) -> (txns: [TxnEntity], reviews: [ReviewEntity]) {
+        (oldTxns.values.filter { txns[$0.id] != $0 }.sorted { $0.id < $1.id },
+         oldReviews.values.filter { reviews[$0.id] != $0 }.sorted { $0.id < $1.id })
     }
 
     // MARK: check one transaction (docs/specs/explain-transaction.md §2)
@@ -1003,24 +1015,22 @@ final class Repository: ObservableObject {
             }
             let pair = AccountRules.PairKey(t.id, o.id)
             let asked = reviews.values.filter { AccountRules.PairKey($0.txnId, $0.otherTxnId) == pair }
-            if let open = asked.first(where: { !$0.resolved && !$0.asTransfer }) {
-                let e = Explain.evidence(c, d, proven: false, repo: self)
-                out.suspects.append(.init(otherId: o.id, proven: false, evidenceFor: e.pro, evidenceAgainst: e.con, reviewId: open.id))
-                continue
+            let result = Matcher.compareExplained(c, d, zone: zone, book: b, evidence: evidence)
+            let proven = result.verdict == .proven
+            func suspect(_ reviewId: Int64?) {
+                let e = Explain.evidence(c, d, proven: proven, repo: self)
+                out.suspects.append(.init(otherId: o.id, proven: proven, evidenceFor: e.pro, evidenceAgainst: e.con, reviewId: reviewId))
             }
+            if let open = asked.first(where: { !$0.resolved && !$0.asTransfer }) { suspect(open.id); continue }
             if let why = neverPaired(old, new, c, d) { ruledOut([why]); continue }
             if !asked.isEmpty {
-                let said = d.records.contains { Matcher.knownDifferent($0, c, zone: zone, evidence: evidence) }
-                ruledOut([said ? .saidDifferent : .answered]); continue
+                // A resolved question doesn't say who resolved it (a merge closes questions too):
+                // only a learned "different" is the user's word.
+                if d.records.contains(where: { Matcher.knownDifferent($0, c, zone: zone, evidence: evidence) }) { ruledOut([.saidDifferent]) }
+                else { ruledOut(result.verdict == .distinct ? result.why : [.answered]) }
+                continue
             }
-            let result = Matcher.compareExplained(c, d, zone: zone, book: b, evidence: evidence)
-            switch result.verdict {
-            case .distinct: ruledOut(result.why)
-            case .proven, .suspect:
-                let proven = result.verdict == .proven
-                let e = Explain.evidence(c, d, proven: proven, repo: self)
-                out.suspects.append(.init(otherId: o.id, proven: proven, evidenceFor: e.pro, evidenceAgainst: e.con))
-            }
+            if result.verdict == .distinct { ruledOut(result.why) } else { suspect(nil) }
         }
         return out
     }
@@ -1030,6 +1040,7 @@ final class Repository: ObservableObject {
         guard keep != other, let k = txns[keep], let o = txns[other], k.direction == o.direction else { return nil }
         return write {
             let was = beforeMerge(keep: keep, gone: other)
+            let originalTxns = txns, originalReviews = reviews
             let pairs = merchantPairs
             learn(k, o, same: true)
             var learned: [MerchantPair.Key: MerchantPair?] = [:]
@@ -1040,7 +1051,8 @@ final class Repository: ObservableObject {
             }
             mergeLocked(keep: keep, gone: other, why: .confirmed)
             _ = applyRulesLocked(scope: [keep])
-            return MergeUndo(generation: generation, txns: was.txns, records: was.records, reviews: was.reviews, pairs: [(keep, other)],
+            let changed = changedSince(originalTxns, originalReviews)
+            return MergeUndo(generation: generation, txns: changed.txns, records: was.records, reviews: changed.reviews, pairs: [(keep, other)],
                              reasons: was.reasons, learned: learned, keepSeparate: false)
         }
     }

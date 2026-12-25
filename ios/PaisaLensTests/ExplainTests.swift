@@ -158,7 +158,7 @@ final class ExplainTests: XCTestCase {
         for good in ["Netflix, about ₹649 each month.", "Netflix charges Rs. 649.00, seen 6 times.", "Paid from HDFC 1234."] {
             XCTAssertEqual(ExplainSummary.validate(good, lines: lines), good)
         }
-        for bad in ["About ₹650 a month.", "You paid ₹1,234.", "You paid 1234 rupees.", "That is 3894 in all.", "About six hundred rupees.", "₹6 a month.", ""] {
+        for bad in ["About ₹650 a month.", "You paid ₹1,234.", "You paid 1234 rupees.", "That is 3894 in all.", "About six hundred rupees.", "About fifty rupees.", "₹6 a month.", ""] {
             XCTAssertNil(ExplainSummary.validate(bad, lines: lines), bad)
         }
         XCTAssertNil(ExplainSummary.validate(nil, lines: lines))
@@ -273,6 +273,91 @@ final class ExplainTests: XCTestCase {
         XCTAssertEqual(repo.mergeReasons.values.map(\.code), [.balance])
         XCTAssertTrue(repo.undoMerges(try XCTUnwrap(result.undo)))
         XCTAssertTrue(repo.mergeReasons.isEmpty)
+    }
+
+    /// Two copies of a debit and one credit: the transfer is ambiguous until they are combined.
+    func testUndoOfCombineAlsoUnlinksWhatTheMergeMadeUnambiguous() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        repo.ingest(sms("SHARMA STORES", account: "7788"))
+        repo.ingest(row("SS RETAIL"))
+        let raw = "credit 9876"
+        repo.ingest(ParsedRecord(source: .SMS, sender: "AD-SBIINB", timestamp: t0 + 60_000, amountPaise: 450_00, direction: .CREDIT,
+                                 accountLast4: "9876", rawHash: raw.sha256(), raw: raw))
+        var card = AccountRow(key: AccountKeys.key("7788"), last4: "7788", type: .DEBIT_CARD, createdAt: 0)
+        card.linkedTo = AccountKeys.key("1234")
+        repo.saveAccount(card)
+        let debits = repo.txns.values.filter { $0.direction == .DEBIT }.map(\.id).sorted()
+        XCTAssertEqual(debits.count, 2)
+        XCTAssertFalse(repo.txns.values.contains { $0.transferPeerId != nil }, "two possible partners: not linked")
+        let before = repo.snapshot, reviews = repo.reviews
+        let undo = try XCTUnwrap(repo.combine(keep: debits[0], other: debits[1]))
+        XCTAssertNotNil(repo.txns[debits[0]]?.transferPeerId, "linked once there is one partner")
+        XCTAssertTrue(repo.undoMerges(undo))
+        XCTAssertEqual(repo.snapshot.txns, before.txns)
+        XCTAssertEqual(repo.reviews, reviews)
+    }
+
+    func testOpenQuestionOnAProvenPairSaysSo() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        var a = sms("SHARMA STORES", account: "7788"), b = row("SS RETAIL")
+        a.balancePaise = 9000_00
+        b.balancePaise = 9000_00
+        repo.ingest(a)
+        repo.ingest(b)
+        var card = AccountRow(key: AccountKeys.key("7788"), last4: "7788", type: .DEBIT_CARD, createdAt: 0)
+        card.linkedTo = AccountKeys.key("1234")
+        repo.saveAccount(card)
+        // Both sides edited: the scan asks instead of merging.
+        for id in repo.txns.keys { repo.setNote(id, "mine") }
+        XCTAssertEqual(repo.findDuplicates().found, 1)
+        let suspect = try XCTUnwrap(repo.checkDuplicates(repo.openReviews[0].txnId).suspects.first)
+        XCTAssertEqual(suspect.reviewId, repo.openReviews[0].id)
+        XCTAssertTrue(suspect.proven)
+    }
+
+    /// A question closed by something other than the user isn't reported as the user's answer.
+    func testResolvedQuestionGivesTheMatchersReason() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        repo.ingest(sms("SWIGGY"))
+        repo.ingest(sms("SWIGGY", minutes: 24 * 60))
+        repo.ingest(row("SWIGGY"))
+        let ids = repo.txns.keys.sorted()
+        XCTAssertEqual(ids.count, 2)
+        repo.keepSeparate(ids[0], ids[1])
+        let text = try XCTUnwrap(repo.checkDuplicates(ids[0]).ruledOut.first?.text)
+        XCTAssertTrue(text.contains("different day"), text)
+        XCTAssertFalse(text.contains("you already kept"), text)
+    }
+
+    func testBankEmailIsNotCalledSmsOrNotification() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        let parsed = try XCTUnwrap(EmailParser.parse(sender: "HDFC Bank <alerts@hdfcbank.net>", subject: "Account alert",
+                                                     body: "Dear Customer, Rs.450.00 has been debited from account **1234 to VPA swiggy@ybl on 10-12-26.",
+                                                     timestamp: t0))
+        repo.ingest(parsed)
+        let source = try XCTUnwrap(Explain.transaction(repo.allTxns[0].id, repo).first)
+        XCTAssertTrue(source.text.hasPrefix("Bank email from hdfcbank.net"), source.text)
+    }
+
+    /// The record that showed two others were the same payment is separated: nothing is claimed for it.
+    func testReasonWhosePartnerLeftIsWorkedOutAgain() throws {
+        let repo = try Repository(store: nil, zone: zone)
+        var a = sms("SWIGGY")
+        a.ref = "436512340007"
+        repo.ingest(a)
+        var b = row("BUNDL TECHNOLOGIES")
+        b.ref = "436512340007"
+        repo.ingest(b)
+        let note = "note swiggy"
+        repo.ingest(ParsedRecord(source: .NOTIFICATION, sender: "com.phonepe.app", timestamp: t0 + 60_000, amountPaise: 450_00, direction: .DEBIT,
+                                 ref: "436512340007", counterparty: "Swiggy", rawHash: note.sha256(), raw: note))
+        let id = repo.allTxns[0].id
+        XCTAssertEqual(repo.records(of: id).count, 3)
+        let first = try XCTUnwrap(repo.records(of: id).first { $0.p.rawHash == a.rawHash })
+        repo.unmerge(first.id)
+        let texts = Explain.transaction(id, repo).filter { $0.kind == .mergeReason }.map(\.text)
+        // Neither remaining record came over UPI.
+        XCTAssertEqual(texts, ["Same reference 436512340007"])
     }
 
     // MARK: storage

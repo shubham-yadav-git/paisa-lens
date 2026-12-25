@@ -52,7 +52,7 @@ enum Matcher {
     static func usableRef(_ r: ParsedRecord) -> String? { r.ref.map(normRef).flatMap { $0.count >= 6 ? $0 : nil } }
 
     /// Why two records were combined. Raw values are the `merge_reasons.code` / backup values on both platforms.
-    enum MergeCode: String, Codable { case ref, balance, balanceChain = "balance_chain", merchant, similar, time, confirmed }
+    enum MergeCode: String, Codable, CaseIterable { case ref, balance, balanceChain = "balance_chain", merchant, similar, time, confirmed }
 
     /// Why a pair can't (or won't) be called one payment (the per-transaction duplicate check).
     enum RuledOut: Equatable {

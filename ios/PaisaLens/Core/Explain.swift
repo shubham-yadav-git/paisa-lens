@@ -104,11 +104,16 @@ enum Explain {
                 icon = "message"
                 if p.sender == SmsParser.PASTE_SENDER { text = "Pasted message" }
                 else if p.sender == SmsParser.UNKNOWN_SENDER || p.sender.isEmpty { text = "Bank SMS" }
-                else if p.sender.contains("@") { text = "Bank email from \(p.sender)" }
                 else { text = "Bank SMS from \(ExplainWords.senderName(p.sender))" }
             case .NOTIFICATION:
-                icon = "bell"
-                text = "\(ExplainWords.senderName(p.sender)) notification"
+                // Bank alert emails are stored as notifications, sender "email:<domain or name>".
+                if p.sender.hasPrefix(EmailParser.SENDER_PREFIX) {
+                    icon = "envelope"
+                    text = "Bank email from \(p.sender.dropFirst(EmailParser.SENDER_PREFIX.count))"
+                } else {
+                    icon = "bell"
+                    text = "\(ExplainWords.senderName(p.sender)) notification"
+                }
             case .STATEMENT:
                 icon = "doc.text"
                 let bank = repo.book.account(p.accountLast4)?.bank
@@ -142,9 +147,15 @@ enum Explain {
         var unexplained: [ParsedRecord] = []
         for r in list {
             guard let why = repo.mergeReasons[r.rawHash] else { unexplained.append(r); continue }
-            let other = list.first { $0.rawHash == why.withHash && $0.rawHash != r.rawHash }
-                ?? list.first { $0.rawHash != r.rawHash }!
-            texts.append(text(why.code, r, other, repo: repo, words: words))
+            let others = list.filter { $0.rawHash != r.rawHash }
+            if let other = others.first(where: { $0.rawHash == why.withHash }) {
+                texts.append(text(why.code, r, other, repo: repo, words: words))
+            } else if why.code == .confirmed {
+                texts.append(text(.confirmed, r, r, repo: repo, words: words))
+            } else {
+                // The record that showed it was separated: claim only what the others still show.
+                texts.append(recomputed(r, others, repo: repo, words: words))
+            }
         }
         // n records need n − 1 reasons; merges from before reasons were kept are worked out again.
         var missing = records.count - 1 - texts.count
@@ -184,11 +195,12 @@ enum Explain {
         let pair = names.count == 2 && names[0].lowercased() != names[1].lowercased() ? names : Array(names.prefix(1))
         switch code {
         case .ref:
-            let ref = Matcher.usableRef(r) ?? Matcher.usableRef(o) ?? ""
+            // The other record's first: the proof may have come from a record that moved with `r`.
+            let ref = Matcher.usableRef(o) ?? Matcher.usableRef(r) ?? ""
             let upi = RefFamily.of(ref) == .rrn && (r.channel == .UPI || o.channel == .UPI)
             return "Same \(upi ? "UPI reference" : "reference") \(ref)"
         case .balance:
-            return "Same balance after payment" + (r.balancePaise.map { " (\(Amounts.format($0)))" } ?? "")
+            return "Same balance after payment" + ((o.balancePaise ?? r.balancePaise).map { " (\(Amounts.format($0)))" } ?? "")
         case .balanceChain:
             return "The account balance moved only once, so this is one payment"
         case .merchant:
@@ -501,6 +513,8 @@ enum ExplainSummary {
     private static let MONEY_AFTER = Rx(Amounts.NUM + #"\s*(?:rupees?|rs\b|inr|₹)"#, ignoreCase: true)
     private static let SCALE = Rx(#"\b(?:hundred|thousand|lakhs?|crores?|million)\b"#, ignoreCase: true)
 
+    private static let SPELLED = Rx(#"\b[a-z]+[\s-]+rupees?\b"#, ignoreCase: true)
+
     private static func value(_ s: String) -> Int64? { Amounts.toPaise(s.replacingOccurrences(of: ",", with: "")) }
 
     /// Numbers written as money ("₹450", "Rs. 450", "450 rupees"), in paise.
@@ -519,6 +533,9 @@ enum ExplainSummary {
         // "five hundred rupees", "2 lakh".
         let scales = { (t: String) in Set(SCALE.findAll(t).map { $0.g(0).lowercased() }) }
         if !scales(s).isSubset(of: scales(source)) { return nil }
+        // "fifty rupees": an amount spelled out. Before "rupees" only a number is checked above.
+        let spelled = { (t: String) in Set(SPELLED.findAll(t).map { $0.g(0).lowercased() }) }
+        if !spelled(s).isSubset(of: spelled(source)) { return nil }
         return s
     }
 

@@ -43,6 +43,8 @@ final class AIPairQueue: ObservableObject {
         let g = generation
         // The error may quote the prompt: nothing is logged.
         let answer = try? await reader.compare(x, y)
+        // The sheet closed mid-request: ask again next time.
+        if Task.isCancelled { asked.remove(key); return }
         if generation == g, let o = answer ?? nil { hints[key] = AIPairHint(o, x, y) }
     }
 
