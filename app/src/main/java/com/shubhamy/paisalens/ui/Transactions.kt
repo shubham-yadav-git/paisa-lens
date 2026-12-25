@@ -215,7 +215,7 @@ fun ImportIssueDialog(vm: AppViewModel, open: (Overlay) -> Unit) {
                 Text(i.message, style = MaterialTheme.typography.bodyMedium)
                 if (i.lines.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
-                    Text("Lines left out", style = MaterialTheme.typography.labelLarge)
+                    Text("Skipped lines", style = MaterialTheme.typography.labelLarge)
                     i.lines.take(20).forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp)) }
                     if (i.lines.size > 20) Text("and ${i.lines.size - 20} more", style = MaterialTheme.typography.bodySmall)
                 }

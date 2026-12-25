@@ -47,6 +47,7 @@ enum GooglePayReader {
 
     private static let ID_WORDS = #"(?:Transaction ?ID|Txn ?ID|Ref(?:erence)?\.?(?: ?(?:No|Number))?\.?|UTR(?: ?(?:No|Number))?\.?)"#
     private static let ID_LABEL = rx("(?:(?<![A-Za-z])(?:Google ?)?|UPI ?)(?:UPI ?)?" + ID_WORDS + "(?![a-z])")
+    private static let TRANSACTION_LABEL = rx("(?:Transaction|Txn) ?ID")
     private static let ID_VALUE = Rx(#"^ ?[.:#\-]{0,2} ?([0-9]{9,}|[A-Za-z0-9_\-]{6,})"#)
     private static let ID_ALONE = Rx(#"^[.:#]? ?([A-Za-z0-9_\-]{6,})$"#)
 
@@ -89,7 +90,7 @@ enum GooglePayReader {
 
     private static let OWN = rx("^(?:Paid ?by|Paid ?via|Paid ?to|Debited ?from|Credited ?to|Received ?in)")
     private static let OWN_DIGITS = rx(#"^ ?:? ?(.*?)[ \-]?(?:[Xx*•]{2,}[ \-]?)?(?<![0-9,.])[0-9]*([0-9]{4})(?![0-9]|[,.][0-9])"#)
-    private static let NO_ACCOUNT_BANK = rx("wallet|lite|balance")
+    private static let NO_ACCOUNT_BANK = rx("wallet|balance|UPI ?Lite")
     private static let STATUS_WORD = "(?:Failed|Pending|Declined|Cancelled|Canceled|Expired|Reversed)"
     private static let STATUS_ALONE = rx("^(?:Status ?:? ?)?(?:(?:Payment|Transaction) )?" + STATUS_WORD + "(?: payment| transaction)?$")
     private static let STATUS_SENTENCE = rx("^(?:This )?(?:Payment|Transaction) (?:has )?" + STATUS_WORD + "(?![a-z])")
@@ -243,8 +244,9 @@ enum GooglePayReader {
         return first
     }
 
+    /// The pieces of a line between the fields cut out of it; a piece that is only punctuation is dropped.
     private static func segments(_ line: String) -> [String] {
-        line.components(separatedBy: CUT).map { trim($0, " ,|·•") }.filter { !$0.isEmpty }
+        line.components(separatedBy: CUT).map { trim($0, " ") }.filter { !trim($0, " ,|·•").isEmpty }
     }
 
     private static func cut(_ lines: inout [String], _ i: Int, _ range: NSRange) { lines[i] = replacing(lines[i], range, with: CUT) }
@@ -255,7 +257,7 @@ enum GooglePayReader {
         var grouped: (Int, String, Rx.Match)? = nil
         for (i, l) in lines.enumerated() {
             for seg in segments(l) {
-                guard let m = BARE.find(seg) else { continue }
+                guard let m = BARE.find(trim(seg, " ,|·•")) else { continue }
                 let n = m.g(2)
                 if n.contains(",") || n.contains(".") { grouped = (i, seg, m) } else if n.utf16Count <= 8 { plain = (i, seg, m) }
             }
@@ -304,14 +306,15 @@ enum GooglePayReader {
         cut(&lines, dateLine, dateMatch.range)
 
         var time: (Int, Int)? = nil
-        for i in lines.indices {
-            guard let m = TIME.find(lines[i]), let p = TIME_PARTS.find(m.g(0)) else { continue }
+        // "8:21 PM" wins over a bare "24:00" that may be part of a name.
+        let clocks = lines.indices.compactMap { i in TIME.find(lines[i]).map { (i, $0) } }
+        let clock = clocks.first { $0.1.g(0).contains(where: { $0 == "M" || $0 == "m" }) } ?? clocks.first
+        if let (i, m) = clock, let p = TIME_PARTS.find(m.g(0)) {
             var h = Int(p.g(1)) ?? 0
             let ap = p.g(3).lowercased()
             if !ap.isEmpty && (1...12).contains(h) { h = h % 12 + (ap == "p" ? 12 : 0) }
             time = (h, Int(p.g(2)) ?? 0)
             cut(&lines, i, m.range)
-            break
         }
 
         // Ids first: their long digit runs must never look like an amount or an account.
@@ -319,7 +322,8 @@ enum GooglePayReader {
         var ref: String? = nil
         var refIsBank = false
         for i in lines.indices {
-            while let label = ID_LABEL.find(lines[i]) {
+            var from = 0
+            while let label = ID_LABEL.findAll(lines[i]).first(where: { $0.range.location >= from }) {
                 let name = label.g(0).lowercased()
                 let bank = !name.contains("transaction") && !name.contains("txn") || name.contains("upi")
                 let after = sub(lines[i], from: end(label))
@@ -333,7 +337,10 @@ enum GooglePayReader {
                         value = next.g(1); lines[i + 1] = CUT; hasId[i + 1] = true
                     }
                 }
+                // "UTR" or "Ref" with no number is a word in a name ("Ref Cafe"), not a label.
+                if value == nil && !TRANSACTION_LABEL.contains(label.g(0)) { from = end(label); continue }
                 cut(&lines, i, NSRange(location: label.range.location, length: stop - label.range.location))
+                from = 0
                 hasId[i] = true
                 if let v = value, ref == nil || (bank && !refIsBank) { ref = v; refIsBank = bank }
             }
@@ -392,7 +399,7 @@ enum GooglePayReader {
 
         for l in lines {
             for seg in segments(l) {
-                let s = trim(seg, " -:()[].!")
+                let s = trim(seg, " -:()[].!,|·•")
                 if STATUS_ALONE.contains(s) || STATUS_SENTENCE.contains(s) || STATUS_BRACKET.contains(seg) { return .status }
             }
         }
@@ -409,7 +416,9 @@ enum GooglePayReader {
         if let phrase {
             direction = phrase.direction
             let lead = phrase.pattern.find(kindSegment).map { end($0) } ?? 0
-            let first = trim(sub(kindSegment, from: lead), " -–:|·•,")
+            // Only spaces (and a "Paid to:" colon) come off: the name is part of the row text that is hashed.
+            var first = trim(sub(kindSegment, from: lead), " |")
+            if first.hasPrefix(":") { first = trim(String(first.dropFirst()), " ") }
             descParty = first
             party = first
             // A long name wraps onto the next line or two.
@@ -451,13 +460,16 @@ enum GooglePayReader {
         let counterparty: String
         if let phrase = row.phrase, phrase.isSelf {
             // Self transfers name the other account; "XX2459" lets the account rules link it as your own transfer.
-            let target = SELF_TARGET.find(row.party)
-            let name = target.map { sub(row.party, to: $0.range.location).trimmed } ?? row.party
-            desc = [phrase.lead, name.isEmpty ? nil : name, target.map { "XX\($0.g(1))" }].compactMap { $0 }.joined(separator: " ")
+            // A wrapped name joins in only when the account digits are on its second line.
+            let full = SELF_TARGET.contains(row.descParty) || !SELF_TARGET.contains(row.party)
+                ? (row.descParty.isEmpty ? row.party : row.descParty) : row.party
+            let target = SELF_TARGET.find(full)
+            let name = target.map { sub(full, to: $0.range.location).trimmed } ?? full
+            desc = [phrase.lead, name.isEmpty ? nil : name, "XX\(target?.g(1) ?? "")"].compactMap { $0 }.joined(separator: " ")
             counterparty = desc
         } else if let phrase = row.phrase {
             desc = row.descParty.isEmpty ? "Cashback" : "\(phrase.lead) \(row.descParty)"
-            let name = BILL_SUFFIX.replace(row.party, with: "")
+            let name = trim(BILL_SUFFIX.replace(row.party, with: ""), " -–·•,")
             if phrase == .via && name.lowercased().contains("card") { counterparty = "Card payment" }
             else if name.isEmpty { counterparty = "Cashback" }
             else { counterparty = prefix40(name) }
@@ -535,8 +547,12 @@ enum GooglePayReader {
     /// The signature this reader has always accepted: a UPI Transaction ID and a dated line.
     static func hasSignature(_ lines: [String]) -> Bool { lines.contains { UPI_ID_VALUE.contains($0) } && lines.contains { DATE_RX.contains($0) } }
 
+    // Google Pay never marks an amount Dr or Cr.
+    private static let DR_CR = rx(#"[0-9]\.[0-9]{2} ?\(?(?:Dr|Cr)(?![a-z])"#)
+
     static func looksLikeBank(_ lines: [String]) -> Bool {
         lines.contains { BANK.contains($0) } || lines.filter { ANCHOR.contains($0) && AMOUNT_AND_BALANCE.contains($0) }.count >= 2
+            || lines.filter { DR_CR.contains($0) }.count >= 2
     }
 
     /// Other signs of a Google Pay statement. Never true for something that looks like a bank statement.
@@ -548,7 +564,9 @@ enum GooglePayReader {
         if rows == 0 { return false }
         let t = totals(layout.header)
         return (t.sent != nil && t.received != nil)
-            || lines.contains { MENTION.contains($0) && !ANCHOR.contains($0) }
+            // The name counts in the title or the note only: a bank narration can wrap to "GOOGLE PAY/...".
+            || layout.header.contains { MENTION.contains($0) && !ANCHOR.contains($0) }
+            || lines.contains { NOTE.contains($0) && MENTION.contains($0) }
             || (lines.contains { STATEMENT_TITLE.contains($0) } && lines.contains { UPI_ID.contains($0) })
     }
 }

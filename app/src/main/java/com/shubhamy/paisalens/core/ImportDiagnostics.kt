@@ -132,6 +132,10 @@ object LayoutReport {
         return (head + body).joinToString("\n")
     }
 
+    /** The report when no statement came out of the file. [error] is an exception's class name, never its message. */
+    fun failure(stage: String, pages: Int, error: String?): String =
+        build("", pages, "none", 0, mapOf("failed at $stage${error?.let { " ($it)" }.orEmpty()}" to 1), "none")
+
     /** The report for a parsed statement. */
     fun of(text: String, pages: Int, r: StatementImporter.Report): String {
         val reasons = r.skipReasons.toMutableMap()

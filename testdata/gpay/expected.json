@@ -1605,6 +1605,45 @@
    "mismatch": false,
    "notEnglish": false
   },
+  "bank-wrapped": {
+   "about": "a bank statement whose wrapped narrations name Google Pay and look like payment lines",
+   "reader": "bank",
+   "rows": [
+    {
+     "amountPaise": 45000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-01"
+    },
+    {
+     "amountPaise": 10000,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-02"
+    },
+    {
+     "amountPaise": 5000,
+     "direction": "CREDIT",
+     "kind": "PAYMENT",
+     "counterparty": null,
+     "accountLast4": null,
+     "ref": null,
+     "when": "2026-06-03"
+    }
+   ],
+   "skipped": 0,
+   "skippedStatus": 0,
+   "expectedSent": null,
+   "expectedReceived": null,
+   "mismatch": false,
+   "notEnglish": false
+  },
   "phonepe": {
    "about": "PhonePe keeps its own reader",
    "reader": "phonepe",
@@ -1671,6 +1710,83 @@
      "when": "2026-07-03",
      "raw": "gpay 600000000010 2026-07-03 12:00 Paid to X SHOP 5.00",
      "rawHash": "28bc753c299803d2f9e12cf2151cbf5591049f18bf44b902f6a274493e235441"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "UTR TRANSPORT",
+     "accountLast4": "1111",
+     "ref": "610000000000",
+     "when": "2026-07-04 20:21",
+     "raw": "gpay 610000000000 2026-07-04 20:21 Paid to UTR TRANSPORT by Satellite Bank XX1111 5.00",
+     "rawHash": "11f3c9d9a190f9e3406686cc6e2dddb67e3bebf0f311c76fe1b465da92d45ca8"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "REF CAFE",
+     "accountLast4": "1111",
+     "ref": "610000000001",
+     "when": "2026-07-05 20:21",
+     "raw": "gpay 610000000001 2026-07-05 20:21 Paid to REF CAFE by Satellite Bank XX1111 5.00",
+     "rawHash": "18381a40a83e9c89cd184cb38ba0da6370b4bb28d45b7b063769bb13c017e41f"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Ref No Traders",
+     "accountLast4": "1111",
+     "ref": "610000000002",
+     "when": "2026-07-06 20:21",
+     "raw": "gpay 610000000002 2026-07-06 20:21 Paid to Ref No Traders by Satellite Bank XX1111 5.00",
+     "rawHash": "0d96028cd13414786eb9d79f7cb57f4fd81c7ca8b919f99c5d15eec5e5faa1d2"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Self transfer to Kotak Mahindra Bank XX",
+     "accountLast4": "1111",
+     "ref": "610000000003",
+     "when": "2026-07-07 20:21",
+     "raw": "gpay 610000000003 2026-07-07 20:21 Self transfer to Kotak Mahindra Bank XX by Satellite Bank XX1111 5.00",
+     "rawHash": "e49fa5058106605338cb28a509608e4b134090e4d23040f46d3d6c8811880f45"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Cafe 24:7",
+     "accountLast4": "1111",
+     "ref": "610000000004",
+     "when": "2026-07-08 20:21",
+     "raw": "gpay 610000000004 2026-07-08 20:21 Paid to Cafe 24:7 by Satellite Bank XX1111 5.00",
+     "rawHash": "0a351d40ef4ab600e8d3da7fc5a18dbfdcd9aee6f6a6f23d39b3301b5d141504"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "Dash Co",
+     "accountLast4": "1111",
+     "ref": "610000000005",
+     "when": "2026-07-09 20:21",
+     "raw": "gpay 610000000005 2026-07-09 20:21 Paid to - Dash Co by Satellite Bank XX1111 5.00",
+     "rawHash": "561cc4a420133499676658db2e198c05160fa766e40c7f3ba7a4e6ba6ffc2064"
+    },
+    {
+     "amountPaise": 500,
+     "direction": "DEBIT",
+     "kind": "PAYMENT",
+     "counterparty": "A & Sons",
+     "accountLast4": "1111",
+     "ref": "610000000006",
+     "when": "2026-07-10 20:21",
+     "raw": "gpay 610000000006 2026-07-10 20:21 Paid to A & Sons, by Satellite Bank XX1111 5.00",
+     "rawHash": "6960e1bab4b09127d7b40a46510a818eabd72a4757934407c5460248d5fff388"
     }
    ],
    "skipped": 0,

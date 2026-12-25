@@ -51,6 +51,7 @@ object GooglePayReader {
 
     private val ID_WORDS = "(?:Transaction ?ID|Txn ?ID|Ref(?:erence)?\\.?(?: ?(?:No|Number))?\\.?|UTR(?: ?(?:No|Number))?\\.?)"
     private val ID_LABEL = rx("(?:(?<![A-Za-z])(?:Google ?)?|UPI ?)(?:UPI ?)?$ID_WORDS(?![a-z])")
+    private val TRANSACTION_LABEL = rx("(?:Transaction|Txn) ?ID")
     private val ID_VALUE = Regex("^ ?[.:#\\-]{0,2} ?([0-9]{9,}|[A-Za-z0-9_\\-]{6,})")
     private val ID_ALONE = Regex("^[.:#]? ?([A-Za-z0-9_\\-]{6,})$")
 
@@ -70,7 +71,7 @@ object GooglePayReader {
 
     private val OWN = rx("^(?:Paid ?by|Paid ?via|Paid ?to|Debited ?from|Credited ?to|Received ?in)")
     private val OWN_DIGITS = rx("^ ?:? ?(.*?)[ \\-]?(?:[Xx*•]{2,}[ \\-]?)?(?<![0-9,.])[0-9]*([0-9]{4})(?![0-9]|[,.][0-9])")
-    private val NO_ACCOUNT_BANK = rx("wallet|lite|balance")
+    private val NO_ACCOUNT_BANK = rx("wallet|balance|UPI ?Lite")
     private const val STATUS_WORD = "(?:Failed|Pending|Declined|Cancelled|Canceled|Expired|Reversed)"
     private val STATUS_ALONE = rx("^(?:Status ?:? ?)?(?:(?:Payment|Transaction) )?$STATUS_WORD(?: payment| transaction)?$")
     private val STATUS_SENTENCE = rx("^(?:This )?(?:Payment|Transaction) (?:has )?$STATUS_WORD(?![a-z])")
@@ -199,7 +200,8 @@ object GooglePayReader {
         return first
     }
 
-    private fun segments(line: String) = line.split(CUT).map { it.trim(' ', ',', '|', '·', '•') }.filter { it.isNotEmpty() }
+    /** The pieces of a line between the fields cut out of it; a piece that is only punctuation is dropped. */
+    private fun segments(line: String) = line.split(CUT).map { it.trim(' ') }.filter { s -> s.any { it !in " ,|·•" } }
 
     private fun cut(lines: MutableList<String>, i: Int, range: IntRange) { lines[i] = lines[i].replaceRange(range, CUT) }
 
@@ -208,7 +210,7 @@ object GooglePayReader {
         var plain: Triple<Int, String, MatchResult>? = null
         var grouped: Triple<Int, String, MatchResult>? = null
         for ((i, l) in lines.withIndex()) for (seg in segments(l)) {
-            val m = BARE.find(seg) ?: continue
+            val m = BARE.find(seg.trim(' ', ',', '|', '·', '•')) ?: continue
             val n = m.groupValues[2]
             if (',' in n || '.' in n) grouped = Triple(i, seg, m) else if (n.length <= 8) plain = Triple(i, seg, m)
         }
@@ -264,15 +266,17 @@ object GooglePayReader {
         cut(lines, dateLine, dateMatch.range)
 
         var time: Pair<Int, Int>? = null
-        for (i in lines.indices) {
-            val m = TIME.find(lines[i]) ?: continue
+        // "8:21 PM" wins over a bare "24:00" that may be part of a name.
+        val clocks = lines.indices.mapNotNull { i -> TIME.find(lines[i])?.let { i to it } }
+        val clock = clocks.firstOrNull { it.second.value.any { c -> c == 'M' || c == 'm' } } ?: clocks.firstOrNull()
+        if (clock != null) {
+            val (i, m) = clock
             val p = TIME_PARTS.find(m.value)!!
             var h = p.groupValues[1].toInt()
             val ap = p.groupValues[3].lowercase()
             if (ap.isNotEmpty() && h in 1..12) h = h % 12 + if (ap == "p") 12 else 0
             time = h to p.groupValues[2].toInt()
             cut(lines, i, m.range)
-            break
         }
 
         // Ids first: their long digit runs must never look like an amount or an account.
@@ -280,8 +284,9 @@ object GooglePayReader {
         var ref: String? = null
         var refIsBank = false
         for (i in lines.indices) {
+            var from = 0
             while (true) {
-                val label = ID_LABEL.find(lines[i]) ?: break
+                val label = ID_LABEL.find(lines[i], from) ?: break
                 val bank = !label.value.contains("transaction", ignoreCase = true) && !label.value.contains("txn", ignoreCase = true) || label.value.contains("upi", ignoreCase = true)
                 val after = lines[i].substring(label.range.last + 1)
                 var value: String? = null
@@ -294,7 +299,10 @@ object GooglePayReader {
                     val next = ID_ALONE.find(lines[i + 1])
                     if (next != null && next.groupValues[1].any { it in '0'..'9' }) { value = next.groupValues[1]; lines[i + 1] = CUT; hasId[i + 1] = true }
                 }
+                // "UTR" or "Ref" with no number is a word in a name ("Ref Cafe"), not a label.
+                if (value == null && !TRANSACTION_LABEL.containsMatchIn(label.value)) { from = label.range.last + 1; continue }
                 cut(lines, i, label.range.first until end)
+                from = 0
                 hasId[i] = true
                 if (value != null && (ref == null || bank && !refIsBank)) { ref = value; refIsBank = bank }
             }
@@ -348,7 +356,7 @@ object GooglePayReader {
         }
 
         for (l in lines) for (seg in segments(l)) {
-            val s = seg.trim(' ', '-', ':', '(', ')', '[', ']', '.', '!')
+            val s = seg.trim(' ', '-', ':', '(', ')', '[', ']', '.', '!', ',', '|', '·', '•')
             if (STATUS_ALONE.containsMatchIn(s) || STATUS_SENTENCE.containsMatchIn(s) || STATUS_BRACKET.containsMatchIn(seg)) return Outcome.Status
         }
         // "Paid to X  Failed  ₹500" regrouped onto one line. Capitalised and last, so a name like "Pending Cafe" is safe.
@@ -363,7 +371,8 @@ object GooglePayReader {
         val direction: Direction
         if (phrase != null) {
             direction = phrase.direction
-            val first = kindSegment.substring(phrase.pattern.find(kindSegment)!!.range.last + 1).trim(' ', '-', '–', ':', '|', '·', '•', ',')
+            // Only spaces (and a "Paid to:" colon) come off: the name is part of the row text that is hashed.
+            val first = kindSegment.substring(phrase.pattern.find(kindSegment)!!.range.last + 1).trim(' ', '|').removePrefix(":").trim()
             descParty = first
             party = first
             // A long name wraps onto the next line or two.
@@ -403,15 +412,17 @@ object GooglePayReader {
         when {
             self -> {
                 // Self transfers name the other account; "XX2459" lets the account rules link it as your own transfer.
-                val target = SELF_TARGET.find(row.party)
-                val name = if (target == null) row.party else row.party.substring(0, target.range.first).trim()
-                desc = listOfNotNull(row.phrase!!.lead, name.ifEmpty { null }, target?.let { "XX${it.groupValues[1]}" }).joinToString(" ")
+                // A wrapped name joins in only when the account digits are on its second line.
+                val full = if (SELF_TARGET.containsMatchIn(row.descParty) || !SELF_TARGET.containsMatchIn(row.party)) row.descParty.ifEmpty { row.party } else row.party
+                val target = SELF_TARGET.find(full)
+                val name = if (target == null) full else full.substring(0, target.range.first).trim()
+                desc = listOfNotNull(row.phrase!!.lead, name.ifEmpty { null }, "XX${target?.groupValues?.get(1).orEmpty()}").joinToString(" ")
                 counterparty = desc
             }
             row.phrase == null -> { desc = row.descParty; counterparty = row.party.take(40) }
             else -> {
                 desc = if (row.descParty.isEmpty()) "Cashback" else "${row.phrase.lead} ${row.descParty}"
-                val name = BILL_SUFFIX.replace(row.party, "")
+                val name = BILL_SUFFIX.replace(row.party, "").trim(' ', '-', '–', '·', '•', ',')
                 counterparty = when {
                     row.phrase == Phrase.VIA && name.contains("card", ignoreCase = true) -> "Card payment"
                     name.isEmpty() -> "Cashback"
@@ -479,8 +490,12 @@ object GooglePayReader {
     private val BANK = rx("(?:opening|closing) ?balance|withdrawal ?(?:amt|amount)|(?<![A-Za-z])IFSC|account ?statement|statement of account|^(?=.*(?<![A-Za-z])date)(?=.*(?<![A-Za-z])balance)")
     private val AMOUNT_AND_BALANCE = rx("[0-9]\\.[0-9]{2} ?(?:Dr|Cr)? [0-9,]*[0-9]\\.[0-9]{2} ?(?:Dr|Cr)?$")
 
+    // Google Pay never marks an amount Dr or Cr.
+    private val DR_CR = rx("[0-9]\\.[0-9]{2} ?\\(?(?:Dr|Cr)(?![a-z])")
+
     fun looksLikeBank(lines: List<String>) =
-        lines.any { BANK.containsMatchIn(it) } || lines.count { ANCHOR.containsMatchIn(it) && AMOUNT_AND_BALANCE.containsMatchIn(it) } >= 2
+        lines.any { BANK.containsMatchIn(it) } || lines.count { ANCHOR.containsMatchIn(it) && AMOUNT_AND_BALANCE.containsMatchIn(it) } >= 2 ||
+            lines.count { DR_CR.containsMatchIn(it) } >= 2
 
     /** The signature this reader has always accepted: a UPI Transaction ID and a dated line. */
     fun hasSignature(lines: List<String>) = lines.any { UPI_ID_VALUE.containsMatchIn(it) } && lines.any { DATE_RX.containsMatchIn(it) }
@@ -494,7 +509,9 @@ object GooglePayReader {
         if (rows == 0) return false
         val (sent, received) = totals(layout.header)
         return sent != null && received != null ||
-            lines.any { MENTION.containsMatchIn(it) && !ANCHOR.containsMatchIn(it) } ||
+            // The name counts in the title or the note only: a bank narration can wrap to "GOOGLE PAY/...".
+            layout.header.any { MENTION.containsMatchIn(it) && !ANCHOR.containsMatchIn(it) } ||
+            lines.any { NOTE.containsMatchIn(it) && MENTION.containsMatchIn(it) } ||
             lines.any { STATEMENT_TITLE.containsMatchIn(it) } && lines.any { UPI_ID.containsMatchIn(it) }
     }
 }

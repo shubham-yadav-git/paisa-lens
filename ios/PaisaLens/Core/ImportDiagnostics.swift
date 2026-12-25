@@ -128,6 +128,11 @@ enum LayoutReport {
         return out.joined(separator: "\n")
     }
 
+    /// The report when no statement came out of the file.
+    static func failure(stage: String, pages: Int) -> String {
+        build(text: "", pages: pages, reader: "none", rows: 0, skipped: ["failed at \(stage)": 1], totals: "none")
+    }
+
     /// The report for a parsed statement.
     static func of(text: String, pages: Int, _ r: StatementImporter.Report) -> String {
         var reasons = r.skipReasons

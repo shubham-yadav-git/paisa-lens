@@ -561,8 +561,9 @@ final class AppModel: ObservableObject {
             switch PdfText.extract(url, password: password) {
             case .locked: return .needsPassword
             case .failed:
-                importIssue = ImportIssue(lines: [], layoutReport: LayoutReport.build(
-                    text: "", pages: PdfText.pageCount(url), reader: "none", rows: 0, skipped: ["no text in PDF": 1], totals: "none"))
+                // No pages: PDFKit couldn't open the file at all. Else it opened but holds no text.
+                let pages = PdfText.pageCount(url)
+                importIssue = ImportIssue(lines: [], layoutReport: LayoutReport.failure(stage: pages == 0 ? "open" : "no text", pages: pages))
                 return .message(ImportNotice.UNREADABLE_PDF)
             case .text(let t):
                 report = PdfStatementParser.parse(fileName: name, text: t, accountLast4: acct)

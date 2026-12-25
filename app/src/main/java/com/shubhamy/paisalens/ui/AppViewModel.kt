@@ -219,6 +219,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * The format is told from the file's first bytes, since document URIs often carry no extension.
      */
     fun importStatement(uri: Uri, accountLast4: String?, password: String? = null, accountChosen: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
+        var isPdf = false
         try {
             val name = displayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "statement"
             // Manual accounts may have 3 to 6 digits; matching uses the last 4.
@@ -226,15 +227,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val bytes = app.contentResolver.openInputStream(uri)?.use { readCapped(it) } ?: run { _status.value = "Couldn't read that file."; return@launch }
             val head = bytes.copyOf(minOf(8, bytes.size))
             val type = app.contentResolver.getType(uri).orEmpty()
+            isPdf = PdfText.looksLikePdf(head) || type == "application/pdf"
             // Set for a PDF that didn't read cleanly: the dialog with the masked layout report.
             var pdfIssue: ImportIssue? = null
             val report: StatementImporter.Report = when {
                 PdfText.looksLikePdf(head) || (bytes.isEmpty() && type == "application/pdf") -> {
                     when (val r = PdfText.extract(app, bytes, password)) {
                         PdfText.Result.Locked -> { _pdfPassword.value = PdfPasswordRequest(uri, accountLast4, wrongPassword = password != null); return@launch }
-                        PdfText.Result.Failed -> {
+                        is PdfText.Result.Failed -> {
                             _importIssue.value = ImportIssue(ImportNotice.UNREADABLE_PDF, emptyList(),
-                                LayoutReport.build("", 0, "none", 0, mapOf("no text in PDF" to 1), "none"), null)
+                                LayoutReport.failure(r.stage, r.pages, r.error), null)
                             return@launch
                         }
                         is PdfText.Result.Text -> run {
@@ -285,7 +287,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             else if (reconcile != null) _importDone.value = ImportDone(summary, reconcile)
             else _status.value = summary
         } catch (e: Exception) {
-            _status.value = "Couldn't read that file."
+            if (isPdf) _importIssue.value = ImportIssue("Couldn't read that file.", emptyList(),
+                LayoutReport.failure("import", 0, e.javaClass.simpleName), null)
+            else _status.value = "Couldn't read that file."
         }
     }
 

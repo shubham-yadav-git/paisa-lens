@@ -164,7 +164,7 @@ struct ImportFileSheet: View {
     @ViewBuilder private var importIssueSections: some View {
         if let issue = model.importIssue {
             if !issue.lines.isEmpty {
-                Section("Lines left out") {
+                Section("Skipped lines") {
                     ForEach(Array(issue.lines.prefix(20).enumerated()), id: \.offset) { _, l in Text(l).font(.caption) }
                     if issue.lines.count > 20 { Text("and \(issue.lines.count - 20) more").font(.caption) }
                 }

@@ -67,6 +67,9 @@ class GooglePayVariationsTest {
         for (name in listOf("gpay-statement.txt", "gpay-statement-regrouped.txt")) {
             val r = parse(File(dir, name).readText())
             assertEquals(pinned.length(), r.records.size)
+            assertEquals(name, 2_450_50L, r.expectedSentPaise)
+            assertEquals(name, 5_000_00L, r.expectedReceivedPaise)
+            assertEquals(name, false, r.sumMismatch)
             for (i in 0 until pinned.length()) {
                 assertEquals(pinned.getJSONObject(i).getString("raw"), r.records[i].raw)
                 assertEquals(pinned.getJSONObject(i).getString("rawHash"), r.records[i].rawHash)

@@ -68,6 +68,9 @@ final class GooglePayVariationsTests: XCTestCase {
         for name in ["gpay-statement.txt", "gpay-statement-regrouped.txt"] {
             let r = parse(try read(name))
             XCTAssertEqual(r.records.map(\.raw), pinned.map { $0["raw"]! }, name)
+            XCTAssertEqual(r.expectedSentPaise, 2_450_50, name)
+            XCTAssertEqual(r.expectedReceivedPaise, 5_000_00, name)
+            XCTAssertFalse(r.sumMismatch, name)
             XCTAssertEqual(r.records.map(\.rawHash), pinned.map { $0["rawHash"]! }, name)
         }
     }
