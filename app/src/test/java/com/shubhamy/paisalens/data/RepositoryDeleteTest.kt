@@ -35,6 +35,8 @@ class RepositoryDeleteTest {
         assertEquals(Outcome.DELETED, repo.ingest(sms("AD-HDFCBK", netflix, t0 + 40_000)))
         assertEquals(1, repo.ingestAll(listOf(r))[Outcome.DELETED])
         assertTrue(dao.txns.isEmpty())
+        // The same text well past the redelivery window is a new payment.
+        assertEquals(Outcome.ADDED, repo.ingest(sms("AD-HDFCBK", netflix, t0 + 31 * 60_000)))
         // A different payment from the same sender still comes in.
         assertEquals(Outcome.ADDED, repo.ingest(sms("AD-HDFCBK", netflix.replace("649.00", "199.00").replace("436512340007", "436512340099"), t0 + 60_000)))
     }

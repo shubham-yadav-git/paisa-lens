@@ -228,10 +228,10 @@ fun CardsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
                 leadingContent = { RoundIcon(Icons.Default.CreditCard, c.statusColor()) },
                 headlineContent = { Text(c.title, fontWeight = FontWeight.Medium) },
                 supportingContent = {
-                    Text(buildString {
-                        append(c.statusText())
-                        c.statement?.dueDate?.takeIf { c.remainingPaise > 0 }?.let { append(" · ${it.format(DAY_FMT)}") }
-                    }, color = c.statusColor())
+                    Column {
+                        Text(c.statusText(), color = c.statusColor())
+                        c.statement?.dueDate?.takeIf { c.remainingPaise > 0 }?.let { Text(it.format(DAY_FMT), color = c.statusColor()) }
+                    }
                 },
                 trailingContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -353,8 +353,9 @@ fun UpcomingScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
                     headlineContent = { Text(u.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         Column {
-                            Text(listOfNotNull(u.date.format(DAY_FMT), if (u.overdue) "expected ${relativeDay(u.date, today)}" else relativeDay(u.date, today),
-                                every(u.intervalDays)).joinToString(" · "), color = if (u.overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(u.date.format(DAY_FMT) + " · " + (if (u.overdue) "expected ${relativeDay(u.date, today)}" else relativeDay(u.date, today)),
+                                color = if (u.overdue) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            every(u.intervalDays)?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             u.priceChange?.let { Text(it.label, color = if (it.up) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.Medium) }
                         }
                     },

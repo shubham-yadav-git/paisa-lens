@@ -271,10 +271,11 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         /**
          * A live SMS is stamped with its receive time, the inbox copy with the SMS app's time;
          * the two can differ a little. Besides the exact hash, a deleted SMS is remembered by
-         * sender + text + half-hour slot, the same rule [Matcher] uses for redeliveries.
+         * sender + text + 15-minute slot; checking the slot either side blocks the same text
+         * at least 15 and at most 30 minutes away ([Matcher]'s redelivery window is 30).
          */
         private fun smsAlias(sender: String, raw: String, slot: Long) = "sms~" + "${sender.trim().uppercase()}|$slot|${raw.trim()}".sha256()
-        private fun slot(ts: Long) = ts / Matcher.NEAR_DUP_WINDOW_MS
+        private fun slot(ts: Long) = ts / (Matcher.NEAR_DUP_WINDOW_MS / 2)
 
         /** Tombstones written for a deleted record. */
         fun tombstonesOf(r: RecordEntity): List<String> =
