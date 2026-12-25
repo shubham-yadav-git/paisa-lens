@@ -18,6 +18,8 @@ class Converters {
     @TypeConverter fun src(v: String) = Source.valueOf(v)
     @TypeConverter fun cat(v: Category) = v.name
     @TypeConverter fun cat(v: String) = runCatching { Category.valueOf(v) }.getOrDefault(Category.OTHER)
+    @TypeConverter fun cardType(v: CardEventType) = v.name
+    @TypeConverter fun cardType(v: String) = CardEventType.valueOf(v)
 }
 
 @Dao
@@ -85,13 +87,25 @@ interface TxnDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertUnparsed(u: UnparsedEntity): Long
     @Query("SELECT * FROM unparsed WHERE dismissed = 0 ORDER BY timestamp DESC LIMIT 200") fun observeUnparsed(): Flow<List<UnparsedEntity>>
     @Query("UPDATE unparsed SET dismissed = 1 WHERE id = :id") suspend fun dismissUnparsed(id: Long)
+
+    // credit cards
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertCardEvent(e: CardEventEntity): Long
+    @Query("SELECT * FROM card_events ORDER BY timestamp") fun observeCardEvents(): Flow<List<CardEventEntity>>
+    @Query("SELECT * FROM card_events ORDER BY timestamp") suspend fun cardEvents(): List<CardEventEntity>
+
+    // balances: every record that names an account (the newest with a balance wins, see Balances)
+    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS')")
+    fun observeBalanceRows(): Flow<List<BalanceRow>>
+    @Query("SELECT source, sender, accountLast4, balancePaise, timestamp FROM record WHERE accountLast4 IS NOT NULL AND (balancePaise IS NOT NULL OR source = 'SMS')")
+    suspend fun balanceRows(): List<BalanceRow>
 }
 
 data class SourceCount(val source: Source, val n: Int)
 
 @Database(
-    entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class],
-    version = 1,
+    entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
+        CardEventEntity::class],
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -106,7 +120,26 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
+                .addMigrations(MIGRATION_1_2)
                 .build()
         }
+    }
+}
+
+/** SQL for each schema step, shared with the JVM migration test (MigrationSqlTest). */
+object Migrations {
+    /** v2: credit-card statements and limits. */
+    val V1_TO_V2 = listOf(
+        "CREATE TABLE IF NOT EXISTS `card_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `cardLast4` TEXT NOT NULL, " +
+            "`issuer` TEXT NOT NULL, `type` TEXT NOT NULL, `amountPaise` INTEGER NOT NULL, `minDuePaise` INTEGER, `dueDate` INTEGER, " +
+            "`timestamp` INTEGER NOT NULL, `rawHash` TEXT NOT NULL)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS `index_card_events_rawHash` ON `card_events` (`rawHash`)",
+    )
+}
+
+/** Adds the card_events table; existing data is untouched. */
+val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V1_TO_V2.forEach(db::execSQL)
     }
 }

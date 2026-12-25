@@ -20,6 +20,10 @@ data class TxnView(
     /** False for statement-only rows, whose time of day is unknown. */
     val timeKnown: Boolean = true,
     val excluded: Boolean = false,
+    /** Account or card the money moved on, when the alert said. */
+    val accountLast4: String? = null,
+    /** The counterparty as written (before display clean-up), for bill-payment matching. */
+    val counterparty: String? = null,
 ) {
     val counts get() = !excluded && kind != Kind.FAILED
     val isSpend get() = counts && direction == Direction.DEBIT && category.isSpending

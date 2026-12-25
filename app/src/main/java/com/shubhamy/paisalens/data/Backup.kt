@@ -32,6 +32,7 @@ object Backup {
         root.put("records", JSONArray().apply { recs.forEach { put(it.toJson()) } })
         root.put("overrides", JSONArray().apply { dao.overrides().forEach { put(JSONObject().put("k", it.merchantKey).put("c", it.category.name)) } })
         root.put("budgets", JSONArray().apply { dao.budgets().forEach { put(JSONObject().put("k", it.key).put("p", it.monthlyPaise)) } })
+        root.put("cardEvents", JSONArray().apply { dao.cardEvents().forEach { put(it.toJson()) } })
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -56,6 +57,8 @@ object Backup {
             root.getJSONArray("records").forEachObj { dao.insertRecord(recordFrom(it)) }
             root.getJSONArray("overrides").forEachObj { dao.putOverride(CategoryOverrideEntity(it.getString("k"), Category.valueOf(it.getString("c")))) }
             root.getJSONArray("budgets").forEachObj { dao.putBudget(BudgetEntity(it.getString("k"), it.getLong("p"))) }
+            // Backups made before card tracking have no card events.
+            root.optJSONArray("cardEvents")?.forEachObj { dao.insertCardEvent(cardEventFrom(it)) }
         }
     }
 
@@ -81,6 +84,12 @@ object Backup {
         .put("a", amountPaise).put("d", direction.name).put("k", kind.name).put("ch", channel.name).put("r", ref ?: JSONObject.NULL)
         .put("ac", accountLast4 ?: JSONObject.NULL).put("cp", counterparty ?: JSONObject.NULL).put("b", balancePaise ?: JSONObject.NULL)
         .put("h", rawHash).put("raw", raw)
+
+    internal fun CardEventEntity.toJson() = JSONObject().put("id", id).put("c", cardLast4).put("i", issuer).put("ty", type.name)
+        .put("a", amountPaise).put("m", minDuePaise ?: JSONObject.NULL).put("dd", dueDate ?: JSONObject.NULL).put("t", timestamp).put("h", rawHash)
+
+    internal fun cardEventFrom(o: JSONObject) = CardEventEntity(o.getLong("id"), o.getString("c"), o.getString("i"), CardEventType.valueOf(o.getString("ty")),
+        o.getLong("a"), o.optLongOrNull("m"), o.optLongOrNull("dd"), o.getLong("t"), o.getString("h"))
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),
         o.getLong("t"), o.getLong("a"), Direction.valueOf(o.getString("d")), Kind.valueOf(o.getString("k")), Channel.valueOf(o.getString("ch")),

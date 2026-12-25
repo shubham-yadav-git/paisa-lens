@@ -1,6 +1,8 @@
 package com.shubhamy.paisalens.ui
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.BuildConfig
 import com.shubhamy.paisalens.app
 import com.shubhamy.paisalens.core.Source
+import com.shubhamy.paisalens.ingest.Alerts
 
 @Composable
 fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit, open: (Overlay) -> Unit) {
@@ -78,6 +81,9 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
             Switch(lock, { on -> if (on) onRequestLock { ctx.app.prefs.lockEnabled = true; lock = true } else onRequestLock { ctx.app.prefs.lockEnabled = false; lock = false } })
         }
 
+        SectionTitle("Reminders")
+        BillRemindersRow(vm)
+
         SectionTitle("Your data, your files")
         ListItem(headlineContent = { Text("Monthly report (PDF)") }, supportingContent = { Text("${month.label()}, saved where you choose") },
             leadingContent = { Icon(Icons.Default.PictureAsPdf, null) }, trailingContent = { TextButton(onClick = { createPdf.launch("PaisaLens-${month}.pdf") }) { Text("Save") } })
@@ -132,4 +138,26 @@ private fun PassphraseDialog(confirm: Boolean, onDismiss: () -> Unit, onOk: (Cha
         confirmButton = { TextButton(enabled = ok, onClick = { onOk(p1.toCharArray()) }) { Text("OK") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+@Composable
+private fun BillRemindersRow(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val on by vm.billReminders.collectAsState()
+    var allowed by remember { mutableStateOf(Alerts.canNotify(ctx)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.NotificationsActive, null); Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Bill reminders")
+            Text("Card due dates 3 days and 1 day before, and regular bills over ₹100 the day before. Worked out on this phone.", style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(on, { v ->
+            vm.setBillReminders(v)
+            if (v && !allowed && Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        })
+    }
+    if (on && !allowed && Build.VERSION.SDK_INT >= 33) {
+        TextButton(onClick = { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow notifications so reminders can show") }
+    }
 }

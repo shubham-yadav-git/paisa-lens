@@ -28,7 +28,7 @@ data class TxnEntity(
     val offsetOfId: Long? = null,
     val note: String? = null,
 ) {
-    fun toView() = TxnView(id, amountPaise, direction, kind, category, Categorizer.displayName(counterparty), timestamp, channel, timeKnown, excluded)
+    fun toView() = TxnView(id, amountPaise, direction, kind, category, Categorizer.displayName(counterparty), timestamp, channel, timeKnown, excluded, accountLast4, counterparty)
 }
 
 /** One raw observation (SMS, notification, statement row, order). */
@@ -87,3 +87,31 @@ data class UnparsedEntity(
     val rawHash: String,
     val dismissed: Boolean = false,
 )
+
+/** A credit-card statement, available limit or credit limit read from an SMS ([CardAlerts]). */
+@Entity(tableName = "card_events", indices = [Index(value = ["rawHash"], unique = true)])
+data class CardEventEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cardLast4: String,
+    val issuer: String,
+    val type: CardEventType,
+    /** Total due (statement), available limit (LIMIT) or credit limit (CREDIT_LIMIT). */
+    val amountPaise: Long,
+    val minDuePaise: Long?,
+    /** Due date as epoch day. */
+    val dueDate: Long?,
+    val timestamp: Long,
+    val rawHash: String,
+) {
+    fun toEvent() = CardEvent(type, cardLast4, issuer, amountPaise, minDuePaise, dueDate?.let(java.time.LocalDate::ofEpochDay), timestamp)
+
+    companion object {
+        fun from(e: CardEvent, rawHash: String) =
+            CardEventEntity(0, e.cardLast4, e.issuer, e.type, e.amountPaise, e.minDuePaise, e.dueDate?.toEpochDay(), e.timestamp, rawHash)
+    }
+}
+
+/** The columns of a record needed for account balances. */
+data class BalanceRow(val source: Source, val sender: String, val accountLast4: String?, val balancePaise: Long?, val timestamp: Long) {
+    fun toObservation() = BalanceObservation(source, sender, accountLast4, balancePaise, timestamp)
+}

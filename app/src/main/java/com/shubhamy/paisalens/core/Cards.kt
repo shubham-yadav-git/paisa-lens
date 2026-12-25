@@ -1,0 +1,108 @@
+package com.shubhamy.paisalens.core
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+
+enum class CardPayState { NO_STATEMENT, NOTHING_DUE, PAID, PARTLY_PAID, DUE, OVERDUE }
+
+data class CardSummary(
+    val last4: String,
+    val issuer: String,
+    /** The latest statement (the first SMS about it, when reminders repeat it). */
+    val statement: CardEvent?,
+    val state: CardPayState,
+    /** Bill payments seen since the statement. */
+    val paidPaise: Long,
+    /** Days until the due date; negative when overdue, null without a due date. */
+    val daysLeft: Long?,
+    val cycleSpendPaise: Long,
+    val creditLimitPaise: Long?,
+    val availableLimitPaise: Long?,
+    val utilisation: Double?,
+) {
+    val totalDuePaise get() = statement?.amountPaise ?: 0L
+    /** What is still to pay on the latest statement. */
+    val remainingPaise get() = when (state) {
+        CardPayState.DUE, CardPayState.OVERDUE, CardPayState.PARTLY_PAID -> (totalDuePaise - paidPaise).coerceAtLeast(0)
+        else -> 0L
+    }
+    val title get() = "$issuer ••$last4"
+}
+
+/** Per-card view from card events and transactions. Mirrored in Cards.swift. */
+object Cards {
+    private const val DAY = 86_400_000L
+    private val CRED = Regex("""\bcred\b""", RegexOption.IGNORE_CASE)
+
+    fun summaries(events: List<CardEvent>, txns: List<TxnView>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<CardSummary> {
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        return events.groupBy { it.cardLast4 }.map { (last4, list) -> summary(last4, list, txns, now, today) }
+            .sortedWith(compareBy<CardSummary> { it.state !in setOf(CardPayState.DUE, CardPayState.OVERDUE, CardPayState.PARTLY_PAID) }
+                .thenBy { it.statement?.dueDate ?: LocalDate.MAX }.thenBy { it.issuer })
+    }
+
+    fun summary(last4: String, events: List<CardEvent>, txns: List<TxnView>, now: Long, today: LocalDate): CardSummary {
+        val issuer = events.maxBy { it.timestamp }.issuer
+        val st = latestStatement(events)
+        val paid = st?.let { paidSince(last4, issuer, it.timestamp, txns) } ?: 0L
+        val since = st?.timestamp ?: (now - 30 * DAY)
+        val creditLimit = events.filter { it.type == CardEventType.CREDIT_LIMIT }.maxByOrNull { it.timestamp }?.amountPaise
+        val available = events.filter { it.type == CardEventType.LIMIT }.maxByOrNull { it.timestamp }?.amountPaise
+        return CardSummary(
+            last4, issuer, st, state(st, paid, today), paid,
+            st?.dueDate?.let { ChronoUnit.DAYS.between(today, it) },
+            cycleSpend(last4, since, txns), creditLimit, available, utilisation(creditLimit, available),
+        )
+    }
+
+    /**
+     * Newest statement. A due-date reminder repeats the statement, so events for the same
+     * due date count as one, dated by the first of them (a reminder after paying must not undo "Paid").
+     */
+    fun latestStatement(events: List<CardEvent>): CardEvent? {
+        val statements = events.filter { it.type == CardEventType.STATEMENT }
+        val newest = statements.maxByOrNull { it.timestamp } ?: return null
+        if (newest.dueDate == null) return newest
+        return statements.filter { it.dueDate == newest.dueDate }.minBy { it.timestamp }
+    }
+
+    /**
+     * Bill payments after [since]: credits on the card itself (BILL_PAYMENT, same last4), or,
+     * when the card's own SMS didn't arrive, bank debits paying the issuer or CRED.
+     */
+    fun paidSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): Long {
+        val after = txns.filter { it.counts && it.kind == Kind.BILL_PAYMENT && it.timestamp > since }
+        val onCard = after.filter { it.direction == Direction.CREDIT && it.accountLast4 == last4 }
+        if (onCard.isNotEmpty()) return onCard.sumOf { it.amountPaise }
+        val issuerWord = issuer.substringBefore(' ').lowercase()
+        return after.filter { t ->
+            t.direction == Direction.DEBIT && t.accountLast4 != last4 &&
+                (t.counterparty ?: t.merchant).let { cp -> CRED.containsMatchIn(cp) || (issuerWord.length >= 2 && cp.lowercase().contains(issuerWord)) }
+        }.sumOf { it.amountPaise }
+    }
+
+    fun state(statement: CardEvent?, paidPaise: Long, today: LocalDate): CardPayState = when {
+        statement == null -> CardPayState.NO_STATEMENT
+        statement.amountPaise <= 0 -> CardPayState.NOTHING_DUE
+        paidPaise >= statement.amountPaise -> CardPayState.PAID
+        paidPaise > 0 -> CardPayState.PARTLY_PAID
+        statement.dueDate != null && statement.dueDate < today -> CardPayState.OVERDUE
+        else -> CardPayState.DUE
+    }
+
+    /** Purchases on the card since [since] (the statement, or 30 days back). */
+    fun cycleSpend(last4: String, since: Long, txns: List<TxnView>): Long =
+        txns.filter { it.counts && it.direction == Direction.DEBIT && it.kind == Kind.PAYMENT && it.accountLast4 == last4 && it.timestamp > since }
+            .sumOf { it.amountPaise }
+
+    /** Share of the credit limit in use; null unless both the limit and the available limit are known. */
+    fun utilisation(creditLimitPaise: Long?, availablePaise: Long?): Double? {
+        if (creditLimitPaise == null || availablePaise == null || creditLimitPaise <= 0) return null
+        return ((creditLimitPaise - availablePaise).toDouble() / creditLimitPaise).coerceIn(0.0, 1.0)
+    }
+
+    /** Sum still to pay across cards, for the net-worth line. */
+    fun dues(cards: List<CardSummary>): Long = cards.sumOf { it.remainingPaise }
+}

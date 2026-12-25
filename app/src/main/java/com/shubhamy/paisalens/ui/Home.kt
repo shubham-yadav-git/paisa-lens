@@ -36,29 +36,43 @@ sealed interface Overlay {
     data object Review : Overlay
     data object Unparsed : Overlay
     data object Budgets : Overlay
+    data object Balances : Overlay
+    data object Cards : Overlay
+    data class Card(val last4: String) : Overlay
+    data object Upcoming : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit) {
+fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: () -> Unit, initialOverlays: List<Overlay> = emptyList()) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
-    var overlay by remember { mutableStateOf<Overlay?>(null) }
+    // Screens opened on top of the tabs; Back goes one step (card detail -> card list -> home).
+    var stack by remember { mutableStateOf(initialOverlays) }
+    val overlay = stack.lastOrNull()
+    val open: (Overlay) -> Unit = { stack = stack + it }
+    val back: () -> Unit = { stack = stack.dropLast(1) }
+    val money by vm.money.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val status by vm.status.collectAsState()
     LaunchedEffect(status) { status?.let { snackbar.showSnackbar(it, duration = SnackbarDuration.Long); vm.clearStatus() } }
 
     PdfPasswordDialog(vm)
 
-    BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) overlay = null else tab = Tab.HOME }
+    BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) back() else tab = Tab.HOME }
 
     Scaffold(
         topBar = {
             Surface(color = MaterialTheme.colorScheme.background) {
                 Row(Modifier.statusBarsPadding().fillMaxWidth().height(60.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (overlay != null) IconButton(onClick = { overlay = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                    if (overlay != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                     else { LensMark(32.dp); Spacer(Modifier.width(10.dp)) }
                     Text(
-                        when (overlay) { is Overlay.Txn -> "Transaction"; Overlay.Review -> "Review"; Overlay.Unparsed -> "Skipped messages"; Overlay.Budgets -> "Budgets"; null -> "Paisa Lens" },
+                        when (overlay) {
+                            is Overlay.Txn -> "Transaction"; Overlay.Review -> "Review"; Overlay.Unparsed -> "Skipped messages"; Overlay.Budgets -> "Budgets"
+                            Overlay.Balances -> "Balances"; Overlay.Cards -> "Credit cards"; Overlay.Upcoming -> "Upcoming"
+                            is Overlay.Card -> money.cards.firstOrNull { it.last4 == overlay.last4 }?.title ?: "Card"
+                            null -> "Paisa Lens"
+                        },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                     )
                     if (overlay == null) PrivacyTag(onClick = { tab = Tab.PRIVACY }, compact = true)
@@ -76,15 +90,19 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (val o = overlay) {
-                is Overlay.Txn -> TxnDetailScreen(vm, o.id) { overlay = null }
+                is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
                 Overlay.Review -> ReviewScreen(vm)
                 Overlay.Unparsed -> UnparsedScreen(vm)
                 Overlay.Budgets -> BudgetsScreen(vm)
+                Overlay.Balances -> BalancesScreen(vm)
+                Overlay.Cards -> CardsScreen(vm, open)
+                is Overlay.Card -> CardDetailScreen(vm, o.last4, open)
+                Overlay.Upcoming -> UpcomingScreen(vm, open)
                 null -> when (tab) {
-                    Tab.HOME -> HomeScreen(vm, open = { overlay = it }, goTo = { tab = it })
-                    Tab.TXNS -> TransactionsScreen(vm, open = { overlay = Overlay.Txn(it) })
-                    Tab.INSIGHTS -> InsightsScreen(vm, openBudgets = { overlay = Overlay.Budgets })
-                    Tab.PRIVACY -> PrivacyScreen(vm, onRequestLock, onWiped, open = { overlay = it })
+                    Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
+                    Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })
+                    Tab.INSIGHTS -> InsightsScreen(vm, openBudgets = { open(Overlay.Budgets) })
+                    Tab.PRIVACY -> PrivacyScreen(vm, onRequestLock, onWiped, open = open)
                 }
             }
         }
@@ -116,6 +134,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
     val notes = remember(views, month) { insights.insights(views, month) }
     val smsOn = remember { ctx.hasSms() }
     val notifOn = remember { PaymentNotificationListener.isEnabled(ctx) }
+    val money by vm.money.collectAsState()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item { MonthSwitcher(vm) }
@@ -125,6 +144,8 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
                     Button(onClick = { goTo(Tab.PRIVACY) }) { Text("Choose sources") }
                 }
             }
+            // Card statements can arrive before any payment does.
+            moneyPanels(money, open)
             return@LazyColumn
         }
         item {
@@ -148,6 +169,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
                 StatTile("Refunds", Amounts.format(summary.refundsPaise), Modifier.weight(1f))
             }
         }
+        moneyPanels(money, open)
         if (reviews.isNotEmpty()) item {
             Card(onClick = { open(Overlay.Review) }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f))) {

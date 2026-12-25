@@ -31,19 +31,19 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         // Money screens are kept out of screenshots and the recent-apps preview (release builds).
         if (BuildConfig.SECURE_SCREENS) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        locked = app.prefs.lockEnabled && savedInstanceState == null
+        locked = app.prefs.lockEnabled && savedInstanceState == null && !app.demoMode
         pendingShare = intent?.takeIf { it.action == Intent.ACTION_SEND }
 
         setContent {
             PaisaTheme {
-                var onboarded by remember { mutableStateOf(app.prefs.onboarded) }
+                var onboarded by remember { mutableStateOf(app.prefs.onboarded || app.demoMode) }
                 when {
                     !onboarded -> OnboardingScreen(vm, onRequestLock = ::authenticate) { app.prefs.onboarded = true; onboarded = true }
                     locked -> LockScreen(onUnlock = { authenticate { locked = false } })
                     else -> {
                         val share = pendingShare
                         LaunchedEffect(share) { if (share != null) { handleShare(share); pendingShare = null } }
-                        AppScaffold(vm, onRequestLock = ::authenticate, onWiped = ::restart)
+                        AppScaffold(vm, onRequestLock = ::authenticate, onWiped = ::restart, initialOverlays = demoOverlays())
                     }
                 }
             }
@@ -63,7 +63,20 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         // Re-lock after a minute in the background.
-        if (app.prefs.lockEnabled && backgroundedAt > 0 && SystemClock.elapsedRealtime() - backgroundedAt > 60_000) locked = true
+        if (app.prefs.lockEnabled && !app.demoMode && backgroundedAt > 0 && SystemClock.elapsedRealtime() - backgroundedAt > 60_000) locked = true
+    }
+
+    /** Debug screenshots: `-e PLOpen balances|cards|upcoming|card:4002` on the demo launch. */
+    private fun demoOverlays(): List<Overlay> {
+        if (!BuildConfig.DEBUG || !app.demoMode) return emptyList()
+        val open = intent?.getStringExtra("PLOpen") ?: return emptyList()
+        return when {
+            open == "balances" -> listOf(Overlay.Balances)
+            open == "cards" -> listOf(Overlay.Cards)
+            open == "upcoming" -> listOf(Overlay.Upcoming)
+            open.startsWith("card:") -> listOf(Overlay.Cards, Overlay.Card(open.removePrefix("card:")))
+            else -> emptyList()
+        }
     }
 
     private fun handleShare(i: Intent) {

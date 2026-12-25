@@ -5,6 +5,7 @@ import android.content.Context
 import com.shubhamy.paisalens.data.AppDatabase
 import com.shubhamy.paisalens.data.Repository
 import com.shubhamy.paisalens.ingest.Alerts
+import com.shubhamy.paisalens.ingest.Reminders
 
 class PaisaLensApp : Application() {
     @Volatile private var dbInstance: AppDatabase? = null
@@ -13,9 +14,24 @@ class PaisaLensApp : Application() {
     val repo: Repository get() = repoInstance ?: synchronized(this) { repoInstance ?: Repository(db).also { repoInstance = it } }
     val prefs: Prefs by lazy { Prefs(this) }
 
+    /** DEBUG screenshots only: an in-memory database, nothing written to disk or prefs. */
+    @Volatile var demoMode = false
+        private set
+
     override fun onCreate() {
         super.onCreate()
         Alerts.createChannel(this)
+        Reminders.createChannel(this)
+        // Every process start (app, SMS, notification listener after boot) re-arms the daily check.
+        Reminders.arm(this)
+    }
+
+    /** Swaps in a throwaway database for demo data (debug builds call this before any screen opens). */
+    @Synchronized fun useDemoDatabase(db: AppDatabase) {
+        demoMode = true
+        Reminders.arm(this)
+        dbInstance = db
+        repoInstance = Repository(db)
     }
 
     /** Closes the DB so "Wipe all data" can delete the file. */
@@ -33,5 +49,13 @@ class Prefs(context: Context) {
     /** Read bank alerts and order emails from email-app notifications (needs notification access). */
     var emailNotifications: Boolean get() = p.getBoolean("emailNotifs", true); set(v) { p.edit().putBoolean("emailNotifs", v).apply() }
     var budgetAlerted: String get() = p.getString("budgetAlerted", "") ?: ""; set(v) { p.edit().putString("budgetAlerted", v).apply() }
+    /** Past SMS were read once more for card statements after card tracking arrived. */
+    var cardsBackfilled: Boolean get() = p.getBoolean("cardsBackfilled", false); set(v) { p.edit().putBoolean("cardsBackfilled", v).apply() }
+    /** Card due dates and expected bills, the day(s) before. */
+    var billReminders: Boolean get() = p.getBoolean("billReminders", true); set(v) { p.edit().putBoolean("billReminders", v).apply() }
+    /** Reminder keys already shown (pruned to recent ones). */
+    var remindersSent: Set<String> get() = p.getStringSet("remindersSent", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("remindersSent", v).apply() }
+    /** Epoch day of the last reminder check. */
+    var reminderCheckDay: Long get() = p.getLong("reminderCheckDay", -1); set(v) { p.edit().putLong("reminderCheckDay", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

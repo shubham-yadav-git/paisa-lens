@@ -104,6 +104,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.org.json) // real org.json for the shared SMS corpus (android.jar only has stubs)
+    testImplementation(libs.sqlite.jdbc) // runs the Room migration SQL against real SQLite on the JVM
 }
 
 // Unit tests run PdfBox on the JVM, where Android assets don't exist. PdfBox then looks for its

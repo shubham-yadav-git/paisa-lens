@@ -9,6 +9,7 @@ import com.shubhamy.paisalens.core.*
 import com.shubhamy.paisalens.data.*
 import com.shubhamy.paisalens.ingest.Alerts
 import com.shubhamy.paisalens.ingest.PdfText
+import com.shubhamy.paisalens.ingest.Reminders
 import com.shubhamy.paisalens.ingest.SmsScanner
 import com.shubhamy.paisalens.security.DbKey
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val budgets = dao.observeBudgets().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val unparsed = dao.observeUnparsed().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val sourceCounts = dao.countsBySource().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
+    val money: StateFlow<MoneySnapshot> = combine(views, dao.observeCardEvents(), dao.observeBalanceRows()) { v, events, rows ->
+        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
+
+    private val _billReminders = MutableStateFlow(app.prefs.billReminders)
+    val billReminders: StateFlow<Boolean> = _billReminders
+    fun setBillReminders(on: Boolean) {
+        app.prefs.billReminders = on
+        _billReminders.value = on
+        Reminders.arm(app)
+    }
 
     val month = MutableStateFlow(YearMonth.now())
 
