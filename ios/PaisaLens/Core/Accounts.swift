@@ -1,0 +1,534 @@
+import Foundation
+
+// Your accounts (docs/specs/my-accounts.md). Which accounts, cards and UPI IDs are the user's,
+// what each one is and what to call it. Pure: the repository feeds stored rows, self IDs and
+// what it has seen; the matcher, the categorisation rules and the summaries consult the book.
+
+/// Raw values are the storage / backup values on both platforms.
+enum AccountType: String, Codable, CaseIterable, Identifiable {
+    case SAVINGS, CURRENT, CREDIT_CARD, DEBIT_CARD, WALLET, MEAL_CARD, LOAN, OTHER
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .SAVINGS: "Savings"
+        case .CURRENT: "Current"
+        case .CREDIT_CARD: "Credit card"
+        case .DEBIT_CARD: "Debit card"
+        case .WALLET: "Wallet"
+        case .MEAL_CARD: "Meal card"
+        case .LOAN: "Loan"
+        case .OTHER: "Other"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .SAVINGS, .CURRENT, .OTHER: "building.columns"
+        case .CREDIT_CARD, .DEBIT_CARD: "creditcard"
+        case .WALLET: "wallet.pass"
+        case .MEAL_CARD: "fork.knife"
+        case .LOAN: "banknote"
+        }
+    }
+
+    /// Money you hold: what Balances lists and own-account transfers move between.
+    var holdsMoney: Bool { [.SAVINGS, .CURRENT, .WALLET, .MEAL_CARD, .OTHER].contains(self) }
+}
+
+/// Groups on the My accounts screen, in order.
+enum AccountGroup: String, CaseIterable, Identifiable {
+    case bank = "Bank accounts", credit = "Credit cards", debit = "Debit cards", wallets = "Wallets & meal cards", notMine = "Not mine"
+    var id: String { rawValue }
+}
+
+/// A row of the `accounts` table: only accounts the user edited or added.
+struct AccountRow: Codable, Equatable, Identifiable {
+    var key: String
+    var last4: String
+    var bank: String? = nil
+    /// Nil: keep the auto-guessed type.
+    var type: AccountType? = nil
+    var nickname: String? = nil
+    var mine: Bool = true
+    /// Key of the account a debit card draws from.
+    var linkedTo: String? = nil
+    var manual: Bool = false
+    var createdAt: Int64
+    var id: String { key }
+
+    static let NICKNAME_MAX = 30
+}
+
+enum SelfIdKind: String, Codable, CaseIterable { case NAME, VPA }
+
+/// One of the user's own names as banks print them, or one of their UPI IDs. Table `self_ids`.
+struct SelfId: Codable, Equatable, Identifiable, Hashable {
+    var value: String
+    var kind: SelfIdKind
+    var createdAt: Int64
+    var id: String { value }
+
+    /// Trimmed; names upper-cased, VPAs lower-cased. Kind from the text when not given.
+    static func make(_ raw: String, kind: SelfIdKind? = nil, now: Int64 = Clock.nowMs()) -> SelfId? {
+        let v = raw.collapseSpaces()
+        if v.isEmpty { return nil }
+        let k = kind ?? (v.contains("@") ? .VPA : .NAME)
+        return SelfId(value: k == .VPA ? v.lowercased() : v.uppercased(), kind: k, createdAt: now)
+    }
+}
+
+enum AccountKeys {
+    /// Same key family as the HIDE_ACCOUNT dismissals.
+    static func key(_ last4: String) -> String { DismissalKeys.account(last4) }
+    static func last4(_ key: String) -> String { DismissalKeys.last4(key) ?? key }
+    static func validLast4(_ s: String) -> Bool { (3...6).contains(s.count) && s.allSatisfy(\.isNumber) }
+}
+
+/// What the app has seen of one last4, kept up to date record by record (no rescans on ingest).
+struct AccountStats: Equatable {
+    var records = 0
+    var banks: [String: Int] = [:]
+    /// "debit card" / "card used" messages.
+    var debitCard = 0
+    var cardChannel = 0
+    var meal = 0
+
+    private static let DEBIT_CARD = Rx(#"\bdebit\s*card\b|\bcard\s+used\b"#, ignoreCase: true)
+    private static let MEAL = Rx(#"\bmeal\b|\bpluxee\b|\bsodexo\b"#, ignoreCase: true)
+
+    /// Adds (`sign` 1) or removes (`sign` -1) one record.
+    mutating func observe(_ r: ParsedRecord, sign: Int = 1) {
+        records += sign
+        let bank = Banks.displayName(sender: r.sender, body: r.raw)
+        if bank != "Account" {
+            let n = (banks[bank] ?? 0) + sign
+            banks[bank] = n > 0 ? n : nil
+        }
+        if r.channel == .CARD { cardChannel += sign }
+        if Self.DEBIT_CARD.contains(r.raw) { debitCard += sign }
+        if Banks.isMealCard(bank) || Self.MEAL.contains(r.raw) { meal += sign }
+    }
+
+    /// Most frequent bank; ties go to the alphabetically first so the result is stable.
+    var bank: String? { banks.max { a, b in a.value != b.value ? a.value < b.value : a.key > b.key }?.key }
+}
+
+/// One account as the app shows and counts it: auto-detected facts with the user's edits on top.
+struct Account: Identifiable, Equatable {
+    let key: String
+    let last4: String
+    var bank: String
+    var type: AccountType
+    /// The user picked the type (an auto guess never takes an account out of Balances).
+    var typeSetByUser = false
+    var nickname: String? = nil
+    var mine = true
+    var linkedTo: String? = nil
+    var manual = false
+    var stored = false
+    /// Seen in messages, statements or card alerts (false for a manual account not used yet).
+    var detected = false
+    var lastSeen: Int64? = nil
+    var txnCount = 0
+    var id: String { key }
+
+    /// "HDFC ••1234".
+    var shortName: String { "\(bank) ••\(last4)" }
+    /// Tight rows: the nickname when set.
+    var displayName: String { nickname ?? shortName }
+    /// Detail screens: "Salary account (HDFC ••1234)".
+    var fullName: String { nickname.map { "\($0) (\(shortName))" } ?? shortName }
+
+    var group: AccountGroup {
+        if !mine { return .notMine }
+        switch type {
+        case .CREDIT_CARD: return .credit
+        case .DEBIT_CARD: return .debit
+        case .WALLET, .MEAL_CARD: return .wallets
+        default: return .bank
+        }
+    }
+}
+
+struct AccountBook: Equatable {
+    static let empty = AccountBook()
+
+    /// By key ("acct:<last4>").
+    private(set) var accounts: [String: Account] = [:]
+    private var bySuffix: [String: String] = [:]
+    private(set) var selfIds: [SelfId] = []
+    private var selfNameKeys: [String] = []
+    private var selfVPAs: Set<String> = []
+
+    init() {}
+
+    /// `stats`: what records say per last4. `cards`: credit-card last4 → issuer (card events).
+    init(stats: [String: AccountStats], cards: [String: String], rows: [AccountRow], selfIds: [SelfId]) {
+        var out: [String: Account] = [:]
+        for (l4, s) in stats where s.records > 0 {
+            let type = Self.guess(s, creditCard: cards[l4] != nil)
+            out[AccountKeys.key(l4)] = Account(key: AccountKeys.key(l4), last4: l4, bank: cards[l4] ?? s.bank ?? "Account", type: type, detected: true)
+        }
+        for (l4, issuer) in cards where out[AccountKeys.key(l4)] == nil {
+            out[AccountKeys.key(l4)] = Account(key: AccountKeys.key(l4), last4: l4, bank: issuer, type: .CREDIT_CARD, detected: true)
+        }
+        for r in rows {
+            var a = out[r.key] ?? Account(key: r.key, last4: r.last4, bank: r.bank ?? "Account", type: r.type ?? .SAVINGS)
+            if let b = r.bank, !b.isEmpty { a.bank = b }
+            if let t = r.type { a.type = t; a.typeSetByUser = true }
+            a.nickname = r.nickname.flatMap { $0.trimmed.isEmpty ? nil : String($0.trimmed.prefix(AccountRow.NICKNAME_MAX)) }
+            a.mine = r.mine
+            a.linkedTo = (r.linkedTo == r.key) ? nil : r.linkedTo
+            a.manual = r.manual
+            a.stored = true
+            out[r.key] = a
+        }
+        // A link to an account that doesn't exist is ignored.
+        for (k, a) in out where a.linkedTo.map({ out[$0] == nil }) ?? false { out[k]?.linkedTo = nil }
+        accounts = out
+        for a in out.values.sorted(by: { $0.key < $1.key }) where a.last4.count >= 4 {
+            let s = String(a.last4.suffix(4))
+            if bySuffix[s] == nil || a.last4.count == 4 { bySuffix[s] = a.key }
+        }
+        self.selfIds = selfIds.sorted { $0.value < $1.value }
+        selfNameKeys = selfIds.filter { $0.kind == .NAME }.map { Similarity.key($0.value) }.filter { !$0.isEmpty }
+        selfVPAs = Set(selfIds.filter { $0.kind == .VPA }.map(\.value))
+    }
+
+    var isEmpty: Bool { accounts.isEmpty && selfIds.isEmpty }
+
+    /// Type guess: card events → Credit card; Pluxee / Sodexo / meal → Meal card; "debit card" /
+    /// "card used" → Debit card; seen only on card alerts → Other (some card, not savings); else Savings.
+    static func guess(_ s: AccountStats, creditCard: Bool) -> AccountType {
+        if creditCard { return .CREDIT_CARD }
+        if s.meal > 0 { return .MEAL_CARD }
+        if s.debitCard > 0 { return .DEBIT_CARD }
+        if s.records > 0 && s.cardChannel == s.records { return .OTHER }
+        return .SAVINGS
+    }
+
+    /// The account a transaction's last4 belongs to: exact, else the same last four digits
+    /// (SMS keep 4 digits, manual accounts may have up to 6).
+    func account(_ last4: String?) -> Account? {
+        guard let l = last4, !l.isEmpty else { return nil }
+        if let a = accounts[AccountKeys.key(l)] { return a }
+        if l.count >= 4, let k = bySuffix[String(l.suffix(4))] { return accounts[k] }
+        if l.count == 3 { return accounts.values.filter { $0.last4.hasSuffix(l) }.min { $0.key < $1.key } }
+        return nil
+    }
+
+    /// The account money actually sits in: a linked debit card's parent (cycle-safe).
+    func root(_ last4: String?) -> Account? {
+        guard var a = account(last4) else { return nil }
+        var seen: Set<String> = [a.key]
+        while let p = a.linkedTo, let parent = accounts[p], !seen.contains(p) { seen.insert(p); a = parent }
+        return a
+    }
+
+    /// Root last4 (or the last4 itself when the book doesn't know it).
+    func rootLast4(_ last4: String) -> String { root(last4)?.last4 ?? last4 }
+
+    /// Same account, linked cards included (matcher `sameAccount`).
+    func same(_ a: String, _ b: String) -> Bool {
+        if Self.suffixEqual(a, b) { return true }
+        let ra = rootLast4(a), rb = rootLast4(b)
+        return Self.suffixEqual(ra, rb)
+    }
+
+    static func suffixEqual(_ a: String, _ b: String) -> Bool {
+        let n = min(a.count, b.count, 4)
+        return n >= 3 && a.suffix(n) == b.suffix(n)
+    }
+
+    /// Marked "Not mine" (itself or the account it is linked to).
+    func isNotMine(_ last4: String?) -> Bool {
+        guard let a = account(last4) else { return false }
+        return !a.mine || !(root(last4)?.mine ?? true)
+    }
+
+    /// The user's by default: any known last4 that isn't marked "Not mine". No last4 = unknown.
+    func isMine(_ last4: String?) -> Bool {
+        guard let l = last4, !l.isEmpty else { return false }
+        return !isNotMine(l)
+    }
+
+    /// Type of the account money moves in (a linked debit card counts as its bank account).
+    func rootType(_ last4: String?) -> AccountType? { root(last4)?.type }
+
+    /// The last4s that roll up into `last4`'s account: the root and every card linked to it.
+    func members(of last4: String) -> Set<String> {
+        guard let r = root(last4) else { return [last4] }
+        var out: Set<String> = [r.last4]
+        for a in accounts.values where root(a.last4)?.key == r.key { out.insert(a.last4) }
+        return out
+    }
+
+    /// Counterparty is one of the user's names (Similarity ≥ 0.8) or UPI IDs (exact).
+    func isSelf(_ counterparty: String?) -> Bool {
+        guard let cp = counterparty?.trimmed, !cp.isEmpty, !selfIds.isEmpty else { return false }
+        if selfVPAs.contains(cp.lowercased()) { return true }
+        let k = Similarity.key(cp)
+        if k.isEmpty { return false }
+        return selfNameKeys.contains { Self.similarKeys($0, k) >= 0.8 }
+    }
+
+    /// `Similarity.merchant` on precomputed keys.
+    static func similarKeys(_ ka: String, _ kb: String) -> Double {
+        if ka.isEmpty || kb.isEmpty { return 0 }
+        if ka == kb { return 1 }
+        if (ka.count >= 4 && kb.contains(ka)) || (kb.count >= 4 && ka.contains(kb)) { return 0.9 }
+        func grams(_ s: String) -> [String] {
+            let c = Array(s)
+            return c.count < 2 ? [] : (0..<(c.count - 1)).map { String(c[$0...$0 + 1]) }
+        }
+        let ga = grams(ka)
+        var gb = grams(kb)
+        if ga.isEmpty || gb.isEmpty { return 0 }
+        let n = gb.count
+        var hits = 0
+        for g in ga { if let i = gb.firstIndex(of: g) { hits += 1; gb.remove(at: i) } }
+        return 2.0 * Double(hits) / Double(ga.count + n)
+    }
+
+    /// Credit cards the user owns.
+    var mineCreditCards: [Account] { accounts.values.filter { $0.mine && $0.type == .CREDIT_CARD }.sorted { $0.key < $1.key } }
+
+    /// Name for a transaction's account, by its root: tight rows.
+    func displayName(_ last4: String?) -> String? { root(last4)?.displayName }
+    /// "Salary account (HDFC ••1234)", for detail screens.
+    func fullName(_ last4: String?) -> String? { account(last4)?.fullName }
+    /// Nickname of a card / account, if the user gave one.
+    func nickname(_ last4: String?) -> String? { account(last4)?.nickname }
+}
+
+// MARK: Rules (spec section 5)
+
+enum AccountRules {
+    /// "TRANSFER TO XXXX9876", "A/c *1234", "4160XXXXXX5678": masked numbers only, never bare digits.
+    private static let MASKED = Rx(#"(?:[x*•]{2,}|(?<![\w*])\*)\s?(\d{3,6})\b"#, ignoreCase: true)
+    private static let OFFSET_KINDS: Set<Kind> = [.REFUND, .REVERSAL, .CASHBACK, .FAILED]
+    /// Kinds that can be one side of a transfer between your accounts.
+    static let PAIR_KINDS: Set<Kind> = [.PAYMENT, .BILL_PAYMENT, .WALLET_TOPUP]
+
+    /// Another of your accounts named in the text, other than the transaction's own (by root).
+    /// Debit cards and unknown-type cards are never a destination: "POS 4160XXXX5678" is the card used.
+    static func namedAccount(_ texts: [String], own: String?, book: AccountBook) -> Account? {
+        if book.accounts.isEmpty { return nil }
+        let ownRoot = own.flatMap { book.root($0)?.key }
+        for t in texts {
+            for m in MASKED.findAll(t) {
+                let digits = m.g(1)
+                guard let r = book.root(digits), book.isMine(digits), r.key != ownRoot else { continue }
+                if r.type == .DEBIT_CARD || (r.type == .OTHER && !r.typeSetByUser) { continue }
+                if let o = own, book.same(o, digits) { continue }
+                return r
+            }
+        }
+        return nil
+    }
+
+    /// Category of an unlocked transaction: the categorizer, then what your accounts say.
+    /// Precedence: card bill > loan EMI > wallet / meal card > own transfer / self ID > categorizer.
+    /// `peer`: the other side of its transfer link, if any.
+    static func category(_ t: TxnEntity, records: [ParsedRecord], peer: TxnEntity?, book: AccountBook,
+                         overrides: [String: Category]) -> Category {
+        let base = Categorizer.categorize(t.counterparty, t.direction, t.kind, isTransfer: false, overrides: overrides)
+        if t.offsetOfId != nil { return .REFUND }
+        if OFFSET_KINDS.contains(t.kind) { return base }
+        let linked = t.transferPeerId != nil
+        if book.isEmpty { return linked ? .TRANSFER : base }
+
+        let ownMine = book.isMine(t.accountLast4) || t.accountLast4 == nil
+        let ownType = book.rootType(t.accountLast4)
+        // The other side: the linked transaction's account, else an account named in the text.
+        var target: Account? = nil
+        var peerIsSomeoneElse = false
+        if let p = peer {
+            if book.isNotMine(p.accountLast4) || !ownMine { peerIsSomeoneElse = true }
+            else { target = book.root(p.accountLast4) }
+        } else if ownMine && PAIR_KINDS.contains(t.kind) {
+            let texts = records.map(\.raw) + records.compactMap(\.counterparty)
+            target = namedAccount(texts, own: t.accountLast4, book: book)
+        }
+        let isSelf = PAIR_KINDS.contains(t.kind) && ownMine &&
+            (records.contains { book.isSelf($0.counterparty) } || book.isSelf(t.counterparty))
+        if peerIsSomeoneElse { return base }
+
+        switch t.direction {
+        case .DEBIT:
+            let fromCard = ownType == .CREDIT_CARD || (t.channel == .CARD && peer == nil)
+            if let tt = target?.type, !fromCard {
+                switch tt {
+                case .CREDIT_CARD: return .CARD_BILL
+                case .LOAN: return .EMI
+                case .WALLET, .MEAL_CARD: return .WALLET
+                default: return .TRANSFER
+                }
+            }
+            if linked { return .TRANSFER }
+            if isSelf && !fromCard { return .TRANSFER }
+            if ownType == .MEAL_CARD && base == .OTHER { return .FOOD }
+            return base
+        case .CREDIT:
+            switch ownType {
+            case .CREDIT_CARD?:
+                // The card's own "payment received" is not income.
+                if base == .INCOME || linked || target != nil { return .CARD_BILL }
+            case .LOAN?:
+                if base == .INCOME || linked || target != nil { return .EMI }
+            case .MEAL_CARD?:
+                // Employer loads are a benefit, not income.
+                if base == .INCOME { return linked || target != nil ? .TRANSFER : .WALLET }
+            default: break
+            }
+            if linked || target != nil || isSelf { return .TRANSFER }
+            return base
+        }
+    }
+
+    // MARK: transfer pairs
+
+    /// One side of a possible transfer, as the pairing rule needs it.
+    struct Side {
+        let id: Int64
+        let amountPaise: Int64
+        let direction: Direction
+        let kind: Kind
+        let channel: Channel
+        let accountLast4: String?
+        let timestamp: Int64
+        let timeKnown: Bool
+        let statement: Bool
+        var linked = false
+        var locked = false
+        var excludedOffset = false
+
+        init(_ t: TxnEntity, statement: Bool) {
+            id = t.id; amountPaise = t.amountPaise; direction = t.direction; kind = t.kind; channel = t.channel
+            accountLast4 = t.accountLast4; timestamp = t.timestamp; timeKnown = t.timeKnown; self.statement = statement
+            linked = t.transferPeerId != nil; locked = t.categoryLocked; excludedOffset = t.offsetOfId != nil
+        }
+
+        init(id: Int64, _ c: Matcher.Candidate) {
+            self.id = id; amountPaise = c.amountPaise; direction = c.direction; kind = c.kind
+            channel = c.records.map(\.channel).first { $0 != .OTHER } ?? .OTHER
+            accountLast4 = c.records.compactMap(\.accountLast4).first
+            timestamp = c.timestamp; timeKnown = c.records.contains(where: \.timeKnown); statement = c.sources.contains(.STATEMENT)
+            linked = c.linked
+        }
+
+        init(_ r: ParsedRecord) {
+            id = 0; amountPaise = r.amountPaise; direction = r.direction; kind = r.kind; channel = r.channel
+            accountLast4 = r.accountLast4; timestamp = r.timestamp; timeKnown = r.timeKnown; statement = r.source == .STATEMENT
+        }
+    }
+
+    static let CARD_PAYMENT_WINDOW_MS: Int64 = 3 * 86_400_000
+
+    /// A debit on one of your accounts and a credit of the same amount on another of them, close
+    /// enough in time to be the same money: live messages within the live window, statement rows
+    /// the same or next day, a credit card's payment credit within 3 days.
+    static func canPair(debit d: Side, credit c: Side, book: AccountBook, zone: TimeZone) -> Bool {
+        guard d.direction == .DEBIT, c.direction == .CREDIT, d.amountPaise == c.amountPaise else { return false }
+        guard !d.linked, !c.linked, !d.locked, !c.locked, !d.excludedOffset, !c.excludedOffset else { return false }
+        guard PAIR_KINDS.contains(d.kind), [.PAYMENT, .BILL_PAYMENT].contains(c.kind) else { return false }
+        guard let da = d.accountLast4, let ca = c.accountLast4, book.isMine(da), book.isMine(ca), !book.same(da, ca) else { return false }
+        // A card purchase isn't a transfer, and a credit card pays nothing into your other accounts.
+        guard d.channel != .CARD, let dt = book.rootType(da), dt != .CREDIT_CARD, dt != .LOAN else { return false }
+        guard let ct = book.rootType(ca), ct != .MEAL_CARD, ct != .DEBIT_CARD, !(ct == .OTHER && !(book.root(ca)?.typeSetByUser ?? false)) else { return false }
+        if ct == .CREDIT_CARD { return abs(d.timestamp - c.timestamp) <= CARD_PAYMENT_WINDOW_MS }
+        if d.statement || c.statement || !d.timeKnown || !c.timeKnown {
+            return abs(Matcher.dayOf(d.timestamp, zone) - Matcher.dayOf(c.timestamp, zone)) <= 1
+        }
+        return abs(d.timestamp - c.timestamp) <= Matcher.LIVE_WINDOW_MS
+    }
+
+    /// Pairs to link among `scope` (and their same-amount neighbours). A side with two possible
+    /// partners is left alone: ambiguous pairs are never linked automatically. `blocked`: pairs
+    /// the user said were not a transfer.
+    static func pairs(scope: [Int64], sides: (Int64) -> Side?, neighbours: (Int64) -> [Int64],
+                      blocked: Set<PairKey>, book: AccountBook, zone: TimeZone) -> [(debit: Int64, credit: Int64)] {
+        var out: [(Int64, Int64)] = []
+        var used = Set<Int64>()
+        func partners(_ s: Side) -> [Side] {
+            neighbours(s.id).compactMap(sides).filter { o in
+                o.id != s.id && !blocked.contains(PairKey(s.id, o.id)) &&
+                    (s.direction == .DEBIT ? canPair(debit: s, credit: o, book: book, zone: zone) : canPair(debit: o, credit: s, book: book, zone: zone))
+            }
+        }
+        for id in scope.sorted() where !used.contains(id) {
+            guard let s = sides(id) else { continue }
+            let ps = partners(s).filter { !used.contains($0.id) }
+            guard ps.count == 1, let o = ps.first else { continue }
+            let back = partners(o).filter { !used.contains($0.id) }
+            guard back.count == 1, back[0].id == s.id else { continue }
+            let (d, c) = s.direction == .DEBIT ? (s.id, o.id) : (o.id, s.id)
+            out.append((d, c)); used.insert(d); used.insert(c)
+        }
+        return out
+    }
+
+    /// Unordered pair of transaction ids.
+    struct PairKey: Hashable {
+        let a: Int64, b: Int64
+        init(_ x: Int64, _ y: Int64) { a = min(x, y); b = max(x, y) }
+    }
+
+    // MARK: self ID suggestions
+
+    /// Names / VPAs that show up on both sides of transfers between two of your accounts within
+    /// 10 minutes (the payee of the debit and the payer of the credit). Not saved until confirmed.
+    static func suggestSelfIds(txns: [TxnEntity], records: (Int64) -> [ParsedRecord], book: AccountBook) -> [SelfId] {
+        var out: [String: SelfId] = [:]
+        let have = Set(book.selfIds.map(\.value))
+        let byAmount = Dictionary(grouping: txns.filter { book.isMine($0.accountLast4) }) { $0.amountPaise }
+        for (_, list) in byAmount where list.count > 1 {
+            for d in list where d.direction == .DEBIT {
+                for c in list where c.direction == .CREDIT && abs(c.timestamp - d.timestamp) <= Matcher.LIVE_WINDOW_MS {
+                    guard let da = d.accountLast4, let ca = c.accountLast4, !book.same(da, ca), book.isMine(da), book.isMine(ca) else { continue }
+                    let dn = records(d.id).compactMap(\.counterparty) + [d.counterparty].compactMap { $0 }
+                    let cn = records(c.id).compactMap(\.counterparty) + [c.counterparty].compactMap { $0 }
+                    for n in dn + cn where n.contains("@") {
+                        if let s = SelfId.make(n, kind: .VPA), !have.contains(s.value) { out[s.value] = s }
+                    }
+                    for a in dn where !a.contains("@") {
+                        guard cn.contains(where: { !$0.contains("@") && Similarity.merchant(a, $0) >= 0.8 }) else { continue }
+                        if let s = SelfId.make(a, kind: .NAME), !have.contains(s.value) { out[s.value] = s }
+                    }
+                }
+            }
+        }
+        return out.values.sorted { $0.value < $1.value }
+    }
+
+    // MARK: statement import
+
+    private static let STATEMENT_ACCOUNT = [
+        Rx(#"\b(?:a/?c|acct|account)\s*(?:no\.?|number|num|#)?\s*[:\-.]?\s*[x*\d\s\-]*?[x*]+\s?(\d{3,6})\b"#, ignoreCase: true),
+        Rx(#"\b(?:a/?c|acct|account)\s*(?:no\.?|number|num|#)\s*[:\-.]?\s*(?:\.{2,}|…)?\s*(\d{6,20})\b"#, ignoreCase: true),
+        Rx(#"[x*]{4,}\s?(\d{4})\b"#, ignoreCase: true),
+    ]
+
+    /// Account number ending printed on a statement ("XXXXXXXX1234", "A/c No: …1234",
+    /// "Account Number: 50100012341234"), last four digits.
+    static func statementLast4(_ text: String) -> String? {
+        let head = String(text.prefix(4000))
+        for re in STATEMENT_ACCOUNT {
+            if let m = re.find(head) { return String(m.g(1).suffix(4)) }
+        }
+        return nil
+    }
+
+    /// Accounts offered when importing a statement: yours, not credit cards.
+    static func statementChoices(_ book: AccountBook) -> [Account] {
+        book.accounts.values.filter { $0.mine && $0.type != .CREDIT_CARD && $0.type != .DEBIT_CARD && $0.linkedTo == nil }
+            .sorted { ($0.nickname == nil ? 1 : 0, $0.bank, $0.last4) < ($1.nickname == nil ? 1 : 0, $1.bank, $1.last4) }
+    }
+
+    /// The choice to preselect for a statement's text.
+    static func preselect(_ text: String, choices: [Account]) -> Account? {
+        guard let l4 = statementLast4(text) else { return nil }
+        return choices.first { AccountBook.suffixEqual($0.last4, l4) }
+    }
+}

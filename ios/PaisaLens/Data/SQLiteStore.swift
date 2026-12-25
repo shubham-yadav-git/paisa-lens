@@ -14,12 +14,12 @@ final class SQLiteStore {
     let url: URL
 
     /// Every table, cleared by `clearAll`. All but the column tables are (id, json) tables.
-    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes"]
-    private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes"]
+    static let tables = ["txn", "record", "review", "unparsed", "kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids"]
+    private static let columnTables: Set<String> = ["kv", "card_events", "dismissals", "deleted_hashes", "accounts", "self_ids"]
 
     /// PRAGMA user_version. 0: the original tables. 1: + card_events (money-assistant spec).
-    /// 2: + dismissals, deleted_hashes (dismiss-delete spec).
-    static let schemaVersion: Int32 = 2
+    /// 2: + dismissals, deleted_hashes (dismiss-delete spec). 3: + accounts, self_ids (my-accounts spec).
+    static let schemaVersion: Int32 = 3
 
     init(url: URL) throws {
         self.url = url
@@ -68,6 +68,21 @@ final class SQLiteStore {
                         createdAt INTEGER NOT NULL)
                     """)
                 try exec("CREATE TABLE IF NOT EXISTS deleted_hashes (rawHash TEXT PRIMARY KEY NOT NULL, deletedAt INTEGER NOT NULL)")
+            }
+            if v < 3 {
+                try exec("""
+                    CREATE TABLE IF NOT EXISTS accounts (
+                        "key" TEXT PRIMARY KEY NOT NULL,
+                        last4 TEXT NOT NULL,
+                        bank TEXT,
+                        type TEXT,
+                        nickname TEXT,
+                        mine INTEGER NOT NULL DEFAULT 1,
+                        linkedTo TEXT,
+                        manual INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL)
+                    """)
+                try exec("CREATE TABLE IF NOT EXISTS self_ids (value TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, createdAt INTEGER NOT NULL)")
             }
             try exec("PRAGMA user_version = \(Self.schemaVersion)")
         }
@@ -233,6 +248,77 @@ final class SQLiteStore {
         var out: [String: Int64] = [:]
         while sqlite3_step(st) == SQLITE_ROW {
             if let h = sqlite3_column_text(st, 0) { out[String(cString: h)] = sqlite3_column_int64(st, 1) }
+        }
+        return out
+    }
+
+    // MARK: accounts, self_ids
+
+    private func bindText(_ st: OpaquePointer, _ i: Int32, _ v: String?) {
+        if let v { sqlite3_bind_text(st, i, v, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(st, i) }
+    }
+
+    func putAccount(_ a: AccountRow) throws {
+        let st = try prepare("INSERT OR REPLACE INTO accounts (\"key\", last4, bank, type, nickname, mine, linkedTo, manual, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, a.key)
+        bindText(st, 2, a.last4)
+        bindText(st, 3, a.bank)
+        bindText(st, 4, a.type?.rawValue)
+        bindText(st, 5, a.nickname)
+        sqlite3_bind_int(st, 6, a.mine ? 1 : 0)
+        bindText(st, 7, a.linkedTo)
+        sqlite3_bind_int(st, 8, a.manual ? 1 : 0)
+        sqlite3_bind_int64(st, 9, a.createdAt)
+        try step(st)
+    }
+
+    func deleteAccount(_ key: String) throws {
+        let st = try prepare("DELETE FROM accounts WHERE \"key\" = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, key)
+        try step(st)
+    }
+
+    func allAccounts() throws -> [AccountRow] {
+        let st = try prepare("SELECT \"key\", last4, bank, type, nickname, mine, linkedTo, manual, createdAt FROM accounts ORDER BY createdAt, \"key\"")
+        defer { sqlite3_finalize(st) }
+        func text(_ i: Int32) -> String? { sqlite3_column_type(st, i) == SQLITE_NULL ? nil : sqlite3_column_text(st, i).map { String(cString: $0) } }
+        var out: [AccountRow] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            guard let key = text(0), let l4 = text(1) else { continue }
+            // A type from a newer app version reads as "not set" (the guess), not fatal.
+            out.append(AccountRow(key: key, last4: l4, bank: text(2), type: text(3).flatMap(AccountType.init(rawValue:)), nickname: text(4),
+                                  mine: sqlite3_column_int(st, 5) != 0, linkedTo: text(6), manual: sqlite3_column_int(st, 7) != 0,
+                                  createdAt: sqlite3_column_int64(st, 8)))
+        }
+        return out
+    }
+
+    func putSelfId(_ x: SelfId) throws {
+        let st = try prepare("INSERT OR REPLACE INTO self_ids (value, kind, createdAt) VALUES (?, ?, ?)")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, x.value)
+        bindText(st, 2, x.kind.rawValue)
+        sqlite3_bind_int64(st, 3, x.createdAt)
+        try step(st)
+    }
+
+    func deleteSelfId(_ value: String) throws {
+        let st = try prepare("DELETE FROM self_ids WHERE value = ?")
+        defer { sqlite3_finalize(st) }
+        bindText(st, 1, value)
+        try step(st)
+    }
+
+    func allSelfIds() throws -> [SelfId] {
+        let st = try prepare("SELECT value, kind, createdAt FROM self_ids ORDER BY createdAt, value")
+        defer { sqlite3_finalize(st) }
+        var out: [SelfId] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            let v = sqlite3_column_text(st, 0).map { String(cString: $0) } ?? ""
+            guard !v.isEmpty, let k = SelfIdKind(rawValue: sqlite3_column_text(st, 1).map { String(cString: $0) } ?? "") else { continue }
+            out.append(SelfId(value: v, kind: k, createdAt: sqlite3_column_int64(st, 2)))
         }
         return out
     }

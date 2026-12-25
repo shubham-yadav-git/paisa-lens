@@ -73,9 +73,15 @@ enum Backup {
             ["k": d.key, "kind": d.kind.rawValue, "u": n(d.untilEpochDay), "t": d.createdAt]
         }
         let deleted: [[String: Any]] = s.deletedHashes.sorted { $0.key < $1.key }.map { ["h": $0.key, "t": $0.value] }
+        // My accounts (my-accounts spec): same keys on Android; absent → empty.
+        let accounts: [[String: Any]] = s.accounts.map { a in
+            ["k": a.key, "l4": a.last4, "b": n(a.bank), "ty": n(a.type?.rawValue), "n": n(a.nickname), "m": a.mine ? 1 : 0,
+             "ln": n(a.linkedTo), "man": a.manual ? 1 : 0, "t": a.createdAt]
+        }
+        let selfIds: [[String: Any]] = s.selfIds.map { ["v": $0.value, "kind": $0.kind.rawValue, "t": $0.createdAt] }
         let root: [String: Any] = [
             "version": 1, "txns": txns, "records": recs, "cardEvents": cards,
-            "dismissals": dismissals, "deletedHashes": deleted,
+            "dismissals": dismissals, "deletedHashes": deleted, "accounts": accounts, "selfIds": selfIds,
             "overrides": s.overrides.sorted { $0.key < $1.key }.map { ["k": $0.key, "c": $0.value.rawValue] },
             "budgets": s.budgets.sorted { $0.key < $1.key }.map { ["k": $0.key, "p": $0.value] },
         ]
@@ -124,8 +130,19 @@ enum Backup {
         }
         var deleted: [String: Int64] = [:]
         for o in objs("deletedHashes") { if let h = str(o, "h") { deleted[h] = i64(o, "t") ?? 0 } }
+        let accounts = objs("accounts").compactMap { o -> AccountRow? in
+            guard let k = str(o, "k"), let l4 = str(o, "l4") else { return nil }
+            // m / man may be 1/0 or true/false.
+            return AccountRow(key: k, last4: l4, bank: str(o, "b"), type: str(o, "ty").flatMap(AccountType.init(rawValue:)), nickname: str(o, "n"),
+                              mine: o["m"] == nil || o["m"] is NSNull ? true : bool(o, "m"), linkedTo: str(o, "ln"), manual: bool(o, "man"),
+                              createdAt: i64(o, "t") ?? 0)
+        }
+        let selfIds = objs("selfIds").compactMap { o -> SelfId? in
+            guard let v = str(o, "v"), let k = SelfIdKind(rawValue: str(o, "kind") ?? "") else { return nil }
+            return SelfId.make(v, kind: k, now: i64(o, "t") ?? 0)
+        }
         return Repository.Snapshot(txns: txns, records: recs, overrides: overrides, budgets: budgets, cardEvents: cards,
-                                   dismissals: dismissals, deletedHashes: deleted)
+                                   dismissals: dismissals, deletedHashes: deleted, accounts: accounts, selfIds: selfIds)
     }
 
     @MainActor

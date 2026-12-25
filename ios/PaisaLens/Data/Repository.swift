@@ -22,6 +22,10 @@ final class Repository: ObservableObject {
     private(set) var dismissals: [String: Dismissal] = [:]
     /// Tombstones: rawHash of every deleted record → deletedAt. Ingest skips these.
     private(set) var deletedHashes: [String: Int64] = [:]
+    /// Accounts the user edited or added, by key ("acct:<last4>"). Auto-detected ones aren't stored.
+    private(set) var accountRows: [String: AccountRow] = [:]
+    /// The user's own names and UPI IDs, by value.
+    private(set) var selfIds: [String: SelfId] = [:]
 
     private var store: SQLiteStore?
     let zone: TimeZone
@@ -46,6 +50,9 @@ final class Repository: ObservableObject {
         budgets = try s.value("budgets", as: [String: Int64].self) ?? [:]
         cardEvents = Dictionary(uniqueKeysWithValues: try s.allCardEvents().map { ($0.id, $0) })
         deletedHashes = try s.allDeletedHashes()
+        accountRows = Dictionary(uniqueKeysWithValues: try s.allAccounts().map { ($0.key, $0) })
+        selfIds = Dictionary(uniqueKeysWithValues: try s.allSelfIds().map { ($0.value, $0) })
+        bookCache = nil
         let today = EpochDay.from(ms: Clock.nowMs(), zone: zone)
         dismissals = [:]
         for d in try s.allDismissals() {
@@ -53,7 +60,14 @@ final class Repository: ObservableObject {
             if d.isActive(today: today) { dismissals[d.key] = d } else { try s.deleteDismissal(d.key) }
         }
         version += 1
+        // Data from before the account rules existed gets them applied once.
+        if (try s.value(Self.RULES_KEY, as: Int.self) ?? 0) < Self.RULES_VERSION {
+            write { _ = applyRulesLocked(scope: nil); dirtyRulesVersion = true }
+        }
     }
+
+    static let RULES_KEY = "accountRulesVersion"
+    static let RULES_VERSION = 1
 
     /// Called when protected data goes away (phone locked): drop the file handle, keep memory.
     func detachStore() { store?.close(); store = nil }
@@ -66,6 +80,8 @@ final class Repository: ObservableObject {
     private var deletedTxn = Set<Int64>()
     private var dirtyDismissal = Set<String>(), dirtyDeletedHash = Set<String>()
     private var dirtyKV = false
+    private var dirtyAccount = Set<String>(), dirtySelfId = Set<String>()
+    private var dirtyRulesVersion = false
     /// Ids handed out this session never go below these, so a deleted id isn't reused before Undo.
     private var txnFloor: Int64 = 0, recFloor: Int64 = 0, revFloor: Int64 = 0
     /// Bumped by restore and wipe; an undo token from before is void.
@@ -99,6 +115,8 @@ final class Repository: ObservableObject {
     private var txnIdsByAmount: [Int64: Set<Int64>] = [:]
     private var smsRecIdsByText: [String: Set<Int64>] = [:]
     private var maxTxnId: Int64 = 0, maxRecId: Int64 = 0, maxRevId: Int64 = 0
+    /// What records say about each last4 (auto-detected accounts), kept in step like the rest.
+    private(set) var accountStats: [String: AccountStats] = [:]
 
     private func indexTxn(_ t: TxnEntity) {
         txnIdsByAmount[t.amountPaise, default: []].insert(t.id)
@@ -114,6 +132,17 @@ final class Repository: ObservableObject {
         if let ref = r.p.ref { txnIdsByRecRef[ref, default: [:]][r.txnId, default: 0] += 1 }
         if r.p.source == .SMS { smsRecIdsByText[r.p.raw.collapseSpaces(), default: []].insert(r.id) }
         maxRecId = max(maxRecId, r.id)
+        observeAccount(r.p, sign: 1)
+    }
+    private func observeAccount(_ p: ParsedRecord, sign: Int) {
+        guard let l4 = p.accountLast4, !l4.isEmpty else { return }
+        var st = accountStats[l4] ?? AccountStats()
+        let before: AccountType? = st.records > 0 ? AccountBook.guess(st, creditCard: false) : nil
+        st.observe(p, sign: sign)
+        let after: AccountType? = st.records > 0 ? AccountBook.guess(st, creditCard: false) : nil
+        accountStats[l4] = st.records > 0 ? st : nil
+        // A new account or a changed type guess changes the rules; bank counts only change names.
+        if before != after { bookCache = nil }
     }
     private func unindexRec(_ r: RecordEntity) {
         recIdsByTxn[r.txnId]?.remove(r.id)
@@ -128,9 +157,11 @@ final class Repository: ObservableObject {
             smsRecIdsByText[k]?.remove(r.id)
             if smsRecIdsByText[k]?.isEmpty == true { smsRecIdsByText[k] = nil }
         }
+        observeAccount(r.p, sign: -1)
     }
     private func rebuildIndexes() {
         recIdsByTxn = [:]; recHashCount = [:]; txnIdsByRecRef = [:]; txnIdsByAmount = [:]; smsRecIdsByText = [:]
+        accountStats = [:]; bookCache = nil
         maxTxnId = 0; maxRecId = 0; maxRevId = reviews.keys.max() ?? 0
         for t in txns.values { indexTxn(t) }
         for r in records.values { indexRec(r) }
@@ -142,7 +173,9 @@ final class Repository: ObservableObject {
         var byTxn: [Int64: Set<Int64>] = [:], hashes: [String: Int] = [:], byAmount: [Int64: Set<Int64>] = [:]
         for r in records.values { byTxn[r.txnId, default: []].insert(r.id); hashes[r.p.rawHash, default: 0] += 1 }
         for t in txns.values { byAmount[t.amountPaise, default: []].insert(t.id) }
-        return byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount
+        var stats: [String: AccountStats] = [:]
+        for r in records.values { if let l = r.p.accountLast4, !l.isEmpty { stats[l, default: AccountStats()].observe(r.p) } }
+        return byTxn == recIdsByTxn && hashes == recHashCount && byAmount == txnIdsByAmount && stats == accountStats
     }
     #endif
 
@@ -163,13 +196,18 @@ final class Repository: ObservableObject {
                     for k in dirtyDismissal { if let d = dismissals[k] { try s.putDismissal(d) } else { try s.deleteDismissal(k) } }
                     for h in dirtyDeletedHash { if let t = deletedHashes[h] { try s.putDeletedHash(h, deletedAt: t) } else { try s.deleteDeletedHash(h) } }
                     if dirtyKV { try s.setValue("overrides", overrides); try s.setValue("budgets", budgets) }
+                    for k in dirtyAccount { if let a = accountRows[k] { try s.putAccount(a) } else { try s.deleteAccount(k) } }
+                    for v in dirtySelfId { if let x = selfIds[v] { try s.putSelfId(x) } else { try s.deleteSelfId(v) } }
+                    if dirtyRulesVersion { try s.setValue(Self.RULES_KEY, Self.RULES_VERSION) }
                 }
             } catch {
                 NSLog("PaisaLens: write failed: \(error.localizedDescription)")
             }
         }
         dirtyTxn = []; dirtyRec = []; dirtyRev = []; dirtyUnp = []; dirtyCard = []; deletedTxn = []; dirtyKV = false
-        dirtyDismissal = []; dirtyDeletedHash = []
+        dirtyDismissal = []; dirtyDeletedHash = []; dirtyAccount = []; dirtySelfId = []; dirtyRulesVersion = false
+        // Names (most frequent bank) may have changed; the book is rebuilt on next use.
+        bookCache = nil
         version += 1
         return result
     }
@@ -195,7 +233,14 @@ final class Repository: ObservableObject {
     }
 
     var allTxns: [TxnEntity] { cached("allTxns") { txns.values.sorted { $0.timestamp != $1.timestamp ? $0.timestamp > $1.timestamp : $0.id > $1.id } } }
-    var views: [TxnView] { cached("views") { allTxns.map { $0.toView() } } }
+    /// Analysis rows. "Not mine" accounts' transactions are marked (left out of every total) and
+    /// each row carries its account's display name.
+    var views: [TxnView] {
+        cached("views") {
+            let b = book
+            return allTxns.map { $0.toView(book: b) }
+        }
+    }
     func records(of txnId: Int64) -> [RecordEntity] {
         (recIdsByTxn[txnId] ?? []).compactMap { records[$0] }.sorted { $0.p.timestamp != $1.p.timestamp ? $0.p.timestamp < $1.p.timestamp : $0.id < $1.id }
     }
@@ -207,7 +252,13 @@ final class Repository: ObservableObject {
     // MARK: ingest
 
     @discardableResult
-    func ingest(_ record: ParsedRecord) -> Outcome { write { ingestLocked(record) } }
+    func ingest(_ record: ParsedRecord) -> Outcome {
+        write {
+            let o = ingestLocked(record)
+            _ = applyRulesLocked(scope: Array(dirtyTxn))
+            return o
+        }
+    }
 
     @discardableResult
     func ingestAll(_ list: [ParsedRecord]) -> [Outcome: Int] {
@@ -217,6 +268,7 @@ final class Repository: ObservableObject {
             for r in list.enumerated().sorted(by: { $0.element.timestamp != $1.element.timestamp ? $0.element.timestamp < $1.element.timestamp : $0.offset < $1.offset }) {
                 counts[ingestLocked(r.element), default: 0] += 1
             }
+            _ = applyRulesLocked(scope: Array(dirtyTxn))
             return counts
         }
     }
@@ -256,9 +308,10 @@ final class Repository: ObservableObject {
         let cands = ids.sorted().compactMap { id -> Matcher.Candidate? in
             guard let t = txns[id] else { return nil }
             return Matcher.Candidate(txnId: t.id, amountPaise: t.amountPaise, direction: t.direction, kind: t.kind,
-                                     timestamp: t.timestamp, records: records(of: t.id).map { $0.p })
+                                     timestamp: t.timestamp, records: records(of: t.id).map { $0.p },
+                                     linked: t.transferPeerId != nil || t.categoryLocked || t.offsetOfId != nil)
         }
-        switch Matcher.decide(record, cands, zone: zone) {
+        switch Matcher.decide(record, cands, zone: zone, book: book) {
         case .duplicate: return .DUPLICATE
         case .new: _ = newTxn(record); return .ADDED
         case .merge(let txnId, _):
@@ -270,10 +323,7 @@ final class Repository: ObservableObject {
             guard let other = txns[otherId], let mine = txns[id] else { return .ADDED }
             switch type {
             case .TRANSFER:
-                var m = mine, o = other
-                m.transferPeerId = o.id; if !m.categoryLocked { m.category = .TRANSFER }
-                o.transferPeerId = m.id; if !o.categoryLocked { o.category = .TRANSFER }
-                putTxn(m); putTxn(o)
+                link(mine.id, other.id)
             case .OFFSET:
                 var (credit, debit) = mine.direction == .CREDIT ? (mine, other) : (other, mine)
                 credit.offsetOfId = debit.id
@@ -292,10 +342,11 @@ final class Repository: ObservableObject {
 
     private func newTxn(_ r: ParsedRecord) -> Int64 {
         let id = max(maxTxnId, txnFloor) + 1
-        putTxn(TxnEntity(id: id, amountPaise: r.amountPaise, direction: r.direction, kind: r.kind, channel: r.channel,
-                         timestamp: r.timestamp, counterparty: r.counterparty,
-                         category: Categorizer.categorize(r.counterparty, r.direction, r.kind, overrides: overrides),
-                         accountLast4: r.accountLast4, ref: r.ref.map(Matcher.normRef), timeKnown: r.timeKnown))
+        var t = TxnEntity(id: id, amountPaise: r.amountPaise, direction: r.direction, kind: r.kind, channel: r.channel,
+                          timestamp: r.timestamp, counterparty: r.counterparty, category: .OTHER,
+                          accountLast4: r.accountLast4, ref: r.ref.map(Matcher.normRef), timeKnown: r.timeKnown)
+        t.category = AccountRules.category(t, records: [r], peer: nil, book: book, overrides: overrides)
+        putTxn(t)
         putRec(.from(id: max(maxRecId, recFloor) + 1, txnId: id, r))
         return id
     }
@@ -316,9 +367,161 @@ final class Repository: ObservableObject {
         t.channel = recs.map(\.channel).first { $0 != .OTHER } ?? .OTHER
         t.accountLast4 = recs.compactMap(\.accountLast4).first
         t.ref = recs.compactMap(\.ref).first
-        if !t.categoryLocked { t.category = Categorizer.categorize(name, t.direction, kind, isTransfer: t.transferPeerId != nil, overrides: overrides) }
+        if !t.categoryLocked { t.category = autoCategory(t, recs) }
         putTxn(t)
     }
+
+    // MARK: account rules (docs/specs/my-accounts.md §5)
+
+    private var bookCache: AccountBook?
+
+    /// The user's accounts and self IDs as the rules see them. Rebuilt only when accounts, self IDs,
+    /// card events or the set of seen accounts change, so ingest never rescans the history.
+    var book: AccountBook {
+        if let b = bookCache { return b }
+        var cards: [String: String] = [:]
+        for e in cardEvents.values.sorted(by: { $0.timestamp < $1.timestamp }) where e.issuer != CardAlerts.UNKNOWN_ISSUER || cards[e.cardLast4] == nil {
+            cards[e.cardLast4] = e.issuer
+        }
+        let b = AccountBook(stats: accountStats, cards: cards, rows: Array(accountRows.values), selfIds: Array(selfIds.values))
+        bookCache = b
+        return b
+    }
+
+    /// The category the rules give an unlocked transaction.
+    private func autoCategory(_ t: TxnEntity, _ recs: [ParsedRecord]? = nil) -> Category {
+        AccountRules.category(t, records: recs ?? records(of: t.id).map(\.p), peer: t.transferPeerId.flatMap { txns[$0] },
+                              book: book, overrides: overrides)
+    }
+
+    /// Links two transactions as the two sides of one transfer and categorises both.
+    private func link(_ a: Int64, _ b: Int64) {
+        guard a != b, var x = txns[a], var y = txns[b] else { return }
+        x.transferPeerId = y.id; y.transferPeerId = x.id
+        putTxn(x); putTxn(y)
+        for id in [a, b] { if var t = txns[id], !t.categoryLocked { t.category = autoCategory(t); putTxn(t) } }
+    }
+
+    /// Links own-account transfers and re-derives categories for `scope` (nil = everything) and
+    /// whatever they pair with. Never touches locked categories, notes, exclusions or deletions.
+    /// Returns the ids whose stored transaction changed.
+    @discardableResult
+    private func applyRulesLocked(scope: [Int64]?) -> Set<Int64> {
+        let b = book
+        let ids = scope ?? Array(txns.keys)
+        if ids.isEmpty { return [] }
+        let before = Dictionary(uniqueKeysWithValues: ids.compactMap { id in txns[id].map { (id, $0) } })
+        var changed = Set<Int64>()
+        if !b.accounts.isEmpty {
+            var sideCache: [Int64: AccountRules.Side] = [:]
+            func side(_ id: Int64) -> AccountRules.Side? {
+                if let s = sideCache[id] { return s }
+                guard let t = txns[id] else { return nil }
+                let s = AccountRules.Side(t, statement: (recIdsByTxn[id] ?? []).contains { records[$0]?.p.source == .STATEMENT })
+                sideCache[id] = s
+                return s
+            }
+            // The user answered "No, keep both" (or merged) for these: never link them.
+            let blocked = Set(reviews.values.filter(\.resolved).map { AccountRules.PairKey($0.txnId, $0.otherTxnId) })
+            let pairs = AccountRules.pairs(scope: ids, sides: side, neighbours: { id in Array(self.txns[id].flatMap { self.txnIdsByAmount[$0.amountPaise] } ?? []) },
+                                           blocked: blocked, book: b, zone: zone)
+            for (d, c) in pairs {
+                link(d, c)
+                changed.insert(d); changed.insert(c)
+                // A suggestion for this pair is answered.
+                for var rv in reviews.values where !rv.resolved && AccountRules.PairKey(rv.txnId, rv.otherTxnId) == AccountRules.PairKey(d, c) {
+                    rv.resolved = true; putRev(rv)
+                }
+            }
+        }
+        var all = Set(ids)
+        for id in ids { if let p = txns[id]?.transferPeerId { all.insert(p) } }
+        all.formUnion(changed)
+        for id in all.sorted() {
+            guard var t = txns[id], !t.categoryLocked else { continue }
+            let c = autoCategory(t)
+            if c != t.category { t.category = c; putTxn(t); changed.insert(id) }
+        }
+        return Set(changed.filter { before[$0] != txns[$0] || before[$0] == nil })
+    }
+
+    /// Re-evaluates every transaction (accounts or self IDs changed). Returns how many changed.
+    @discardableResult
+    func recomputeAccountRules() -> Int { write { applyRulesLocked(scope: nil).count } }
+
+    /// How many transactions an account change touched: stored changes plus "not mine" flips.
+    private func notMineFlips(_ old: AccountBook, _ new: AccountBook) -> Set<Int64> {
+        Set(txns.values.filter { old.isNotMine($0.accountLast4) != new.isNotMine($0.accountLast4) }.map(\.id))
+    }
+
+    /// Saves an edited or added account and applies the rules to existing data in one write.
+    /// Returns the number of transactions whose counting changed. Nickname / bank edits change none.
+    @discardableResult
+    func saveAccount(_ row: AccountRow) -> Int {
+        var r = row
+        r.nickname = r.nickname.flatMap { $0.trimmed.isEmpty ? nil : String($0.trimmed.prefix(AccountRow.NICKNAME_MAX)) }
+        if r.linkedTo == r.key { r.linkedTo = nil }
+        return write {
+            let old = book
+            accountRows[r.key] = r; dirtyAccount.insert(r.key); bookCache = nil
+            let new = book
+            if Self.sameRules(old, new) { return 0 }
+            return applyRulesLocked(scope: nil).union(notMineFlips(old, new)).count
+        }
+    }
+
+    /// Puts an account back as it was (Undo), or forgets the user's edits (`row` nil).
+    @discardableResult
+    func setAccountRow(_ key: String, _ row: AccountRow?) -> Int {
+        write {
+            let old = book
+            accountRows[key] = row; dirtyAccount.insert(key); bookCache = nil
+            let new = book
+            if Self.sameRules(old, new) { return 0 }
+            return applyRulesLocked(scope: nil).union(notMineFlips(old, new)).count
+        }
+    }
+
+    /// Only manual accounts without transactions can be deleted.
+    func canDeleteAccount(_ key: String) -> Bool {
+        guard let r = accountRows[key], r.manual else { return false }
+        return !txns.values.contains { book.account($0.accountLast4)?.key == key } && accountStats[r.last4] == nil
+    }
+
+    @discardableResult
+    func deleteAccount(_ key: String) -> Bool {
+        guard canDeleteAccount(key) else { return false }
+        setAccountRow(key, nil)
+        return true
+    }
+
+    /// Adds / removes one of the user's names or UPI IDs and re-categorises unlocked transactions.
+    @discardableResult
+    func addSelfId(_ id: SelfId) -> Int {
+        write {
+            selfIds[id.value] = id; dirtySelfId.insert(id.value); bookCache = nil
+            return applyRulesLocked(scope: nil).count
+        }
+    }
+
+    @discardableResult
+    func removeSelfId(_ value: String) -> Int {
+        write {
+            selfIds[value] = nil; dirtySelfId.insert(value); bookCache = nil
+            return applyRulesLocked(scope: nil).count
+        }
+    }
+
+    /// Whether two books count money the same way (names aside).
+    private static func sameRules(_ a: AccountBook, _ b: AccountBook) -> Bool {
+        func strip(_ x: AccountBook) -> [String: [String?]] {
+            x.accounts.mapValues { [$0.type.rawValue, $0.mine ? "1" : "0", $0.linkedTo, $0.typeSetByUser ? "u" : "g"] }
+        }
+        return strip(a) == strip(b) && a.selfIds.map(\.value) == b.selfIds.map(\.value)
+    }
+
+    /// True when the hash belongs to a stored or deleted record.
+    func knowsHash(_ h: String) -> Bool { recHashCount[h] != nil || deletedHashes[h] != nil }
 
     private func nameRank(_ source: Source, _ name: String) -> Int {
         let base: Int
@@ -337,7 +540,10 @@ final class Repository: ObservableObject {
                 let key = Similarity.key(name)
                 overrides[key] = category; dirtyKV = true
                 for other in txns.values where other.id != txnId && !other.categoryLocked && other.transferPeerId == nil && other.kind == .PAYMENT {
-                    if let cp = other.counterparty, Similarity.key(cp) == key { var o = other; o.category = category; putTxn(o) }
+                    // The rules apply the new override, unless an account rule decides (card bill, transfer, …).
+                    if let cp = other.counterparty, Similarity.key(cp) == key {
+                        var o = other; o.category = autoCategory(o); if o != other { putTxn(o) }
+                    }
                 }
             }
         }
@@ -354,10 +560,11 @@ final class Repository: ObservableObject {
             if records(of: old).count < 2 { return }
             let p = r.p
             let id = max(maxTxnId, txnFloor) + 1
-            putTxn(TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
-                             timestamp: p.timestamp, counterparty: p.counterparty,
-                             category: Categorizer.categorize(p.counterparty, p.direction, p.kind, overrides: overrides),
-                             accountLast4: p.accountLast4, ref: p.ref, timeKnown: p.timeKnown))
+            var nt = TxnEntity(id: id, amountPaise: p.amountPaise, direction: p.direction, kind: p.kind, channel: p.channel,
+                               timestamp: p.timestamp, counterparty: p.counterparty, category: .OTHER,
+                               accountLast4: p.accountLast4, ref: p.ref, timeKnown: p.timeKnown)
+            nt.category = AccountRules.category(nt, records: [p], peer: nil, book: book, overrides: overrides)
+            putTxn(nt)
             var moved = r; moved.txnId = id; putRec(moved)
             refresh(old)
         }
@@ -368,9 +575,10 @@ final class Repository: ObservableObject {
             guard var review = reviews[reviewId] else { return }
             if accept, var a = txns[review.otherTxnId], var b = txns[review.txnId] {
                 if review.asTransfer {
-                    a.transferPeerId = b.id; a.category = .TRANSFER
-                    b.transferPeerId = a.id; b.category = .TRANSFER
+                    a.transferPeerId = b.id; b.transferPeerId = a.id
                     putTxn(a); putTxn(b)
+                    // The user confirmed a transfer; the account types say which kind (card bill, EMI, …).
+                    for id in [a.id, b.id] { if var t = txns[id] { t.category = autoCategory(t); putTxn(t) } }
                 } else {
                     for var r in records(of: b.id) { r.txnId = a.id; putRec(r) }
                     deleteTxn(b.id)
@@ -405,6 +613,7 @@ final class Repository: ObservableObject {
         if dup { return false }
         var c = e
         c.id = nextId(cardEvents)
+        if !cardEvents.values.contains(where: { $0.cardLast4 == c.cardLast4 }) { bookCache = nil }
         cardEvents[c.id] = c
         dirtyCard.insert(c.id)
         return true
@@ -492,8 +701,8 @@ final class Repository: ObservableObject {
                 if peerGone {
                     u.transferPeerId = nil
                     // No longer a transfer: categorise it as a normal payment again.
-                    if !u.categoryLocked && u.category == .TRANSFER {
-                        u.category = Categorizer.categorize(u.counterparty, u.direction, u.kind, isTransfer: false, overrides: overrides)
+                    if !u.categoryLocked {
+                        u.category = AccountRules.category(u, records: records(of: u.id).map(\.p), peer: nil, book: book, overrides: overrides)
                     }
                 }
                 if offsetGone { u.offsetOfId = nil }
@@ -577,18 +786,22 @@ final class Repository: ObservableObject {
         var cardEvents: [CardEvent] = []
         var dismissals: [Dismissal] = []
         var deletedHashes: [String: Int64] = [:]
+        var accounts: [AccountRow] = []
+        var selfIds: [SelfId] = []
     }
 
     var snapshot: Snapshot {
         Snapshot(txns: txns.values.sorted { $0.id < $1.id }, records: records.values.sorted { $0.id < $1.id }, overrides: overrides, budgets: budgets,
                  cardEvents: cardEvents.values.sorted { $0.id < $1.id },
-                 dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes)
+                 dismissals: dismissals.values.sorted { $0.key < $1.key }, deletedHashes: deletedHashes,
+                 accounts: accountRows.values.sorted { $0.key < $1.key }, selfIds: selfIds.values.sorted { $0.value < $1.value })
     }
 
     /// Replaces all data (backup restore).
     func replaceAll(with s: Snapshot) throws {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; cardEvents = [:]; dismissals = [:]; deletedHashes = [:]
+        accountRows = [:]; selfIds = [:]
         rebuildIndexes()
         resetSession()
         write {
@@ -598,13 +811,19 @@ final class Repository: ObservableObject {
             for d in s.dismissals { dismissals[d.key] = d; dirtyDismissal.insert(d.key) }
             for (h, t) in s.deletedHashes { deletedHashes[h] = t; dirtyDeletedHash.insert(h) }
             overrides = s.overrides; budgets = s.budgets; dirtyKV = true
+            for a in s.accounts { accountRows[a.key] = a; dirtyAccount.insert(a.key) }
+            for x in s.selfIds { selfIds[x.value] = x; dirtySelfId.insert(x.value) }
+            bookCache = nil
+            // A backup from an app without the account rules (or from Android) gets them applied.
+            _ = applyRulesLocked(scope: nil)
+            dirtyRulesVersion = true
         }
     }
 
     func wipe() throws {
         try store?.clearAll()
         txns = [:]; records = [:]; reviews = [:]; unparsed = [:]; overrides = [:]; budgets = [:]; cardEvents = [:]
-        dismissals = [:]; deletedHashes = [:]
+        dismissals = [:]; deletedHashes = [:]; accountRows = [:]; selfIds = [:]
         rebuildIndexes()
         resetSession()
         version += 1
