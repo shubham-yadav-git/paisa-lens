@@ -10,7 +10,16 @@ import kotlinx.coroutines.sync.withLock
 interface TxRunner { suspend fun <R> run(block: suspend () -> R): R }
 
 /** All writes go through here so the matcher always sees a consistent database. */
-class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: () -> Long = System::currentTimeMillis) {
+class Repository(
+    val dao: TxnDao,
+    private val tx: TxRunner,
+    private val zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    private val merchants: MerchantAliases? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    /** The built-in alias table (the app's asset, loaded at start). */
+    private val aliases get() = merchants ?: MerchantAliases.shared
+
     constructor(db: AppDatabase) : this(db.txns(), object : TxRunner {
         override suspend fun <R> run(block: suspend () -> R): R = db.withTransaction { block() }
     })
@@ -75,18 +84,21 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         // A copy of a deleted payment from another source (statement row, email receipt).
         val (lo, hi) = DeletedPayments.range(record.amountPaise)
         val ghosts = dao.deletedKeysBetween(lo, hi).mapIndexedNotNull { i, k -> DeletedPayments.decode(k, -(i + 1L)) }
-        if (DeletedPayments.matches(record, ghosts)) return Outcome.DELETED
+        val pairs = pairEvidence()
+        if (DeletedPayments.matches(record, ghosts, zone, pairs.learned, aliases)) return Outcome.DELETED
         val window = 2 * 86_400_000L
         val near = dao.near(record.amountPaise, record.timestamp - window, record.timestamp + window)
         val byRef = record.ref?.let { dao.withRef(Matcher.normRef(it)) }.orEmpty()
-        val txns = (near + byRef).distinctBy { it.id }
+        val txns = (near + byRef).distinctBy { it.id }.sortedBy { it.id }
         val records = if (txns.isEmpty()) emptyMap() else dao.recordsFor(txns.map { it.id }).groupBy { it.txnId }
         // Reconciliation adjustments are bookkeeping, never the same payment as anything.
         val candidates = txns.filterNot { t -> records[t.id].orEmpty().let { r -> r.isNotEmpty() && r.all { it.source == Source.MANUAL && it.sender == Reconcile.ADJUSTMENT_SENDER } } }.map { t ->
             Matcher.Candidate(t.id, t.amountPaise, t.direction, t.kind, t.timestamp, records[t.id].orEmpty().map { it.toParsed() }, linked = t.transferPeerId != null)
         }
         val overrides = overrideMap()
-        return when (val d = Matcher.decide(record, candidates, book = book)) {
+        val nr = record.ref?.let(Matcher::normRef)?.takeIf { it.length >= 6 }
+        val evidence = evidenceFor(candidates.map { record to it }, pairs, book) { nr }
+        return when (val d = Matcher.decide(record, candidates, zone, book, evidence)) {
             Decision.Duplicate -> Outcome.DUPLICATE
             Decision.New -> { clearMarks(listOfNotNull(dao.get(newTxn(record, overrides, book))), book); Outcome.ADDED }
             is Decision.Merge -> {
@@ -223,32 +235,307 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             val before = dao.get(oldTxn)
             dao.moveRecord(recordId, id)
             refresh(oldTxn, o, book)
+            // The user split these: never ask (or merge) them again.
+            putResolvedReview(oldTxn, id)
             clearMarks(listOfNotNull(before, dao.get(id)), book)
         }
     }
 
     suspend fun resolveReview(review: ReviewEntity, accept: Boolean) = lock.withLock {
         tx.run {
-            if (accept) {
-                val a = dao.get(review.otherTxnId); val b = dao.get(review.txnId)
-                if (a != null && b != null) {
-                    val book = loadBook(); val o = overrideMap()
-                    if (review.asTransfer) {
-                        val a2 = a.copy(transferPeerId = b.id); val b2 = b.copy(transferPeerId = a.id)
-                        dao.update(a2.copy(category = if (a2.categoryLocked) a2.category else autoCategory(a2, dao.records(a2.id), o, book, b2)))
-                        dao.update(b2.copy(category = if (b2.categoryLocked) b2.category else autoCategory(b2, dao.records(b2.id), o, book, a2)))
-                    } else {
-                        dao.moveRecords(b.id, a.id)
-                        dao.delete(b.id)
-                        dao.resolveReviewsFor(b.id)
-                        refresh(a.id, o, book)
-                        clearMarks(listOfNotNull(a, b, dao.get(a.id)), book)
-                    }
+            val a = dao.get(review.otherTxnId); val b = dao.get(review.txnId)
+            if (accept && a != null && b != null) {
+                val book = loadBook(); val o = overrideMap()
+                if (review.asTransfer) {
+                    val a2 = a.copy(transferPeerId = b.id); val b2 = b.copy(transferPeerId = a.id)
+                    dao.update(a2.copy(category = if (a2.categoryLocked) a2.category else autoCategory(a2, dao.records(a2.id), o, book, b2)))
+                    dao.update(b2.copy(category = if (b2.categoryLocked) b2.category else autoCategory(b2, dao.records(b2.id), o, book, a2)))
+                } else {
+                    learn(a, b, same = true)
+                    mergeLocked(a.id, b.id, o, book)
                 }
+            } else if (!accept && !review.asTransfer && a != null && b != null) {
+                learn(a, b, same = false)
             }
             dao.resolveReview(review.id)
         }
     }
+
+    // ---- duplicates (docs/specs/smarter-duplicates.md) ----
+
+    private suspend fun candidate(t: TxnEntity, records: List<RecordEntity>? = null) = Matcher.Candidate(
+        t.id, t.amountPaise, t.direction, t.kind, t.timestamp, (records ?: dao.records(t.id)).map { it.toParsed() }, linked = t.transferPeerId != null,
+    )
+
+    private fun startOfDay(day: Long) = java.time.LocalDate.ofEpochDay(day).atStartOfDay(zone).toInstant().toEpochMilli()
+
+    /** Learned merchant pairs, same and different. */
+    private suspend fun pairEvidence(): DuplicateEvidence {
+        val all = dao.merchantPairs().map { it.toPair() }
+        return DuplicateEvidence(aliases, all.filter { it.same }.map { it.key }.toSet(), all.filter { !it.same }.associateBy { it.key })
+    }
+
+    /**
+     * What the matcher may consult for these record / candidate pairs. The balance chain and reversals
+     * need the database, so they are looked up here, only where the matcher will ask.
+     */
+    private suspend fun evidenceFor(pairs: List<Pair<ParsedRecord, Matcher.Candidate>>, learned: DuplicateEvidence, book: AccountBook,
+                                    normRef: (ParsedRecord) -> String?): DuplicateEvidence {
+        val chains = HashMap<Pair<String, Long>, BalanceVerdict>()
+        val reversed = HashSet<Pair<String, Long>>()
+        var accounts: List<String>? = null
+        for ((r, c) in pairs) {
+            if (!Matcher.mayBeSame(r, c, normRef(r), zone, book)) continue
+            var direct = BalanceEvidence.direct(r, c, book)
+            if (direct == BalanceVerdict.SAME && reversedBetween(r, c, book)) { reversed += r.rawHash to c.txnId; direct = BalanceVerdict.UNKNOWN }
+            if (direct == BalanceVerdict.UNKNOWN && r.accountLast4 != null) {
+                val known = accounts ?: dao.balanceAccounts().also { accounts = it }
+                if (known.isNotEmpty()) chains[r.rawHash to c.txnId] = balanceChain(r, c, book, known)
+            }
+        }
+        return DuplicateEvidence(learned.aliases, learned.learned, learned.different,
+            chain = { r, c -> chains[r.rawHash to c.txnId] ?: BalanceVerdict.UNKNOWN },
+            reversedBetween = { r, c -> (r.rawHash to c.txnId) in reversed })
+    }
+
+    /** The balances either side of a record and a candidate on one account: did it move once or twice? */
+    private suspend fun balanceChain(r: ParsedRecord, c: Matcher.Candidate, book: AccountBook, known: List<String>): BalanceVerdict {
+        val l4 = r.accountLast4 ?: return BalanceVerdict.UNKNOWN
+        if (c.accounts.isEmpty()) return BalanceVerdict.UNKNOWN
+        val keys = known.filter { book.same(it, l4) }
+        if (keys.isEmpty() || !c.accounts.all { book.same(it, l4) }) return BalanceVerdict.UNKNOWN
+        val pair = c.records + r
+        // Balances printed by the copies themselves are compared directly, not here.
+        var start = pair.minOf { it.timestamp }
+        var end = pair.maxOf { it.timestamp }
+        if (pair.any { !it.timeKnown }) {
+            start = startOfDay(dayOf(start))
+            end = startOfDay(dayOf(end) + 1) - 1
+        }
+        val before = dao.balanceBefore(keys, c.txnId, start) ?: return BalanceVerdict.UNKNOWN
+        val after = dao.balanceAfter(keys, c.txnId, end) ?: return BalanceVerdict.UNKNOWN
+        if (before.txnId == after.txnId) return BalanceVerdict.UNKNOWN
+        var otherNet = 0L
+        val endDays = listOf(dayOf(before.timestamp), dayOf(after.timestamp))
+        val unsure = dao.allReviews().filter { !it.resolved && !it.asTransfer }.flatMapTo(HashSet()) { listOf(it.txnId, it.otherTxnId) }
+        for (t in dao.txnsBetween(startOfDay(endDays[0]), startOfDay(endDays[1] + 1) - 1)) {
+            if (t.id == c.txnId || t.id == before.txnId || t.kind == Kind.FAILED) continue
+            val between = t.timestamp > before.timestamp && t.timestamp <= after.timestamp
+            // A day-only movement on an end day could be on either side of that balance.
+            val unplaced = !t.timeKnown && dayOf(t.timestamp) in endDays
+            if (!between && !unplaced) continue
+            // The record's own transaction (the scan compares stored ones) is not "another" movement.
+            if (t.amountPaise == r.amountPaise && t.direction == r.direction && dao.records(t.id).any { it.rawHash == r.rawHash }) continue
+            val acct = t.accountLast4
+            if (acct != null && !book.same(acct, l4)) continue
+            // Unplaced, possibly counted twice, or a movement with no account (it could be on this one): no conclusion.
+            if (unplaced || t.id in unsure || acct == null) return BalanceVerdict.UNKNOWN
+            otherNet += if (t.direction == Direction.CREDIT) t.amountPaise else -t.amountPaise
+        }
+        return BalanceEvidence.chain(before.balancePaise!!, after.balancePaise!!, otherNet, r.amountPaise, r.direction)
+    }
+
+    /** The same amount went back the other way between the two copies (debit, reversal, debit again). */
+    private suspend fun reversedBetween(r: ParsedRecord, c: Matcher.Candidate, book: AccountBook): Boolean {
+        val lo = minOf(r.timestamp, c.timestamp); val hi = maxOf(r.timestamp, c.timestamp)
+        val dayLo = dayOf(lo); val dayHi = dayOf(hi)
+        val exact = r.timeKnown && c.records.any { it.timeKnown }
+        return dao.near(r.amountPaise, startOfDay(dayLo), startOfDay(dayHi + 1) - 1).any { t ->
+            val a = r.accountLast4; val ta = t.accountLast4
+            when {
+                t.direction == r.direction || t.kind == Kind.FAILED -> false
+                a != null && ta != null && !book.same(a, ta) -> false
+                exact && t.timeKnown -> t.timestamp in lo..hi
+                else -> dayOf(t.timestamp) in dayLo..dayHi
+            }
+        }
+    }
+
+    /** Remembers the merchants of two transactions the user called the same payment, or not. */
+    private suspend fun learn(a: TxnEntity, b: TxnEntity, same: Boolean) {
+        suspend fun names(id: Long) = dao.records(id).mapNotNull { it.counterparty }.distinct().sorted()
+        val day = dayOf(b.timestamp)
+        val xs = names(a.id); val ys = names(b.id)
+        for (x in xs) for (y in ys) {
+            // A numbered name (a QR code, a terminal) loses its digits in the key and would stand for
+            // every such shop: never learned as "the same".
+            if (same && (MerchantAliases.hasNumber(x) || MerchantAliases.hasNumber(y))) continue
+            val k = aliases.pairKey(x, y) ?: continue
+            dao.putMerchantPair(MerchantAliasEntity(k.a, k.b, clock(), same, if (same) 0 else b.amountPaise, if (same) 0 else day))
+        }
+    }
+
+    private suspend fun putResolvedReview(a: Long, b: Long) {
+        dao.insertReview(ReviewEntity(txnId = b, otherTxnId = a, asTransfer = false, score = 0, resolved = true))
+    }
+
+    /** One payment: [gone]'s records move to [keep], with the note, category, exclusion and links that only [gone] had. */
+    private suspend fun mergeLocked(keep: Long, gone: Long, overrides: Map<String, Category>, book: AccountBook) {
+        if (keep == gone) return
+        val k = dao.get(keep) ?: return
+        val g = dao.get(gone) ?: return
+        dao.moveRecords(gone, keep)
+        var next = k.copy(note = k.note ?: g.note, excluded = k.excluded || g.excluded)
+        if (g.categoryLocked && !k.categoryLocked) next = next.copy(category = g.category, categoryLocked = true)
+        val peer = g.transferPeerId?.let { dao.get(it) }
+        if (next.transferPeerId == null && peer != null && peer.id != keep) {
+            next = next.copy(transferPeerId = peer.id)
+            dao.update(peer.copy(transferPeerId = keep))
+        } else if (peer != null && peer.id != keep && peer.transferPeerId == gone) {
+            val free = peer.copy(transferPeerId = null)
+            dao.update(free.copy(category = if (free.categoryLocked) free.category else autoCategory(free, dao.records(free.id), overrides, book)))
+        }
+        next = next.copy(offsetOfId = next.offsetOfId ?: g.offsetOfId.takeUnless { it == keep })
+        for (t in dao.linkedTo(listOf(gone))) if (t.offsetOfId == gone && t.id != keep) dao.update(t.copy(offsetOfId = keep))
+        dao.update(next)
+        dao.delete(gone)
+        dao.resolveReviewsFor(gone)
+        refresh(keep, overrides, book)
+        clearMarks(listOfNotNull(k, g, dao.get(keep)), book)
+        // Questions that can no longer be true (keep now has that feed already) are closed.
+        for (rv in dao.reviewsFor(listOf(keep))) {
+            if (rv.resolved || rv.asTransfer) continue
+            val o = dao.get(if (rv.txnId == keep) rv.otherTxnId else rv.txnId) ?: continue
+            val me = candidate(dao.get(keep) ?: return)
+            if (candidate(o).records.any { !Matcher.mayBeSame(it, me, it.ref?.let(Matcher::normRef), zone, book) }) dao.resolveReview(rv.id)
+        }
+    }
+
+    /** [found]: new questions. [merged]: merged because the balances prove it. */
+    data class ScanResult(val found: Int, val merged: Int, val undo: MergeUndo?)
+
+    /** What the scan's merges replaced, for [undoMerges]. */
+    class MergeUndo internal constructor(
+        internal val generation: Int,
+        internal val txns: List<TxnEntity>,
+        internal val records: List<RecordEntity>,
+        internal val reviews: List<ReviewEntity>,
+        internal val pairs: List<Pair<Long, Long>>,
+    )
+
+    /** Bumped when all data is replaced (restore): an undo from before is void. */
+    private var generation = 0
+
+    suspend fun onDataReplaced() = lock.withLock { generation++; invalidateBook(); marksCache = null }
+
+    private class Found(val a: Long, val b: Long, val proven: Boolean, val score: Int, val gap: Long)
+
+    /**
+     * "Check for duplicates": the rules run again across stored transactions (same account, ±1 day, same
+     * amount). Only balance-proven pairs are merged; the rest become questions. A pair that was ever
+     * asked about, or split by the user, is left alone.
+     */
+    suspend fun findDuplicates(): ScanResult = lock.withLock {
+        tx.run {
+            val book = loadBook()
+            val txns = dao.all()
+            val byId = txns.associateBy { it.id }
+            val recs = dao.allRecords().groupBy { it.txnId }
+            val reviews = dao.allReviews()
+            val asked = reviews.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
+            // One question per transaction at a time.
+            val used = reviews.filter { !it.resolved }.flatMapTo(HashSet()) { listOf(it.txnId, it.otherTxnId) }
+            val learned = pairEvidence()
+            val cache = HashMap<Long, Matcher.Candidate>()
+            suspend fun cand(t: TxnEntity) = cache[t.id] ?: candidate(t, recs[t.id].orEmpty()).also { cache[t.id] = it }
+            val found = mutableListOf<Found>()
+            for (group in txns.groupBy { it.amountPaise }.values) {
+                if (group.size < 2) continue
+                val list = group.sortedWith(compareBy<TxnEntity> { it.timestamp }.thenBy { it.id })
+                for ((i, x) in list.withIndex()) for (j in i + 1 until list.size) {
+                    val y = list[j]
+                    if (y.timestamp - x.timestamp > 3 * 86_400_000L) break
+                    val old = if (x.id < y.id) x else y
+                    val new = if (x.id < y.id) y else x
+                    if (old.direction != new.direction || AccountRules.key(old.id, new.id) in asked) continue
+                    // Two sides of a transfer or a refund pair are already explained.
+                    if (old.transferPeerId == new.id || old.offsetOfId == new.id || new.offsetOfId == old.id) continue
+                    val c = cand(old); val d = cand(new)
+                    // Reconciliation adjustments are never matched.
+                    if ((c.records + d.records).any { it.source == Source.MANUAL && it.sender == Reconcile.ADJUSTMENT_SENDER }) continue
+                    val evidence = evidenceFor(d.records.map { it to c }, learned, book) { r -> r.ref?.let(Matcher::normRef)?.takeIf { it.length >= 6 } }
+                    when (val v = Matcher.compare(c, d, zone, book, evidence)) {
+                        Matcher.PairVerdict.Distinct -> {}
+                        Matcher.PairVerdict.Proven -> found += Found(old.id, new.id, true, Matcher.PROVEN, y.timestamp - x.timestamp)
+                        is Matcher.PairVerdict.Suspect -> found += Found(old.id, new.id, false, v.score, y.timestamp - x.timestamp)
+                    }
+                }
+            }
+            // A transaction with two proven partners is not proven at all.
+            val partners = found.filter { it.proven }.flatMap { listOf(it.a, it.b) }.groupingBy { it }.eachCount()
+            fun edited(t: TxnEntity) = t.categoryLocked || t.note != null || t.excluded || t.transferPeerId != null || t.offsetOfId != null
+            var asks = 0
+            val merges = mutableListOf<Pair<Long, Long>>()
+            val beforeTxns = mutableListOf<TxnEntity>()
+            val beforeRecs = mutableListOf<RecordEntity>()
+            val beforeReviews = mutableListOf<ReviewEntity>()
+            // Best first, closest in time first: one-to-one.
+            val order = compareBy<Found> { if (it.proven) 0 else 1 }.thenByDescending { it.score }.thenBy { it.gap }.thenBy { it.a }.thenBy { it.b }
+            for (f in found.sortedWith(order)) {
+                if (f.a in used || f.b in used) continue
+                val x = byId[f.a] ?: continue
+                val y = byId[f.b] ?: continue
+                used += f.a; used += f.b
+                if (f.proven && partners[f.a] == 1 && partners[f.b] == 1 && !(edited(x) && edited(y))) {
+                    val keep = if (edited(y)) y else x
+                    val gone = if (keep === y) x else y
+                    val touched = (listOfNotNull(keep.id, gone.id, gone.transferPeerId) + dao.linkedTo(listOf(gone.id)).filter { it.offsetOfId == gone.id }.map { it.id }).distinct()
+                    beforeTxns += dao.getAll(touched)
+                    beforeRecs += dao.records(keep.id) + dao.records(gone.id)
+                    beforeReviews += dao.reviewsFor(listOf(keep.id, gone.id))
+                    merges += keep.id to gone.id
+                    mergeLocked(keep.id, gone.id, overrideMap(), book)
+                } else {
+                    dao.insertReview(ReviewEntity(txnId = f.b, otherTxnId = f.a, asTransfer = false, score = f.score))
+                    asks++
+                }
+            }
+            if (merges.isNotEmpty()) recomputeLocked()
+            val undo = if (merges.isEmpty()) null else MergeUndo(generation, beforeTxns, beforeRecs, beforeReviews, merges)
+            ScanResult(asks, merges.size, undo)
+        }
+    }
+
+    /** Puts the scan's merged transactions back. They are not merged or asked about again. */
+    suspend fun undoMerges(u: MergeUndo): Boolean = lock.withLock {
+        tx.run {
+            if (u.generation != generation || !u.pairs.all { (keep, gone) -> dao.get(keep) != null && dao.get(gone) == null }) return@run false
+            val changed = u.txns.mapNotNull { dao.get(it.id) }
+            dao.insertTxns(u.txns)
+            for (r in u.records) dao.moveRecord(r.id, r.txnId)
+            dao.insertReviews(u.reviews)
+            for ((keep, gone) in u.pairs) putResolvedReview(keep, gone)
+            clearMarks(changed + u.txns, loadBook())
+            true
+        }
+    }
+
+    // ---- on-device AI second opinion ----
+
+    /** A question's cache key: the record hashes of its two transactions. */
+    private fun pairKey(a: List<RecordEntity>, b: List<RecordEntity>) = listOf(a, b).map { l -> l.map { it.rawHash }.sorted().joinToString("+") }.sorted().joinToString("|")
+
+    private fun side(t: TxnEntity, recs: List<RecordEntity>): PairSide? {
+        // The statement row's text when there is one: it has the narration.
+        val r = recs.firstOrNull { it.source == Source.STATEMENT } ?: recs.firstOrNull() ?: return null
+        return PairSide(r.raw.take(500), t.amountPaise, t.timestamp, t.timeKnown, t.counterparty, t.ref)
+    }
+
+    /** Open "same payment?" questions for the model, oldest first. */
+    suspend fun pairQuestions(): List<PairQuestion> = lock.withLock {
+        dao.allReviews().filter { !it.resolved && !it.asTransfer }.sortedBy { it.id }.mapNotNull { rv ->
+            val a = dao.get(rv.otherTxnId) ?: return@mapNotNull null
+            val b = dao.get(rv.txnId) ?: return@mapNotNull null
+            val ra = dao.records(a.id); val rb = dao.records(b.id)
+            PairQuestion(rv.id, pairKey(ra, rb), side(a, ra) ?: return@mapNotNull null, side(b, rb) ?: return@mapNotNull null)
+        }
+    }
+
+    /** The model's hint for each of [reviews] that has one. */
+    suspend fun hintsFor(reviews: List<ReviewEntity>, hints: Map<String, AiPairHint>): Map<Long, AiPairHint> =
+        if (hints.isEmpty()) emptyMap() else reviews.mapNotNull { rv ->
+            hints[pairKey(dao.records(rv.otherTxnId), dao.records(rv.txnId))]?.let { rv.id to it }
+        }.toMap()
 
     // ---- deleting transactions ----
 
@@ -463,24 +750,6 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         for ((a, b) in reask) if (AccountRules.key(a, b) !in asked && peer[a] == null && peer[b] == null)
             dao.insertReview(ReviewEntity(txnId = maxOf(a, b), otherTxnId = minOf(a, b), asTransfer = true, score = Matcher.ASK))
 
-        // 2b. A debit-card SMS and its account's statement row for one payment, stored before the card was linked: ask to combine them.
-        val allReviewKeys = dao.allReviews().mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
-        val byAmount = txns.groupBy { it.amountPaise }
-        for (t in txns) {
-            val l = t.accountLast4 ?: continue
-            val root = book.rootLast4(l) ?: continue
-            if (Matcher.sameAccount(root, l)) continue
-            val zone = java.time.ZoneId.systemDefault()
-            fun day(ts: Long) = java.time.Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay()
-            val u = byAmount[t.amountPaise].orEmpty().firstOrNull { u ->
-                u.id != t.id && u.direction == t.direction && u.accountLast4 != null && Matcher.sameAccount(u.accountLast4, root) &&
-                    kotlin.math.abs(day(u.timestamp) - day(t.timestamp)) <= 1 && peer[u.id] == null && peer[t.id] == null
-            } ?: continue
-            if (AccountRules.key(t.id, u.id) in allReviewKeys) continue
-            dao.insertReview(ReviewEntity(txnId = t.id, otherTxnId = u.id, asTransfer = false, score = Matcher.ASK))
-            allReviewKeys += AccountRules.key(t.id, u.id)
-        }
-
         // 3. Categories, and write what changed.
         val changed = HashSet<Long>()
         for (t in txns) {
@@ -517,7 +786,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     @Volatile private var marksCache: List<ReconciliationEntity>? = null
     private suspend fun marks() = marksCache ?: dao.reconciliations().also { marksCache = it }
 
-    private fun dayOf(ts: Long) = java.time.Instant.ofEpochMilli(ts).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
+    private fun dayOf(ts: Long) = Matcher.dayOf(ts, zone)
 
     /** Drops every "reconciled through" mark of the accounts of [changed] dated on or after their day. */
     private suspend fun clearMarks(changed: Collection<TxnEntity>, book: AccountBook) {

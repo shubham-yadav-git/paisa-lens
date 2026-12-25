@@ -40,6 +40,7 @@ object Backup {
         root.put("reconciliations", reconciliationsJson(dao.reconciliations()))
         root.put("statementImports", statementImportsJson(dao.statementImports()))
         root.put("aiRecords", aiRecordsJson(dao.aiRecords()))
+        root.put("merchantAliases", merchantAliasesJson(dao.merchantPairs()))
         val plain = root.toString().toByteArray()
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -76,6 +77,7 @@ object Backup {
             reconciliationsFrom(root.optJSONArray("reconciliations")).forEach { dao.putReconciliation(it) }
             statementImportsFrom(root.optJSONArray("statementImports")).forEach { dao.putStatementImport(it) }
             aiRecordsFrom(root.optJSONArray("aiRecords")).forEach { dao.putAiRecord(it) }
+            merchantAliasesFrom(root.optJSONArray("merchantAliases")).forEach { dao.putMerchantPair(it) }
         }
     }
 
@@ -186,6 +188,21 @@ object Backup {
 
     internal fun aiRecordsFrom(a: JSONArray?): List<AiRecordEntity> = buildList {
         a?.forEachObj { add(AiRecordEntity(it.getString("h"), it.optLongOrNull("t"))) }
+    }
+
+    /** "merchantAliases": [{"a","b","t","s","p","d"}], s = 1 (same) or 0, p / d = amount and day of a "no". Same keys on iOS. */
+    internal fun merchantAliasesJson(list: List<MerchantAliasEntity>) = JSONArray().apply {
+        list.forEach { put(JSONObject().put("a", it.a).put("b", it.b).put("t", it.createdAt).put("s", if (it.same) 1 else 0).put("p", it.amountPaise).put("d", it.day)) }
+    }
+
+    /** A missing "s" means a confirmed pair; true / false are read too. */
+    internal fun merchantAliasesFrom(a: JSONArray?): List<MerchantAliasEntity> = buildList {
+        a?.forEachObj { o ->
+            val x = o.optStr("a") ?: return@forEachObj
+            val y = o.optStr("b") ?: return@forEachObj
+            val same = when (val v = o.opt("s")) { null -> true; is Boolean -> v; is Number -> v.toInt() != 0; else -> v.toString() == "1" || v.toString() == "true" }
+            add(MerchantAliasEntity(x, y, o.optLong("t", 0), same, o.optLong("p", 0), o.optLong("d", 0)))
+        }
     }
 
     private fun recordFrom(o: JSONObject) = RecordEntity(o.getLong("id"), o.getLong("tx"), Source.valueOf(o.getString("s")), o.getString("se"),

@@ -238,3 +238,23 @@ data class StatementImportEntity(
 /** A record read by the on-device model (its rawHash), so the "AI" badge survives. Same table on iOS. */
 @Entity(tableName = "ai_records")
 data class AiRecordEntity(@PrimaryKey val rawHash: String, val createdAt: Long?)
+
+/**
+ * Two merchant keys the user said are one ([same]) or are not (then for [amountPaise] on [day]),
+ * from answers to "Same payment?" ([MerchantPair]). `a < b`. Same table on iOS.
+ */
+@Entity(tableName = "merchant_aliases", primaryKeys = ["a", "b"])
+data class MerchantAliasEntity(
+    val a: String,
+    val b: String,
+    val createdAt: Long,
+    @ColumnInfo(defaultValue = "1") val same: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val amountPaise: Long = 0,
+    @ColumnInfo(defaultValue = "0") val day: Long = 0,
+) {
+    fun toPair() = MerchantPair(a, b, createdAt, same, amountPaise, day)
+
+    companion object {
+        fun from(p: MerchantPair) = MerchantAliasEntity(p.a, p.b, p.createdAt, p.same, p.amountPaise, p.day)
+    }
+}

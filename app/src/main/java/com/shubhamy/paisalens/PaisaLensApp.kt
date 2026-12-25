@@ -2,6 +2,7 @@ package com.shubhamy.paisalens
 
 import android.app.Application
 import android.content.Context
+import com.shubhamy.paisalens.core.MerchantAliases
 import com.shubhamy.paisalens.data.AppDatabase
 import com.shubhamy.paisalens.data.Repository
 import com.shubhamy.paisalens.ingest.Alerts
@@ -40,6 +41,8 @@ class PaisaLensApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The shared merchant alias table, before anything can ingest a message.
+        MerchantAliases.shared = MerchantAliases.parse(assets.open(MerchantAliases.FILE_NAME).bufferedReader().use { it.readText() })
         Alerts.createChannel(this)
         Reminders.createChannel(this)
         // Every process start (app, SMS, notification listener after boot) re-arms the daily check.

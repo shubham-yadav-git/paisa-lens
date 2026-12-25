@@ -31,7 +31,9 @@ class DemoActivity : Activity() {
             // `-e PLAi fake`: a stand-in for Gemini Nano (debug screenshots on devices without AICore). Never in release builds.
             if (intent.getStringExtra("PLAi") == "fake") app.aiReader = DemoAiReader
             DemoData.reconcileDemo = intent.getStringExtra("PLOpen").orEmpty().let { it.startsWith("reconcile") || it == "accounts" || it == "balances" }
-            runBlocking(Dispatchers.IO) { DemoData.seed(app) }
+            // `-e PLDuplicates on`: pairs for the review cards and for "Check for duplicates".
+            val duplicates = intent.getStringExtra("PLDuplicates") == "on"
+            runBlocking(Dispatchers.IO) { DemoData.seed(app); if (duplicates) DemoData.seedDuplicates(app) }
         }
         startActivity(Intent(this, MainActivity::class.java).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         finish()
@@ -122,6 +124,28 @@ object DemoData {
         app.repo.addUnparsed("VK-IDFCFB", at(4, 16), "A/C XX7710: INR 2,500.00 trf to RAHUL S, IMPS ref 436512349911. Bal INR 41,220.10")
     }
 
+    /** Statement rows the rules can't decide about, and split pairs "Check for duplicates" hasn't seen (as on iOS). */
+    suspend fun seedDuplicates(app: PaisaLensApp) {
+        val zone = ZoneId.systemDefault()
+        fun at(daysAgo: Int, hour: Int) = LocalDate.now().minusDays(daysAgo.toLong()).atTime(hour, 12).atZone(zone).toInstant().toEpochMilli()
+        suspend fun sms(who: String, amount: String, last4: String, ts: Long, tail: String = "") =
+            SmsScanner.handle(app, "AD-HDFCBK", "Sent Rs.$amount From HDFC Bank A/C *$last4 To $who On 24/12/26$tail", ts)
+        suspend fun row(narration: String, paise: Long, ts: Long, balance: Long? = null) {
+            app.repo.ingest(StatementImporter.record("hdfc.csv", narration, paise, Direction.DEBIT, ts, null, "1234", balance, "24/12/2026  $narration  debit"))
+        }
+        sms("SHARMA STORES", "742.00", "1234", at(2, 19))
+        row("UPI-SS RETAIL VENTURES-PAYMENT", 742_00, at(2, 12))
+        sms("GUPTA DAIRY", "318.00", "1234", at(1, 8))
+        row("POS CITY MART 77", 318_00, at(1, 12))
+        // Card 7788 draws from account 1234; linked after both copies arrived, so only a re-check sees them.
+        sms("BLUE TOKAI", "529.00", "7788", at(3, 10))
+        row("UPI-BLUE TOKAI COFFEE-PAYMENT", 529_00, at(3, 12))
+        // The same, with the balance on both sides: merged without asking.
+        sms("THIRD WAVE", "264.00", "7788", at(4, 10), " Avl Bal Rs.40,000.00")
+        row("UPI-THIRD WAVE ROASTERS-PAYMENT", 264_00, at(4, 12), 40_000_00)
+        app.repo.saveAccount(AccountSetting("acct:7788", "7788", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:1234"))
+    }
+
     private suspend fun seedReconcile(app: PaisaLensApp) {
         val zone = ZoneId.systemDefault()
         val month = Reconcile.Period.lastFullMonth(LocalDate.now())
@@ -160,5 +184,12 @@ object DemoAiReader : MessageReader {
         val merchant = Regex("""(?i)\b(?:at|to)\s+([A-Z][A-Z ]{2,20}?)(?:\s+on\b|,|\.)""").find(text)?.groupValues?.get(1)?.trim()
         val acct = Regex("""(?i)[x*]+(\d{4})""").find(text)?.groupValues?.get(1)
         return AiCandidate(true, amount, if (credit) "CREDIT" else "DEBIT", merchant, null, acct, "payment", 0.9)
+    }
+
+    /** Answers for the two seeded questions, as the iOS demo does. */
+    override suspend fun compare(a: PairSide, b: PairSide): AiPairOpinion? = when {
+        "SS RETAIL" in a.text + b.text -> AiPairOpinion("yes", "yes", 0.82, "merchant legal name")
+        "CITY MART" in a.text + b.text -> AiPairOpinion("no", "no", 0.77, "different merchant")
+        else -> null
     }
 }

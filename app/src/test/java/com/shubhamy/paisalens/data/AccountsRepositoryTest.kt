@@ -57,11 +57,14 @@ class AccountsRepositoryTest {
         assertEquals(500_00L, spent())
     }
 
-    @Test fun linkingACardAfterBothRowsAreStoredAsksToCombineThem() = runBlocking {
+    // smarter-duplicates: linking no longer asks by itself (iOS never did); "Check for duplicates" does.
+    @Test fun linkingACardAfterBothRowsAreStoredAsksToCombineThemOnceChecked() = runBlocking {
         repo.ingestAll(listOf(sms("VM-HDFCBK", "Rs.1250.00 spent on your HDFC Bank Debit Card XX9999 at DMART on 05-12-26. Avl bal Rs.40,000", ts(5, 13)),
             row("POS 409999XXXXXX9999 DMART", 1_250_00L, Direction.DEBIT, ts(5, 0), "1234")))
         assertEquals(2, dao.txns.size)
         repo.saveAccount(AccountSetting("acct:9999", "9999", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:1234"))
+        assertTrue(dao.reviews.isEmpty())
+        assertEquals(1, repo.findDuplicates().found)
         val q = dao.reviews.values.single { !it.resolved && !it.asTransfer }
         repo.resolveReview(q, accept = true)
         assertEquals(1, dao.txns.size)

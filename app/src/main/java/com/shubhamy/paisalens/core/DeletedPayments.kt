@@ -46,9 +46,11 @@ object DeletedPayments {
     }.getOrNull()
 
     /** True when [record] is a copy of one of the deleted payments (a certain match, not a maybe). */
-    fun matches(record: ParsedRecord, ghosts: List<Matcher.Candidate>): Boolean {
+    fun matches(record: ParsedRecord, ghosts: List<Matcher.Candidate>, zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+                learned: Set<MerchantPair.Key> = emptySet(), aliases: MerchantAliases = MerchantAliases.shared): Boolean {
         if (ghosts.isEmpty()) return false
-        return when (Matcher.decide(record, ghosts)) {
+        val evidence = DuplicateEvidence(aliases = aliases, learned = learned, pairOneToOne = false)
+        return when (Matcher.decide(record, ghosts, zone, evidence = evidence)) {
             Matcher.Decision.Duplicate, is Matcher.Decision.Merge -> true
             else -> false
         }

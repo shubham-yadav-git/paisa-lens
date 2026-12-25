@@ -6,6 +6,9 @@ import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.shubhamy.paisalens.core.AiCandidate
+import com.shubhamy.paisalens.core.AiPairOpinion
+import com.shubhamy.paisalens.core.AiPairPrompt
+import com.shubhamy.paisalens.core.PairSide
 import com.shubhamy.paisalens.core.AiStatus
 import com.shubhamy.paisalens.core.AiValidation
 import com.shubhamy.paisalens.core.MessageReader
@@ -38,6 +41,19 @@ class GeminiNanoReader : MessageReader {
             maxOutputTokens = 200
         })
         response.candidates.firstOrNull()?.text?.let(AiValidation::parseAnswer)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    override suspend fun compare(a: PairSide, b: PairSide): AiPairOpinion? = try {
+        val response = client().generateContent(generateContentRequest(TextPart(AiPairPrompt.prompt(a, b))) {
+            temperature = 0f
+            topK = 1
+            maxOutputTokens = 120
+        })
+        response.candidates.firstOrNull()?.text?.let(AiPairPrompt::parse)
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (_: Throwable) {

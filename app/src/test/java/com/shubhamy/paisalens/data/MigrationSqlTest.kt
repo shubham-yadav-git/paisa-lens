@@ -375,4 +375,47 @@ class MigrationSqlTest {
         assertEquals(t5.keys + "ai_records", t6.keys)
         assertEquals(t6.getValue("ai_records").getString("createSql").replace("\${TABLE_NAME}", "ai_records"), Migrations.V5_TO_V6.single())
     }
+
+    @Test fun migration6to7MatchesFreshV7AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(6))
+            migrated.createStatement().use { st ->
+                st.execute("INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, category, categoryLocked, timeKnown, excluded) " +
+                    "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'OTHER', 0, 1, 0)")
+                st.execute("INSERT INTO ai_records (rawHash, createdAt) VALUES ('h1', 1)")
+            }
+            Migrations.V6_TO_V7.forEach { sql -> migrated.createStatement().use { it.execute(sql) } }
+            mem().use { fresh -> create(fresh, schema(7)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM ai_records"))
+            assertV7Works(migrated)
+        }
+    }
+
+    @Test fun migration1to7MatchesFreshV7AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(1))
+            migrated.createStatement().use { st ->
+                st.execute("INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, category, categoryLocked, timeKnown, excluded) " +
+                    "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'OTHER', 0, 1, 0)")
+            }
+            (Migrations.V1_TO_V2 + Migrations.V2_TO_V3 + Migrations.V3_TO_V4 + Migrations.V4_TO_V5 + Migrations.V5_TO_V6 + Migrations.V6_TO_V7)
+                .forEach { sql -> migrated.createStatement().use { it.execute(sql) } }
+            mem().use { fresh -> create(fresh, schema(7)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertV7Works(migrated)
+        }
+    }
+
+    @Test fun v6TablesUnchangedInV7() {
+        fun tables(db: JSONObject) = db.getJSONArray("entities").let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("tableName") to a.getJSONObject(it) } }
+        val t6 = tables(schema(6)); val t7 = tables(schema(7))
+        for ((name, json) in t6) assertEquals("table $name changed between v6 and v7", json.toString(), t7[name].toString())
+        assertEquals(t6.keys + "merchant_aliases", t7.keys)
+    }
+
+    private fun assertV7Works(c: Connection) {
+        c.createStatement().use { it.execute("INSERT INTO merchant_aliases (a, b, createdAt) VALUES ('x', 'y', 5)") }
+        assertEquals(1, count(c, "SELECT COUNT(*) FROM merchant_aliases WHERE same = 1 AND amountPaise = 0 AND day = 0"))
+    }
 }

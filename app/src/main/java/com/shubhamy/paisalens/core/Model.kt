@@ -40,7 +40,10 @@ data class ParsedRecord(
     val balancePaise: Long? = null,
     val rawHash: String,
     val raw: String,
-)
+) {
+    /** Statement rows carry only a day (smarter-duplicates spec; iOS stores this per record). */
+    val timeKnown: Boolean get() = source != Source.STATEMENT
+}
 
 fun String.sha256(): String {
     val md = java.security.MessageDigest.getInstance("SHA-256")

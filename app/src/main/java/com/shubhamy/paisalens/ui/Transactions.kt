@@ -19,11 +19,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.core.*
+import com.shubhamy.paisalens.data.ReviewEntity
 import com.shubhamy.paisalens.data.TxnEntity
 import com.shubhamy.paisalens.data.UnparsedEntity
 import java.time.Instant
@@ -119,14 +121,14 @@ fun groupByDay(list: List<TxnEntity>): Map<LocalDate, List<TxnEntity>> = list.gr
 /** [selected] non-null while the list is in selection mode; [onLongClick] starts it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? = null, transparent: Boolean = false, onClick: () -> Unit) {
     val credit = t.direction == Direction.CREDIT
     val notMine = LocalAccountBook.current.isNotMine(t.accountLast4)
     val aiRead = t.id in LocalAiTxnIds.current
     ListItem(
         modifier = if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             else Modifier.clickable(onClick = onClick),
-        colors = if (selected == true) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)) else ListItemDefaults.colors(),
+        colors = if (selected == true) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)) else if (transparent) ListItemDefaults.colors(containerColor = Color.Transparent) else ListItemDefaults.colors(),
         leadingContent = {
             if (selected != null) Checkbox(selected, onCheckedChange = null, Modifier.size(32.dp)) else CategoryDot(t.category)
         },
@@ -355,23 +357,57 @@ private fun CategoryPicker(t: TxnEntity, vm: AppViewModel, onDismiss: () -> Unit
 fun ReviewScreen(vm: AppViewModel) {
     val reviews by vm.reviews.collectAsState()
     val txns by vm.txns.collectAsState()
+    val hints by vm.reviewHints.collectAsState()
+    val looking by vm.aiPairsRunning.collectAsState()
     val byId = remember(txns) { txns.associateBy { it.id } }
+    // Likely-same first once the on-device AI has looked.
+    val ordered = remember(reviews, hints) { AiPairHint.order(reviews) { hints[it.id] } }
+    LaunchedEffect(Unit) { vm.judgePairs() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         if (reviews.isEmpty()) item { EmptyState("All clear", "No possible duplicates to check.") }
-        items(reviews, key = { it.id }) { r ->
-            val a = byId[r.otherTxnId]; val b = byId[r.txnId]
-            if (a == null || b == null) { LaunchedEffect(r.id) { vm.resolve(r, false) }; return@items }
-            ElevatedCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(if (r.asTransfer) "Is this a transfer between your own accounts?" else "Are these the same payment?",
-                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    TxnRow(a) {}
-                    TxnRow(b) {}
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.resolve(r, true) }) { Text(if (r.asTransfer) "Yes, a transfer" else "Yes, combine") }
-                        OutlinedButton(onClick = { vm.resolve(r, false) }) { Text(if (r.asTransfer) "No" else "No, keep both") }
-                    }
+        if (looking) item(key = "ai") {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
+                Text("On-device AI is looking…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = vm::cancelPairs) { Text("Cancel") }
+            }
+        }
+        // Never answer for the user: a card whose rows aren't loaded yet just waits.
+        items(ordered, key = { it.id }) { r ->
+            val a = byId[r.otherTxnId] ?: return@items
+            val b = byId[r.txnId] ?: return@items
+            ReviewCard(r, a, b, hints[r.id]?.text) { vm.resolve(r, it) }
+        }
+    }
+}
+
+/** One "Same payment?" question, with the on-device AI's hint when it has one. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ReviewCard(r: ReviewEntity, a: TxnEntity, b: TxnEntity, hint: String?, onAnswer: (Boolean) -> Unit) {
+    fun at(t: TxnEntity) = Instant.ofEpochMilli(t.timestamp).atZone(ZoneId.systemDefault()).let {
+        it.format(DAY_FMT) + if (t.timeKnown) ", " + it.format(TIME_FMT) else ""
+    }
+    ElevatedCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Text(if (r.asTransfer) "Is this a transfer between your own accounts?" else "Are these the same payment?",
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            TxnRow(a, transparent = true) {}
+            TxnRow(b, transparent = true) {}
+            Text("${at(a)}  and  ${at(b)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (hint != null) Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f), shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(hint, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
+            }
+            FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onAnswer(true) }) { Text(if (r.asTransfer) "Yes, a transfer" else "Yes, combine") }
+                OutlinedButton(onClick = { onAnswer(false) }) { Text(if (r.asTransfer) "No" else "No, keep both") }
             }
         }
     }
