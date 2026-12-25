@@ -66,6 +66,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---- My accounts ----
 
     /** Every account, card and wallet the app has seen or the user added. */
+    /** Null until read; true while the user has saved no account (Home's "My accounts" card says why to). */
+    val noStoredAccounts: StateFlow<Boolean?> = dao.observeAccounts().map { it.isEmpty() }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val accounts: StateFlow<List<Account>> = book.map { it.accounts }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Names / UPI IDs seen on transfers between the user's own accounts, not saved yet. */
