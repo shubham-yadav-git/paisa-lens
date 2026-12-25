@@ -57,5 +57,7 @@ class Prefs(context: Context) {
     var remindersSent: Set<String> get() = p.getStringSet("remindersSent", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("remindersSent", v).apply() }
     /** Epoch day of the last reminder check. */
     var reminderCheckDay: Long get() = p.getLong("reminderCheckDay", -1); set(v) { p.edit().putLong("reminderCheckDay", v).apply() }
+    /** Existing data was re-derived once with the account rules (after the v4 upgrade). */
+    var accountsRecomputed: Boolean get() = p.getBoolean("accountsRecomputed", false); set(v) { p.edit().putBoolean("accountsRecomputed", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

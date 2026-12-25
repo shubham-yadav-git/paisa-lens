@@ -327,28 +327,31 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
      */
     suspend fun saveAccount(s: AccountSetting): Int = lock.withLock {
         tx.run {
+            val before = loadBook()
             dao.putAccount(AccountEntity.from(s.copy(nickname = s.nickname?.trim()?.takeIf { it.isNotEmpty() }?.take(AccountSetting.MAX_NICKNAME),
                 linkedTo = s.linkedTo?.takeIf { it != s.key }, createdAt = if (s.createdAt == 0L) clock() else s.createdAt)))
             invalidateBook()
-            recomputeLocked()
+            recomputeAfterChange(before)
         }
     }
 
     /** Drops the stored edits of an account (back to auto-detected), or a manual account. */
     suspend fun forgetAccount(key: String): Int = lock.withLock {
         tx.run {
+            val before = loadBook()
             dao.deleteAccount(key)
             invalidateBook()
-            recomputeLocked()
+            recomputeAfterChange(before)
         }
     }
 
     /** Puts an account row back exactly as it was ([prev] null = no row), for undo. */
     suspend fun restoreAccount(key: String, prev: AccountSetting?): Int = lock.withLock {
         tx.run {
+            val before = loadBook()
             if (prev == null) dao.deleteAccount(key) else dao.putAccount(AccountEntity.from(prev))
             invalidateBook()
-            recomputeLocked()
+            recomputeAfterChange(before)
         }
     }
 
@@ -389,10 +392,20 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
      * Never touches locked categories, notes, exclusions or deletions. Pure in-memory work over
      * one read of txns + records; runs inside the caller's transaction.
      */
-    private suspend fun recomputeLocked(): Int {
+    private suspend fun recomputeLocked(): Int = recomputeIds().size
+
+    /** [recomputeLocked], plus transactions on accounts whose "not mine" flag flipped (counted or not, though nothing is written for them). */
+    private suspend fun recomputeAfterChange(before: AccountBook): Int {
+        val changed = recomputeIds()
+        val after = loadBook()
+        val flipped = dao.all().filter { it.accountLast4 != null && before.isNotMine(it.accountLast4) != after.isNotMine(it.accountLast4) }.map { it.id }
+        return (changed + flipped).toSet().size
+    }
+
+    private suspend fun recomputeIds(): Set<Long> {
         val book = loadBook()
         val txns = dao.all()
-        if (txns.isEmpty()) return 0
+        if (txns.isEmpty()) return emptySet()
         val byId = HashMap<Long, TxnEntity>(txns.size * 2).apply { txns.forEach { put(it.id, it) } }
         val recs = dao.allRecordsSlim().groupBy { it.txnId }
         val overrides = overrideMap()
@@ -430,7 +443,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             dao.insertReview(ReviewEntity(txnId = maxOf(a, b), otherTxnId = minOf(a, b), asTransfer = true, score = Matcher.ASK))
 
         // 3. Categories, and write what changed.
-        var changed = 0
+        val changed = HashSet<Long>()
         for (t in txns) {
             val p = peer[t.id]
             val linked = t.copy(transferPeerId = p)
@@ -438,7 +451,7 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                 else AccountRules.category(factsOf(linked, recs[t.id].orEmpty(), p?.let { byId[it] }), book, overrides)
             if (p != t.transferPeerId || cat != t.category) {
                 dao.update(linked.copy(category = cat))
-                changed++
+                changed += t.id
             }
         }
         return changed

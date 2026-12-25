@@ -120,6 +120,7 @@ fun groupByDay(list: List<TxnEntity>): Map<LocalDate, List<TxnEntity>> = list.gr
 @Composable
 fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val credit = t.direction == Direction.CREDIT
+    val notMine = LocalAccountBook.current.isNotMine(t.accountLast4)
     ListItem(
         modifier = if (onLongClick != null) Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             else Modifier.clickable(onClick = onClick),
@@ -133,12 +134,13 @@ fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? =
                 append(t.category.label)
                 if (t.kind == Kind.FAILED) append(" · Failed")
                 if (t.excluded) append(" · Excluded")
+                if (notMine) append(" · Not mine")
                 if (t.timeKnown) append(" · " + Instant.ofEpochMilli(t.timestamp).atZone(ZoneId.systemDefault()).format(TIME_FMT))
             }, maxLines = 1)
         },
         trailingContent = {
             Text((if (credit) "+" else "") + Amounts.format(t.amountPaise), fontWeight = FontWeight.SemiBold,
-                color = when { t.kind == Kind.FAILED || t.excluded -> MaterialTheme.colorScheme.outline; credit -> MaterialTheme.colorScheme.secondary; else -> MaterialTheme.colorScheme.onSurface })
+                color = when { t.kind == Kind.FAILED || t.excluded || notMine -> MaterialTheme.colorScheme.outline; credit -> MaterialTheme.colorScheme.secondary; else -> MaterialTheme.colorScheme.onSurface })
         },
     )
 }
@@ -184,9 +186,9 @@ fun PdfPasswordDialog(vm: AppViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
-    var last4 by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) vm.importStatement(uri, last4.ifBlank { null })
+        // The account is asked after the file is read (preselected when the statement names it).
+        if (uri != null) vm.importStatement(uri, null)
         onDismiss()
     }
     val mbox = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -200,8 +202,8 @@ private fun ImportSheet(vm: AppViewModel, onDismiss: () -> Unit) {
             Text("Import PhonePe, Paytm and bank statements (PDF, Excel or CSV). Password-protected PDFs ask for the password. The file is read on this phone; rows already known are matched, not doubled.",
                 style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(12.dp))
-            OutlinedTextField(last4, { if (it.length <= 4 && it.all(Char::isDigit)) last4 = it }, label = { Text("Account last 4 digits (optional)") },
-                supportingText = { Text("Helps match rows to the right account's SMS.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+            Text("After choosing the file you'll pick which of your accounts it's for.", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             Button(onClick = { picker.launch(STATEMENT_MIME_TYPES) },
                 modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.FolderOpen, null); Spacer(Modifier.width(8.dp)); Text("Choose file") }
@@ -272,7 +274,10 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, close: () -> Unit) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AssistChip(onClick = { pickCategory = true }, label = { Text("${txn.category.emoji} ${txn.category.label}") }, trailingIcon = { Icon(Icons.Default.Edit, null, Modifier.size(16.dp)) })
             AssistChip(onClick = {}, label = { Text(txn.channel.name.replace("NETBANKING", "Net banking")) })
-            if (txn.accountLast4 != null) AssistChip(onClick = {}, label = { Text("A/c ••${txn.accountLast4}") })
+            if (txn.accountLast4 != null) {
+                val book = LocalAccountBook.current
+                AssistChip(onClick = {}, label = { Text(book.fullName(txn.accountLast4) + if (book.isNotMine(txn.accountLast4)) " · Not mine" else "", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            }
             if (txn.kind != Kind.PAYMENT) AssistChip(onClick = {}, label = { Text(txn.kind.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }) })
             if (txn.transferPeerId != null && txn.category != Category.TRANSFER) AssistChip(onClick = {}, label = { Text("Own-account transfer") })
         }

@@ -55,7 +55,7 @@ private fun relativeDay(date: LocalDate, today: LocalDate = LocalDate.now()): St
 private fun every(days: Int?) = when (days) { 7 -> "Weekly"; 14 -> "Every 2 weeks"; 30 -> "Monthly"; 91 -> "Quarterly"; 365 -> "Yearly"; null -> null; else -> "Every $days days" }
 
 @Composable
-private fun RoundIcon(icon: ImageVector, tint: Color = MaterialTheme.colorScheme.primary) {
+internal fun RoundIcon(icon: ImageVector, tint: Color = MaterialTheme.colorScheme.primary) {
     Box(Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
         Icon(icon, null, Modifier.size(20.dp), tint = tint)
     }
@@ -116,7 +116,7 @@ fun LazyListScope.moneyPanels(money: MoneySnapshot, open: (Overlay) -> Unit) {
         Panel("Balances", Icons.Default.AccountBalance, onClick = { open(Overlay.Balances) },
             trailing = if (b.accounts.isNotEmpty()) rupees(b.bankTotalPaise) else null) {
             (b.accounts.take(3) + b.mealCards.take(1)).forEach { a ->
-                Box(Modifier.clickable { open(Overlay.Drill(a.drill)) }) { PanelRow("${if (a.isMealCard) "Meal card · " else ""}${a.bank} ••${a.last4}", "as of ${Balances.age(a.asOf, System.currentTimeMillis())}", rupees(a.balancePaise)) }
+                Box(Modifier.clickable { open(Overlay.Drill(a.drill)) }) { PanelRow("${if (a.isMealCard && a.name == "${a.bank} ••${a.last4}") "Meal card · " else ""}${a.name}", "as of ${Balances.age(a.asOf, System.currentTimeMillis())}", rupees(a.balancePaise)) }
             }
             if (b.isEmpty) HiddenNote(money.hiddenAccounts.size, "account")
             b.netWorthPaise?.let { nw ->
@@ -151,6 +151,11 @@ fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val now = remember { System.currentTimeMillis() }
     val hidden = money.hiddenAccounts.map { HiddenRow(it.key, it.title) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        item(key = "manage") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { open(Overlay.Accounts) }) { Icon(Icons.Default.ManageAccounts, null); Spacer(Modifier.width(6.dp)); Text("My accounts") }
+            }
+        }
         if (b.isEmpty) {
             item {
                 EmptyState("No balances yet", "Balances show up when a bank SMS mentions what's left in the account (\"Avl Bal\").")
@@ -180,14 +185,14 @@ fun BalancesScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
             items(b.accounts, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         if (b.mealCards.isNotEmpty()) {
-            item { SectionTitle("Meal card") }
+            item { SectionTitle("Wallets & meal cards") }
             items(b.mealCards, key = { it.last4 }) { a -> BalanceRow(a, now, { open(Overlay.Drill(a.drill)) }) { vm.hideAccount(a.last4) } }
         }
         item(key = "footer") {
             Text(buildString {
                 append("The newest balance quoted in each account's SMS. ")
                 if (b.staleCount > 0) append("${b.staleCount} account${if (b.staleCount > 1) "s" else ""} with no balance in the last ${Balances.STALE_DAYS} days ${if (b.staleCount > 1) "are" else "is"} hidden. ")
-                append("Meal cards aren't counted in net worth.")
+                append("Wallets and meal cards aren't counted in net worth; neither are accounts marked \"Not mine\". A linked debit card counts under its account.")
                 if (hidden.isNotEmpty()) append(" Hidden accounts aren't counted either.")
             }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
             HiddenItemsRow("Hidden accounts", hidden, vm::showAgain)
@@ -200,7 +205,8 @@ private fun BalanceRow(a: AccountBalance, now: Long, onOpen: () -> Unit, onHide:
     ListItem(
         modifier = Modifier.clickable(onClickLabel = "Show transactions", onClick = onOpen),
         leadingContent = { RoundIcon(if (a.isMealCard) Icons.Default.Restaurant else Icons.Default.AccountBalance) },
-        headlineContent = { Text("${a.bank} ••${a.last4}", fontWeight = FontWeight.Medium) },
+        headlineContent = { Text(a.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        overlineContent = if (a.name != "${a.bank} ••${a.last4}") { { Text("${a.bank} ••${a.last4}") } } else null,
         supportingContent = { Text("as of ${Balances.age(a.asOf, now)}") },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {

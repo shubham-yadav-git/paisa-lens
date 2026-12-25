@@ -26,6 +26,7 @@ class DemoActivity : Activity() {
         val app = application as PaisaLensApp
         if (!app.demoMode) {
             app.useDemoDatabase(Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java).build())
+            DemoData.intentAccounts = intent.getStringExtra("PLAccounts") != "off"
             runBlocking(Dispatchers.IO) { DemoData.seed(app) }
         }
         startActivity(Intent(this, MainActivity::class.java).putExtras(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
@@ -34,6 +35,9 @@ class DemoActivity : Activity() {
 }
 
 object DemoData {
+    /** `-e PLAccounts off`: no saved account edits (auto-detected accounts only). */
+    var intentAccounts = true
+
     suspend fun seed(app: PaisaLensApp) {
         val zone = ZoneId.systemDefault()
         val now = LocalDateTime.now()
@@ -73,6 +77,8 @@ object DemoData {
 
         // HDFC credit card 5678: statement, then paid in full from the card's own SMS.
         sms("AD-HDFCBK", "HDFC Bank Credit Card XX5678 Statement: Total Due Rs.18,240.50, Min Due Rs.920.00, Due Date ${today.plusDays(6).format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))}. Pay via NetBanking/UPI to avoid charges.", at(14, 9))
+        // Paid from the HDFC savings account (the bank's debit SMS), then the card's own "payment received".
+        sms("AD-HDFCBK", "Sent Rs.18240.50 From HDFC Bank A/C *1234 To HDFC CC XX5678 On 21/12/26 Ref ${ref()}", at(4, 9))
         sms("AD-HDFCBK", "Payment of Rs.18,240.50 has been received towards your HDFC Bank Credit Card XX5678. Thank you.", at(4, 11))
         sms("AD-HDFCBK", "Good news! Your HDFC Bank Credit Card XX5678 limit has been increased to Rs.3,00,000.", at(40, 12))
         for ((i, shop) in listOf("AMAZON", "BIGBASKET", "INDIGO").withIndex()) {
@@ -92,6 +98,16 @@ object DemoData {
         val r = ref()
         upiWithRef(app, r, at(5, 9))
         sms("AD-SBIINB", "Rs.10,000.00 credited to A/c XX9876 on 24-12-26 by IMPS UPI Ref $r", at(5, 9, 11))
+        // A debit card on the HDFC account, and a family member's account whose SMS reach this phone.
+        sms("VM-HDFCBK", "Rs.1250.00 spent on your HDFC Bank Debit Card XX9999 at DMART on 23-12-26. Avl bal Rs.1,11,200.75", at(1, 20))
+        sms("AD-CANBNK", "Rs.4,500.00 debited from A/c XX4444 on 22-12-26 to VPA lic@ybl (UPI Ref No 436512348888). Avl Bal Rs.62,300.00", at(3, 10))
+        if (intentAccounts) {
+            app.repo.saveAccount(AccountSetting("acct:1234", "1234", "HDFC", AccountType.SAVINGS, "Salary account"))
+            app.repo.saveAccount(AccountSetting("acct:9999", "9999", "HDFC", AccountType.DEBIT_CARD, null, linkedTo = "acct:1234"))
+            app.repo.saveAccount(AccountSetting("acct:5678", "5678", "HDFC", AccountType.CREDIT_CARD, "Travel card"))
+            app.repo.saveAccount(AccountSetting("acct:4444", "4444", "Canara", AccountType.SAVINGS, "Mom's account", mine = false))
+            app.repo.addSelfId("A SHARMA", SelfIdKind.NAME)
+        }
         app.repo.setBudget(null, 75_000_00)
         app.repo.setBudget(Category.FOOD, 6_000_00)
     }

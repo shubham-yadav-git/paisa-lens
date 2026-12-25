@@ -47,6 +47,9 @@ sealed interface Overlay {
     data class Drill(val drill: TxnFilter) : Overlay
     /** Debug demo only: a drill-down named by `-e PLOpen drill:<key>`, resolved once data loads. */
     data class DemoDrill(val key: String) : Overlay
+    data object Accounts : Overlay
+    /** [key] null = add a manual account. */
+    data class AccountEdit(val key: String?) : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,6 +85,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
     }
 
     PdfPasswordDialog(vm)
+    StatementAccountDialog(vm)
+    val book by vm.book.collectAsState()
 
     BackHandler(enabled = overlay != null || tab != Tab.HOME) { if (overlay != null) back() else tab = Tab.HOME }
 
@@ -98,6 +103,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                             is Overlay.Card -> money.cards.firstOrNull { it.last4 == overlay.last4 }?.title ?: "Card"
                             is Overlay.Drill -> overlay.drill.title.ifBlank { "Transactions" }
                             is Overlay.DemoDrill -> "Transactions"
+                            Overlay.Accounts -> "My accounts"
+                            is Overlay.AccountEdit -> if (overlay.key == null) "Add account" else "Edit account"
                             null -> "Paisa Lens"
                         },
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
@@ -115,7 +122,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        Box(Modifier.padding(pad).fillMaxSize()) { CompositionLocalProvider(LocalAccountBook provides book) {
             saved.SaveableStateProvider(if (overlay != null) "o${stack.lastIndex}" else "tab:${tab.name}") {
                 when (val o = overlay) {
                     is Overlay.Txn -> TxnDetailScreen(vm, o.id, back)
@@ -128,6 +135,8 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                     Overlay.Upcoming -> UpcomingScreen(vm, open)
                     is Overlay.Drill -> DrillDownScreen(vm, o.drill, open)
                     is Overlay.DemoDrill -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    Overlay.Accounts -> AccountsScreen(vm, open)
+                    is Overlay.AccountEdit -> AccountEditScreen(vm, o.key, open, back)
                     null -> when (tab) {
                         Tab.HOME -> HomeScreen(vm, open = open, goTo = { tab = it })
                         Tab.TXNS -> TransactionsScreen(vm, open = { open(Overlay.Txn(it)) })
@@ -136,7 +145,7 @@ fun AppScaffold(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped: 
                     }
                 }
             }
-        }
+        } }
     }
 }
 
@@ -247,7 +256,15 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
             val max = summary.topMerchants.first().second
             items(summary.topMerchants.take(6)) { (m, v) -> BarRow(m, v, max, MaterialTheme.colorScheme.secondary) { open(Overlay.Drill(summary.merchantDrill(m))) } }
         }
-        if (summary.byChannel.size > 1) {
+        // By account (linked cards under their account, nicknames shown); by channel when no alert named an account.
+        val byAccount = summary.byAccount
+        if (byAccount.any { it.first != null } && byAccount.size > 1) {
+            item {
+                SectionTitle("How you paid")
+                val max = byAccount.first().second
+                byAccount.forEach { (a, v) -> BarRow(summary.accountLabel(a), v, max, Brand.Series[4]) { open(Overlay.Drill(summary.accountDrill(a))) } }
+            }
+        } else if (summary.byChannel.size > 1) {
             item {
                 SectionTitle("How you paid")
                 val max = summary.byChannel.first().second

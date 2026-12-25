@@ -31,6 +31,9 @@ object Banks {
 
     private val MEAL_CARDS = setOf("Pluxee", "Zeta")
 
+    /** Bank and issuer names for the account editor's picker. */
+    val known: List<String> get() = (NAMES.values + listOf("Paytm", "Amazon Pay", "PhonePe", "Bajaj Finance")).distinct().sorted()
+
     /** "VM-SBIUPI-S" -> "SBIUPI": drops the 2-letter operator prefix and the -S/-T/-P suffix. */
     fun clean(sender: String): String =
         sender.trim().uppercase().replace(Regex("""^[A-Z]{2}-"""), "").replace(Regex("""-[STP]$"""), "")

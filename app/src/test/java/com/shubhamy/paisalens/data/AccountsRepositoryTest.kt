@@ -242,8 +242,9 @@ class AccountsRepositoryTest {
         val n = repo.saveAccount(AccountSetting("acct:9876", "9876", "SBI", null, null, mine = false))
         val ms = (System.nanoTime() - t0) / 1_000_000
         println("recompute over 5000 txns (in-memory DAO): $ms ms, $n changed")
-        assertEquals(500, n) // the "TRANSFER TO XXXX9876" debits are spending again
+        // The "TRANSFER TO XXXX9876" debits are spending again, and every row on ••9876 stops counting.
+        assertEquals(500 + dao.txns.values.count { it.accountLast4 == "9876" }, n)
         assertTrue("took $ms ms", ms < 3_000)
-        assertEquals(500, repo.saveAccount(AccountSetting("acct:9876", "9876", "SBI", null, null, mine = true)))
+        assertEquals(n, repo.saveAccount(AccountSetting("acct:9876", "9876", "SBI", null, null, mine = true)))
     }
 }
