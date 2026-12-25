@@ -81,6 +81,16 @@ enum DemoData {
         repo.setBudget(.SHOPPING, 10_000_00)
     }
 
+    /// -PLDemoHidden: a few dismissals so the "Hidden …" rows and lists show.
+    @MainActor
+    static func seedHidden(_ repo: Repository) {
+        let today = EpochDay.from(ms: Clock.nowMs(), zone: .current)
+        repo.dismiss("spotify", kind: .NOT_BILL)
+        repo.dismiss(DismissalKeys.skip("jiofiber", day: today + 4), kind: .SKIP, untilEpochDay: today + 11)
+        repo.dismiss(DismissalKeys.account("3321"), kind: .HIDE_ACCOUNT)
+        repo.dismiss(DismissalKeys.card("4002"), kind: .HIDE_CARD)
+    }
+
     private static func dmy(_ ms: Int64) -> String {
         let f = DateFormatter(); f.dateFormat = "dd/MM/yyyy"; return f.string(from: Clock.date(ms))
     }

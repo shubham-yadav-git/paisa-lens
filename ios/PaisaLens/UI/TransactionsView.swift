@@ -14,6 +14,7 @@ struct TransactionsView: View {
     @State private var pendingDelete: [Int64]?
     @State private var editMode: EditMode = .inactive
     @State private var selection = Set<Int64>()
+    @State private var path: [Int64] = []
 
     var body: some View {
         let all = repo.allTxns
@@ -26,7 +27,7 @@ struct TransactionsView: View {
         }
         let days = list.orderedGroups { Matcher.dayOf($0.timestamp, .current) }
 
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 BrandHeader()
                 HStack {
@@ -121,7 +122,7 @@ struct TransactionsView: View {
         }
     }
 
-    /// DEBUG -PLScreen select | deleteConfirm | deleted (screenshots of states that need gestures).
+    /// DEBUG -PLScreen select | deleteConfirm | deleted | txnDetail (screenshots of states that need gestures).
     private func demoSetup(_ list: [TxnEntity]) {
         #if DEBUG
         guard let s = model.demoScreen, let first = list.first else { return }
@@ -129,6 +130,7 @@ struct TransactionsView: View {
         case "select": model.demoScreen = nil; editMode = .active; selection = Set(list.prefix(2).map(\.id))
         case "deleteConfirm": model.demoScreen = nil; pendingDelete = [first.id]
         case "deleted": model.demoScreen = nil; model.deleteTxns([first.id])
+        case "txnDetail": model.demoScreen = nil; path = [first.id]
         default: break
         }
         #endif

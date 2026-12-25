@@ -57,6 +57,7 @@ final class AppModel: ObservableObject {
         #if DEBUG
         if isDemo {
             DemoData.seed(repo)
+            if args.contains("-PLDemoHidden") { DemoData.seedHidden(repo) }
             onboarded = !args.contains("-PLOnboarding")
             if let i = args.firstIndex(of: "-PLTab"), i + 1 < args.count {
                 tab = ["overview": .overview, "transactions": .transactions, "insights": .insights, "privacy": .privacy][args[i + 1]] ?? .overview
