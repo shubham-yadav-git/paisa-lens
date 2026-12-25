@@ -26,6 +26,9 @@ class Repository(
 
     private val lock = Mutex()
 
+    /** Set when a merged copy brought a name to a transfer (or transfer question): [ingest] then re-derives ([ingestAll] always does). */
+    private var namedATransfer = false
+
     /** [DELETED]: the user deleted this record before (tombstone), so it is not added again. */
     enum class Outcome { ADDED, MERGED, LINKED, ASKED, DUPLICATE, DELETED }
 
@@ -48,7 +51,10 @@ class Repository(
     suspend fun ingest(record: ParsedRecord): Outcome = lock.withLock {
         tx.run {
             val book = loadBook()
+            namedATransfer = false
             val out = ingestLocked(record, book)
+            // It may be somebody else's name (5a).
+            if (namedATransfer) recomputeLocked()
             // First record on an account the book didn't know: rebuild it and re-derive, so the new account's type applies.
             if (record.accountLast4 != null && book.find(record.accountLast4) == null) {
                 invalidateBook()
@@ -113,9 +119,8 @@ class Repository(
                 // A merge that moves the payment (account, day, amount, kind) changes what was reconciled.
                 if (before != null && (after == null || before.accountLast4 != after.accountLast4 || before.amountPaise != after.amountPaise ||
                         before.kind != after.kind || dayOf(before.timestamp) != dayOf(after.timestamp))) clearMarks(listOfNotNull(before, after), book)
-                // A new name on one side of a transfer (or of a transfer question) may be somebody else's.
                 if (record.counterparty != null && after != null && (after.transferPeerId != null ||
-                        dao.allReviews().any { !it.resolved && it.asTransfer && (it.txnId == after.id || it.otherTxnId == after.id) })) recomputeLocked()
+                        dao.allReviews().any { !it.resolved && it.asTransfer && (it.txnId == after.id || it.otherTxnId == after.id) })) namedATransfer = true
                 Outcome.MERGED
             }
             is Decision.Link -> {

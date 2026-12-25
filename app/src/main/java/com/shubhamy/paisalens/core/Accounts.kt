@@ -435,9 +435,12 @@ object AccountRules {
     private val MASK_OR_DIGITS = Regex("""(?<![\p{L}])[xX*•]+(?![\p{L}])|(?<![\p{L}])[xX*•]*\d+|\d+""")
     private val SELF_TRANSFER = Regex("""(?:^|[\n,|\t])\s*"?self[\s\-]*transfer""", RegexOption.IGNORE_CASE)
 
-    /** A real name or merchant: something is left after generic words, numbers, masks and bank names. */
+    /**
+     * A real name or merchant: something is left after generic words, numbers, masks and bank names.
+     * One letter is not a name ("FROM A" is what's left of "IMPS FROM A/C XX1111").
+     */
     fun isRealName(counterparty: String): Boolean =
-        Banks.removeNames(counterparty).replace(GENERIC, " ").replace(MASK_OR_DIGITS, " ").any(Char::isLetter)
+        Banks.removeNames(counterparty).replace(GENERIC, " ").replace(MASK_OR_DIGITS, " ").count(Char::isLetter) >= 2
 
     /**
      * Accounts spec 5a, for the side on [ownLast4] against the other account [peerLast4]:
@@ -450,17 +453,20 @@ object AccountRules {
         if (texts.any { SELF_TRANSFER.containsMatchIn(it) } || book.isSelf(counterparties, narrations.joinToString("\n")) ||
             peerLast4 != null && (counterparties.asSequence().flatMap { book.namedAccounts(it, ownLast4, isCounterparty = true) } +
                 narrations.asSequence().flatMap { book.namedAccounts(it, ownLast4) }).any { book.same(it.last4, peerLast4) } ||
-            namesWallet(texts, book.find(peerLast4))
+            namesWallet(counterparties, book.find(peerLast4))
         ) return TransferEvidence.OWN_ACCOUNT
         val third = counterparties.any { isRealName(it) && !book.isSelf(listOf(it)) && !book.namesMine(it) }
         return if (third) TransferEvidence.THIRD_PARTY else TransferEvidence.NONE
     }
 
-    /** A top-up names the wallet it goes to ("ADD MONEY PAYTM"), not its number: that is naming the other account (rule 3). */
-    private fun namesWallet(texts: List<String>, peer: Account?): Boolean {
+    /**
+     * A top-up names the wallet it goes to ("ADD MONEY PAYTM"), not its number: that is naming the other
+     * account (rule 3). Counterparties only, and not UPI IDs: "niraj@paytm" is a person.
+     */
+    private fun namesWallet(counterparties: List<String>, peer: Account?): Boolean {
         val name = peer?.takeIf { it.mine && it.type.isWalletLike }?.bank?.takeIf { it.length >= 3 && it != "Account" } ?: return false
         val word = Regex("""(?<![\p{L}])${Regex.escape(name)}(?![\p{L}])""", RegexOption.IGNORE_CASE)
-        return texts.any { word.containsMatchIn(it) }
+        return counterparties.any { '@' !in it && word.containsMatchIn(it) }
     }
 
     /**

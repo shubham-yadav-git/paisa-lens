@@ -33,6 +33,15 @@ class AccountColumnTest {
         assertTrue(parse().first().raw.contains("Debit,XXXXXXXX1111,450.00"))
     }
 
+    @Test fun aColumnPerDirectionIsReadByDirection() {
+        val both = """
+            Date,Description,Type,Debited from,Credited to,Amount
+            2026-11-02,Paid to SOME NAME,Debit,XXXXXXXX1111,XXXXXXXX7777,450.00
+            2026-11-03,Received from OTHER PERSON,Credit,XXXXXXXX8888,XXXXXXXX2222,120.00
+        """.trimIndent()
+        assertEquals(listOf("1111", "2222"), parse(both).map { it.accountLast4 })
+    }
+
     @Test fun importingThemGivesNoTransfers() = runBlocking {
         accounts()
         repo.ingestAll(parse())

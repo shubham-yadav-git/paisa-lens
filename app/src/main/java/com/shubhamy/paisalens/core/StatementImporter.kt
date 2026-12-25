@@ -73,18 +73,23 @@ object StatementImporter {
     private val BAL_COLS = listOf("closing balance", "balance", "running balance", "available balance")
 
     /** Columns that say which of the user's accounts each row is on (PhonePe's "Account": "XXXXXXXX3531"). */
-    private val ACCOUNT_COLS = listOf("account", "account no", "paid by", "debited from", "credited to")
+    private val ACCOUNT_COLS = listOf("account", "account no")
+    /** Where a statement has one column per direction, the other one names the other party. */
+    private val FROM_COLS = listOf("paid by", "debited from")
+    private val TO_COLS = listOf("credited to")
     private val MASKED_CELL = Regex("""^[Xx*•]{2,}\d{3,6}$""")
     private val TRAILING_DIGITS = Regex("""\d{3,}$""")
 
-    /** The named account columns, else the first column whose cells are mostly masked account numbers. */
-    private fun accountColumns(header: List<String>, rows: List<List<String>>): List<Int> {
-        val named = ACCOUNT_COLS.map { header.indexOf(it) }.filter { it >= 0 }
-        if (named.isNotEmpty()) return named
-        return listOfNotNull(header.indices.firstOrNull { i ->
+    /** The named account columns for a row of [direction], else the first column whose cells are mostly masked account numbers. */
+    private fun accountColumns(header: List<String>, rows: List<List<String>>): (Direction) -> List<Int> {
+        fun at(names: List<String>) = names.map { header.indexOf(it) }.filter { it >= 0 }
+        val both = at(ACCOUNT_COLS); val from = at(FROM_COLS); val to = at(TO_COLS)
+        if ((both + from + to).isNotEmpty()) return { d -> both + if (d == Direction.DEBIT) from else to }
+        val masked = listOfNotNull(header.indices.firstOrNull { i ->
             val cells = rows.mapNotNull { r -> r.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() } }
             cells.count(MASKED_CELL::matches) * 2 > cells.size
         })
+        return { masked }
     }
 
     fun import(fileName: String, content: String, accountLast4: String? = null, zone: ZoneId = ZoneId.systemDefault()): Report =
@@ -136,7 +141,7 @@ object StatementImporter {
             val ts = date.atZone(zone).toInstant().toEpochMilli()
             val refCell = cell(cRef).takeIf { it.length >= 9 && it.any(Char::isDigit) && !it.all { ch -> ch == '0' } }
             // The row's own account wins over the one picked for the whole statement.
-            val account = cAccounts.firstNotNullOfOrNull { TRAILING_DIGITS.find(cell(it))?.value?.takeLast(4) } ?: accountLast4
+            val account = cAccounts(direction).firstNotNullOfOrNull { TRAILING_DIGITS.find(cell(it))?.value?.takeLast(4) } ?: accountLast4
             out += record(fileName, desc, amount, direction, ts, refCell, account, money(cell(cBal))?.let { kotlin.math.abs(it) }, row.joinToString(","))
         }
         return withBalances(Report(out, skipped, headerFound = true, skippedLines = skippedLines))

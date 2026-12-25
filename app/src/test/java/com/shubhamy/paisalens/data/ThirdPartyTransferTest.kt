@@ -73,6 +73,23 @@ class ThirdPartyTransferTest {
         assertEquals(2, linked()); assertEquals(2, transfers())
     }
 
+    @Test fun aCreditThatSaysWhichAccountItCameFromStillLinks() = runBlocking {
+        repo.ingestAll(listOf(
+            sms("AD-HDFCBK", "Rs.10,000.00 debited from A/c XX1111 on 05-06-26 by IMPS", ts(5, 9)),
+            row("IMPS FROM A/C XX1111", 10_000_00, Direction.CREDIT, ts(5), "2222"),
+        ))
+        assertEquals(2, linked()); assertEquals(2, transfers())
+    }
+
+    @Test fun aUpiIdAtTheWalletsBankIsSomebodyNotTheWallet() = runBlocking {
+        repo.saveAccount(AccountSetting("acct:3333", "3333", "Paytm", AccountType.WALLET, null))
+        repo.ingestAll(listOf(
+            row("Paid to niraj@paytm", 300_00, Direction.DEBIT, ts(5), "1111"),
+            row("Money added", 300_00, Direction.CREDIT, ts(5), "3333"),
+        ))
+        assertEquals(0, linked())
+    }
+
     @Test fun evidenceOfOneSide() = runBlocking {
         repo.ingestAll(listOf(fromAnkit, toNiraj))
         val book = repo.loadBook()

@@ -166,7 +166,8 @@ class AccountsTest {
         val b = book(acct("1234"), acct("9876", bank = "SBI"))
         fun cat(narr: String, dir: Direction = Direction.DEBIT) = AccountRules.category(Facts(dir, Kind.PAYMENT, "1234", "X", narration = narr), b)
         assertEquals(Category.TRANSFER, cat("NEFT TRANSFER TO XXXX9876 SELF"))
-        // After "from" a number in the text alone names nobody; as the counterparty (how statement rows read it) it does.
+        // After "from" a number in the text alone names nobody; inside a counterparty it does. (Pairing with the
+        // other side still links it: see ThirdPartyTransferTest.)
         assertEquals(Category.INCOME, cat("IMPS FROM A/C XX9876", Direction.CREDIT))
         assertEquals(Category.TRANSFER, AccountRules.category(Facts(Direction.CREDIT, Kind.PAYMENT, "1234", "A/C XX9876", narration = "IMPS FROM A/C XX9876"), b))
         // Own account, helpline numbers, "BLOCK 9876" without a mask, unknown accounts: not a transfer.
