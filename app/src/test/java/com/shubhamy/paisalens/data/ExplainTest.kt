@@ -269,8 +269,7 @@ class ExplainTest {
     /** Two copies of a debit and one credit: the transfer is ambiguous until the copies are combined. */
     private suspend fun ambiguousTransfer(env: Env, balance: Long? = null): List<Long> {
         env.repo.ingest(sms("SHARMA STORES", account = "7788", balance = balance))
-        // With printed balances the copies must not straddle the credit (it would read as a reversal in between).
-        env.repo.ingest(row("SS RETAIL", balance = balance, minutes = if (balance == null) 2 else 0))
+        env.repo.ingest(row("SS RETAIL", balance = balance, minutes = 2))
         env.repo.ingest(other(Source.SMS, "AD-SBIINB", Direction.CREDIT, "9876", null, 1))
         env.link()
         val debits = env.dao.txns.values.filter { it.direction == Direction.DEBIT }.map { it.id }.sorted()
@@ -349,7 +348,7 @@ class ExplainTest {
         assertEquals(listOf("Same reference 436512340007"), env.lines(id).filter { it.kind == ExplainLine.Kind.MERGE_REASON }.map { it.text })
     }
 
-    /** The balance chain (not only two printed balances) rules a pair out. */
+    /** Two printed balances that differ by the amount rule a pair out. */
     @Test fun consecutivePaymentsOnOneDaySayTheBalanceShowsTwo() = runBlocking {
         val env = Env()
         env.repo.ingest(sms("SWIGGY", balance = 9450_00))
@@ -358,6 +357,21 @@ class ExplainTest {
         assertEquals(2, ids.size)
         val text = env.check(ids[1]).ruledOut.single().text
         assertTrue(text, "60 minutes apart" in text && "the balance shows two payments" in text)
+    }
+
+    /** Neither payment prints a balance: the ones before and after show the account moved twice. */
+    @Test fun balanceChainAloneSaysTwoPayments() = runBlocking {
+        val env = Env()
+        fun coffee(minutes: Long, balance: Long) = sms("CHAI POINT", minutes = minutes, balance = balance).copy(amountPaise = 100_00)
+        env.repo.ingest(coffee(-60, 10_000_00))
+        val a = sms("SWIGGY")
+        val b = sms("SWIGGY", minutes = 60)
+        env.repo.ingest(a)
+        env.repo.ingest(b)
+        env.repo.ingest(coffee(120, 9_000_00))
+        val id = env.dao.recs.values.first { it.rawHash == b.rawHash }.txnId
+        val text = env.check(id).ruledOut.single().text
+        assertTrue(text, "the balance shows two payments" in text)
     }
 
     // ---- storage ----
