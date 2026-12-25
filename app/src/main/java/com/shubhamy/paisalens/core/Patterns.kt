@@ -112,7 +112,7 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
         val timedTotal = hours.values.sum()
         val late = hours.filterKeys { it >= 22 || it < 4 }.values.sum()
         val recurring = ins.recurring(txns)
-        val recurringMonthly = recurring.sumOf { it.typicalPaise * 30 / it.intervalDays.coerceAtLeast(1) }
+        val recurringMonthly = recurring.sumOf { it.typicalPaise * 30 / it.intervalDays.coerceAtLeast(1) } / 100 * 100
 
         val o = PatternOverview(
             from = start, to = end, monthsCovered = n,
@@ -125,7 +125,7 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
             lowestMonth = if (withData.size >= 2) withData.minByOrNull { it.second } else null,
             categories = categories, merchants = merchants,
             paymentsPerMonth = fullRange.count { it.isSpend } / full,
-            avgPaymentPaise = if (spends.isEmpty()) 0 else spends.sumOf { it.amountPaise } / spends.size,
+            avgPaymentPaise = if (spends.isEmpty()) 0 else spends.sumOf { it.amountPaise } / spends.size / 100 * 100,
             smallCount = small.size, smallTotalPaise = small.sumOf { it.amountPaise }, smallPerMonthPaise = fullRange.filter { it.isSpend && it.amountPaise < SMALL_LIMIT_PAISE }.sumOf { it.amountPaise } / full / 100 * 100,
             weekendDayVsWeekday = ratio,
             topWeekday = byDay.maxByOrNull { it.value }?.key,

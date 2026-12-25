@@ -19,3 +19,6 @@ service-account*.json
 ios/**/xcuserdata/
 ios/build/
 *.xcuserstate
+
+# Agent worktrees
+.claude/worktrees/

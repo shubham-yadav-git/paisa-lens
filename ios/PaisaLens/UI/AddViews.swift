@@ -153,6 +153,10 @@ struct ShortcutGuideView: View {
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "debited"),
         Item(kind: .credited, title: "Bank SMS · money received", icon: "arrow.down.left.circle",
              trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "credited"),
+        Item(kind: .spent, title: "Card spends (\u{201C}Spent Rs…\u{201D})", icon: "creditcard",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "spent"),
+        Item(kind: .sent, title: "UPI sends (\u{201C}Sent Rs…\u{201D})", icon: "paperplane",
+             trigger: "Message", filter: "Message Contains → paste", action: "Log bank message", copy: "sent"),
         Item(kind: .email, title: "Bank & order emails", icon: "envelope",
              trigger: "Email", filter: "Account → pick your mail account", action: "Log email", copy: nil),
     ]
@@ -161,7 +165,7 @@ struct ShortcutGuideView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Connect your bank messages").font(.title2.bold())
-                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type.")
+                Text("Paisa Lens is ready. iOS only asks you to save each automation yourself, once. Tap a button, then follow the short path in Shortcuts. Nothing to type. Banks word their messages differently, so set up all four SMS rows; a message caught twice is counted once.")
                     .font(.subheadline).foregroundStyle(Brand.muted)
 
                 ForEach(items, id: \.kind) { connectCard($0) }
@@ -182,6 +186,11 @@ struct ShortcutGuideView: View {
                     Text("Sent Rs.1.00 From HDFC Bank A/C *1234 To TEST SHOP On 24/12/26 Ref 436512345678")
                         .font(.caption.monospaced()).textSelection(.enabled)
                     Text("Then open the entry and turn on Exclude from totals.").font(.footnote)
+                }
+                Card {
+                    Label("Runs silently", systemImage: "bell.slash").font(.subheadline.weight(.semibold))
+                    Text("In each automation, choose Run Immediately and turn off Notify When Run. Paisa Lens works in the background and doesn't open.")
+                        .font(.footnote)
                 }
                 Card {
                     Label("Missed some?", systemImage: "arrow.clockwise").font(.subheadline.weight(.semibold))

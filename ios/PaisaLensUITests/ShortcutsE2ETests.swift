@@ -15,16 +15,21 @@ final class ShortcutsE2ETests: XCTestCase {
     }
 
     func testLogBankMessageThroughShortcuts() throws {
-        XCUIApplication().launch()          // registers the App Intents
-        sleep(2)
+        // Not launched by the test (XCTest attaching to the app changes how it starts).
+        // The app must have been opened once since install so its actions are registered.
+        let app = XCUIApplication(bundleIdentifier: "com.shubhamy.paisalens")
         UIPasteboard.general.string = Self.sms
+        shortcuts.terminate()               // fresh state: no editor left open by an earlier run
         shortcuts.launch()
         sleep(2)
+        if shortcuts.buttons["BackButton"].exists && !shortcuts.buttons["Create Shortcut"].exists { shortcuts.buttons["BackButton"].tap(); sleep(1) }
         if shortcuts.alerts.buttons["OK"].exists { shortcuts.alerts.buttons["OK"].tap() }
         shortcuts.buttons["Create Shortcut"].tap()
         sleep(2)
         let search = shortcuts.searchFields["Search Actions"]
-        search.tap(); search.typeText("Log bank message")
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap(); sleep(1)
+        search.typeText("Log bank message")
         sleep(2)
         shortcuts.cells["Log bank message"].firstMatch.tap()
         sleep(2)
@@ -54,5 +59,7 @@ final class ShortcutsE2ETests: XCTestCase {
         let found = shortcuts.descendants(matching: .any).matching(reply).firstMatch.exists
             || springboard.descendants(matching: .any).matching(reply).firstMatch.exists
         XCTAssertTrue(found, "Paisa Lens didn't reply 'Logged in Paisa Lens'")
+        // The action must run in the background: Paisa Lens must not come to the front.
+        XCTAssertNotEqual(app.state, .runningForeground, "Running the action opened Paisa Lens")
     }
 }

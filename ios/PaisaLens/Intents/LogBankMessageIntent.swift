@@ -13,6 +13,9 @@ struct LogBankMessageIntent: AppIntent {
         "Reads a bank or UPI SMS on this iPhone and adds the transaction to Paisa Lens. OTPs, promotions and personal messages are dropped without being saved.",
         categoryName: "Transactions")
     static var openAppWhenRun = false
+    /// iOS 26+ replaced openAppWhenRun with supportedModes; without this the app is brought to the front.
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
     static var isDiscoverable = true
 
     @Parameter(title: "Message", description: "The SMS text (Shortcut Input).",
@@ -61,6 +64,9 @@ struct LogEmailIntent: AppIntent {
         "Reads a bank alert or order confirmation email on this iPhone and adds it to Paisa Lens. Every other email is dropped without being saved.",
         categoryName: "Transactions")
     static var openAppWhenRun = false
+    /// iOS 26+ replaced openAppWhenRun with supportedModes; without this the app is brought to the front.
+    @available(iOS 26.0, *)
+    static var supportedModes: IntentModes { .background }
     static var isDiscoverable = true
 
     @Parameter(title: "Email", description: "The email (Shortcut Input).",
@@ -98,7 +104,7 @@ struct LogEmailIntent: AppIntent {
 /// When each Shortcuts automation last ran, so the setup screen can show it's connected.
 /// Only a timestamp per automation is kept, never the message.
 enum Connections {
-    enum Kind: String, CaseIterable { case debited, credited, email }
+    enum Kind: String, CaseIterable { case debited, credited, spent, sent, email }
 
     static func lastRun(_ k: Kind) -> Date? {
         let t = UserDefaults.standard.double(forKey: "conn.\(k.rawValue)")
@@ -112,8 +118,7 @@ enum Connections {
     /// The Message automations are keyed on these words, so the text says which one ran.
     static func noteSms(_ text: String, at ms: Int64) {
         let t = text.lowercased()
-        if t.contains("debited") || t.contains("spent") || t.contains("sent rs") { note(.debited, at: ms) }
-        if t.contains("credited") || t.contains("received") { note(.credited, at: ms) }
+        for k in [Kind.debited, .credited, .spent, .sent] where t.contains(k.rawValue) { note(k, at: ms) }
     }
 
     static func reset() { Kind.allCases.forEach { UserDefaults.standard.removeObject(forKey: "conn.\($0.rawValue)") } }

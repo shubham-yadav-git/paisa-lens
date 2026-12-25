@@ -116,7 +116,7 @@ struct Patterns {
         let late = hours.filter { $0.key >= 22 || $0.key < 4 }.values.reduce(0, +)
         let hourCounts = timed.orderedGroups { ins.hour($0.timestamp) }.map { ($0.0, $0.1.count) }
         let recurring = ins.recurring(txns)
-        let recurringMonthly = recurring.reduce(Int64(0)) { $0 + $1.typicalPaise * 30 / Int64(max($1.intervalDays, 1)) }
+        let recurringMonthly = recurring.reduce(Int64(0)) { $0 + $1.typicalPaise * 30 / Int64(max($1.intervalDays, 1)) } / 100 * 100
 
         var o = PatternOverview(
             from: start, to: end, monthsCovered: n,
@@ -129,7 +129,7 @@ struct Patterns {
             lowestMonth: withData.count >= 2 ? withData.min { $0.1 < $1.1 } : nil,
             categories: categories, merchants: merchants,
             paymentsPerMonth: fullSpends.count / full,
-            avgPaymentPaise: spends.isEmpty ? 0 : spends.reduce(0) { $0 + $1.amountPaise } / Int64(spends.count),
+            avgPaymentPaise: spends.isEmpty ? 0 : spends.reduce(0) { $0 + $1.amountPaise } / Int64(spends.count) / 100 * 100,
             smallCount: small.count, smallTotalPaise: small.reduce(0) { $0 + $1.amountPaise },
             smallPerMonthPaise: smallFull / Int64(full) / 100 * 100,
             weekendDayVsWeekday: ratio,
