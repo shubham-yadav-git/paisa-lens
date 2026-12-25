@@ -50,7 +50,7 @@ object Upcoming {
         for (c in cards) {
             val due = c.statement?.dueDate ?: continue
             if (c.remainingPaise <= 0 || !inWindow(due, today)) continue
-            out += UpcomingItem("${c.issuer} card bill", c.remainingPaise, due, group(due, today), due < today, cardLast4 = c.last4)
+            out += UpcomingItem(c.billTitle, c.remainingPaise, due, group(due, today), due < today, cardLast4 = c.last4)
         }
         return out.sortedWith(compareBy<UpcomingItem> { it.date }.thenByDescending { it.amountPaise })
     }

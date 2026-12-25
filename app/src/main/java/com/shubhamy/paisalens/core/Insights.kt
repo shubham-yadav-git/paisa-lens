@@ -24,8 +24,14 @@ data class TxnView(
     val accountLast4: String? = null,
     /** The counterparty as written (before display clean-up), for bill-payment matching. */
     val counterparty: String? = null,
+    /** On an account the user marked "Not mine": left out of every total, still listed under the account. */
+    val notMine: Boolean = false,
+    /** The account it counts under: a linked debit card's parent account, else [accountLast4]. */
+    val rollupLast4: String? = accountLast4,
+    /** Display name of that account ("Salary account", "HDFC ••1234"), for "How you paid". */
+    val accountName: String? = null,
 ) {
-    val counts get() = !excluded && kind != Kind.FAILED
+    val counts get() = !excluded && !notMine && kind != Kind.FAILED
     val isSpend get() = counts && direction == Direction.DEBIT && category.isSpending
     val isRefund get() = counts && direction == Direction.CREDIT && category == Category.REFUND
     val isIncome get() = counts && direction == Direction.CREDIT && category == Category.INCOME
@@ -44,6 +50,12 @@ data class MonthSummary(
     /** The month's spending rows, for drill-downs that are easier as ids. */
     val spendRows: List<TxnView> = emptyList(),
 ) {
+    /** "How you paid": spending per account (linked cards under their account), by display name; null key = no account named. */
+    val byAccount: List<Pair<String?, Long>> get() = spendRows.groupBy { it.rollupLast4 }
+        .map { (k, v) -> k to v.sumOf { it.amountPaise } }.sortedByDescending { it.second }
+    fun accountLabel(last4: String?): String = last4?.let { l -> spendRows.firstOrNull { it.rollupLast4 == l }?.accountName ?: "A/c ••$l" } ?: "Other / not shown"
+    fun accountDrill(last4: String?) = f(accountLabel(last4)).copy(ids = spendRows.filter { it.rollupLast4 == last4 }.mapTo(HashSet()) { it.id }).copy(basis = Basis.SPEND)
+
     val netSpentPaise get() = (spentPaise - refundsPaise).coerceAtLeast(0)
 
     // Drill-downs: the transactions behind each number above.

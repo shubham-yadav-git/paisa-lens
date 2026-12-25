@@ -20,21 +20,51 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
     /** [DELETED]: the user deleted this record before (tombstone), so it is not added again. */
     enum class Outcome { ADDED, MERGED, LINKED, ASKED, DUPLICATE, DELETED }
 
+    // ---- the user's accounts ----
+
+    /** Cached [AccountBook]; null after anything it is built from changes. */
+    @Volatile private var bookCache: AccountBook? = null
+
+    /** The user's accounts (stored edits + self IDs + auto-detected), for the matcher, categoriser and summaries. */
+    suspend fun loadBook(): AccountBook = bookCache ?: buildBook().also { bookCache = it }
+
+    private suspend fun buildBook(): AccountBook {
+        val counts = dao.accountTxnCounts().associate { it.last4 to (it.n to it.lastSeen) }
+        val detected = AccountDetect.detect(dao.accountUsage().map { it.toUsage() }, counts, dao.cardEvents().map { it.toEvent() })
+        return AccountBook.build(dao.accounts().map { it.toSetting() }, dao.selfIds().mapNotNull { it.toSelfId() }, detected)
+    }
+
+    private fun invalidateBook() { bookCache = null }
+
     suspend fun ingest(record: ParsedRecord): Outcome = lock.withLock {
-        tx.run { ingestLocked(record) }
+        tx.run { ingestLocked(record, bookFor(record)) }
+    }
+
+    /** A record on an account the cached book hasn't seen yet rebuilds it, so the new account is known next time. */
+    private suspend fun bookFor(record: ParsedRecord): AccountBook {
+        val b = loadBook()
+        if (record.accountLast4 != null && b.find(record.accountLast4) == null) invalidateBook()
+        return b
     }
 
     suspend fun ingestAll(records: List<ParsedRecord>): Map<Outcome, Int> = lock.withLock {
         val counts = mutableMapOf<Outcome, Int>()
         // Oldest first so live records (SMS) come before later statement rows of the same day.
         for (chunk in records.sortedBy { it.timestamp }.chunked(200)) {
-            tx.run { for (r in chunk) counts.merge(ingestLocked(r), 1, Int::plus) }
+            invalidateBook()
+            val book = loadBook()
+            tx.run { for (r in chunk) counts.merge(ingestLocked(r, book), 1, Int::plus) }
+        }
+        // Card events and new accounts can arrive after the payments they explain: re-derive once at the end.
+        if ((counts[Outcome.ADDED] ?: 0) + (counts[Outcome.MERGED] ?: 0) + (counts[Outcome.LINKED] ?: 0) + (counts[Outcome.ASKED] ?: 0) > 0) {
+            invalidateBook()
+            tx.run { recomputeLocked() }
         }
         counts
     }
 
     /** Every ingestion path (SMS, notifications, email, statements, mbox, shared text) ends here. */
-    private suspend fun ingestLocked(record: ParsedRecord): Outcome {
+    private suspend fun ingestLocked(record: ParsedRecord, book: AccountBook = AccountBook.EMPTY): Outcome {
         if (dao.anyDeleted(tombstoneChecks(record))) return Outcome.DELETED
         if (dao.hashExists(record.rawHash)) return Outcome.DUPLICATE
         // A copy of a deleted payment from another source (statement row, email receipt).
@@ -47,25 +77,27 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         val txns = (near + byRef).distinctBy { it.id }
         val records = if (txns.isEmpty()) emptyMap() else dao.recordsFor(txns.map { it.id }).groupBy { it.txnId }
         val candidates = txns.map { t ->
-            Matcher.Candidate(t.id, t.amountPaise, t.direction, t.kind, t.timestamp, records[t.id].orEmpty().map { it.toParsed() })
+            Matcher.Candidate(t.id, t.amountPaise, t.direction, t.kind, t.timestamp, records[t.id].orEmpty().map { it.toParsed() }, linked = t.transferPeerId != null)
         }
         val overrides = overrideMap()
-        return when (val d = Matcher.decide(record, candidates)) {
+        return when (val d = Matcher.decide(record, candidates, book = book)) {
             Decision.Duplicate -> Outcome.DUPLICATE
-            Decision.New -> { newTxn(record, overrides); Outcome.ADDED }
+            Decision.New -> { newTxn(record, overrides, book); Outcome.ADDED }
             is Decision.Merge -> {
                 dao.insertRecord(RecordEntity.from(d.txnId, record))
-                refresh(d.txnId, overrides)
+                refresh(d.txnId, overrides, book)
                 Outcome.MERGED
             }
             is Decision.Link -> {
-                val id = newTxn(record, overrides)
+                val id = newTxn(record, overrides, book)
                 val other = dao.get(d.txnId)!!
                 val mine = dao.get(id)!!
                 when (d.type) {
                     Matcher.LinkType.TRANSFER -> {
-                        dao.update(mine.copy(transferPeerId = other.id, category = if (mine.categoryLocked) mine.category else Category.TRANSFER))
-                        dao.update(other.copy(transferPeerId = id, category = if (other.categoryLocked) other.category else Category.TRANSFER))
+                        // Card bill, EMI, wallet top-up or plain transfer, from the two accounts' types.
+                        val a = mine.copy(transferPeerId = other.id); val b = other.copy(transferPeerId = id)
+                        dao.update(a.copy(category = if (a.categoryLocked) a.category else autoCategory(a, dao.records(a.id), overrides, book, b)))
+                        dao.update(b.copy(category = if (b.categoryLocked) b.category else autoCategory(b, dao.records(b.id), overrides, book, a)))
                     }
                     Matcher.LinkType.OFFSET -> {
                         val (credit, debit) = if (mine.direction == Direction.CREDIT) mine to other else other to mine
@@ -77,18 +109,19 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
                 Outcome.LINKED
             }
             is Decision.Ask -> {
-                val id = newTxn(record, overrides)
+                val id = newTxn(record, overrides, book)
                 dao.insertReview(ReviewEntity(txnId = id, otherTxnId = d.txnId, asTransfer = d.asTransfer, score = d.score))
                 Outcome.ASKED
             }
         }
     }
 
-    private suspend fun newTxn(r: ParsedRecord, overrides: Map<String, Category>): Long {
+    private suspend fun newTxn(r: ParsedRecord, overrides: Map<String, Category>, book: AccountBook = AccountBook.EMPTY): Long {
+        val facts = AccountRules.Facts(r.direction, r.kind, r.accountLast4, r.counterparty, listOfNotNull(r.counterparty), r.raw)
         val id = dao.insert(
             TxnEntity(
                 amountPaise = r.amountPaise, direction = r.direction, kind = r.kind, channel = r.channel, timestamp = r.timestamp,
-                counterparty = r.counterparty, category = Categorizer.categorize(r.counterparty, r.direction, r.kind, overrides = overrides),
+                counterparty = r.counterparty, category = AccountRules.category(facts, book, overrides),
                 accountLast4 = r.accountLast4, ref = r.ref?.let(Matcher::normRef), timeKnown = r.source != Source.STATEMENT,
             )
         )
@@ -96,8 +129,19 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         return id
     }
 
+    /** The automatic category of [t] (account rules included); [peer] = the other side of its transfer, if any. */
+    private suspend fun autoCategory(t: TxnEntity, recs: List<RecordEntity>, overrides: Map<String, Category>, book: AccountBook, peer: TxnEntity? = null): Category {
+        val p = peer ?: t.transferPeerId?.let { dao.get(it) }
+        return AccountRules.category(factsOf(t, recs.map { RecordSlim(it.txnId, it.source, it.accountLast4, it.counterparty, it.ref, it.raw) }, p), book, overrides)
+    }
+
+    private fun factsOf(t: TxnEntity, recs: List<RecordSlim>, peer: TxnEntity?) = AccountRules.Facts(
+        t.direction, t.kind, t.accountLast4, t.counterparty, (listOfNotNull(t.counterparty) + recs.mapNotNull { it.counterparty }).distinct(),
+        recs.joinToString("\n") { it.raw }, isOffset = t.offsetOfId != null, hasPeer = t.transferPeerId != null, peerLast4 = peer?.accountLast4,
+    )
+
     /** Recompute a transaction's best fields from all its records. */
-    private suspend fun refresh(txnId: Long, overrides: Map<String, Category>) {
+    private suspend fun refresh(txnId: Long, overrides: Map<String, Category>, book: AccountBook = AccountBook.EMPTY) {
         val t = dao.get(txnId) ?: return
         val recs = dao.records(txnId)
         if (recs.isEmpty()) { dao.delete(txnId); return }
@@ -105,19 +149,18 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
         val name = recs.mapNotNull { r -> r.counterparty?.let { it to nameRank(r.source, it) } }.maxByOrNull { it.second }?.first
         val kind = recs.map { it.kind }.firstOrNull { it != Kind.PAYMENT } ?: Kind.PAYMENT
         val channel = recs.map { it.channel }.firstOrNull { it != Channel.OTHER } ?: Channel.OTHER
-        val isTransfer = t.transferPeerId != null
-        dao.update(
-            t.copy(
-                timestamp = (live.minByOrNull { it.timestamp } ?: recs.first()).timestamp,
-                timeKnown = live.isNotEmpty(),
-                counterparty = name,
-                kind = kind,
-                channel = channel,
-                accountLast4 = recs.firstNotNullOfOrNull { it.accountLast4 },
-                ref = recs.firstNotNullOfOrNull { it.ref },
-                category = if (t.categoryLocked) t.category else Categorizer.categorize(name, t.direction, kind, isTransfer, overrides),
-            )
+        val next = t.copy(
+            timestamp = (live.minByOrNull { it.timestamp } ?: recs.first()).timestamp,
+            timeKnown = live.isNotEmpty(),
+            counterparty = name,
+            kind = kind,
+            channel = channel,
+            accountLast4 = recs.firstNotNullOfOrNull { it.accountLast4 },
+            ref = recs.firstNotNullOfOrNull { it.ref },
         )
+        // A reversal SMS rarely names the shop; keep the merchant copied from the payment it offsets.
+        val named = if (next.counterparty == null && t.offsetOfId != null) next.copy(counterparty = t.counterparty) else next
+        dao.update(named.copy(category = if (t.categoryLocked) t.category else autoCategory(named, recs, overrides, book)))
     }
 
     private fun nameRank(source: Source, name: String): Int {
@@ -155,14 +198,15 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             val oldTxn = r.txnId
             if (dao.records(oldTxn).size < 2) return@run
             val o = overrideMap()
+            val book = loadBook()
             val p = r.toParsed()
             val id = dao.insert(
                 TxnEntity(amountPaise = p.amountPaise, direction = p.direction, kind = p.kind, channel = p.channel, timestamp = p.timestamp,
-                    counterparty = p.counterparty, category = Categorizer.categorize(p.counterparty, p.direction, p.kind, overrides = o),
+                    counterparty = p.counterparty, category = AccountRules.category(AccountRules.Facts(p.direction, p.kind, p.accountLast4, p.counterparty, listOfNotNull(p.counterparty), p.raw), book, o),
                     accountLast4 = p.accountLast4, ref = p.ref, timeKnown = p.source != Source.STATEMENT)
             )
             dao.moveRecord(recordId, id)
-            refresh(oldTxn, o)
+            refresh(oldTxn, o, book)
         }
     }
 
@@ -171,14 +215,16 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             if (accept) {
                 val a = dao.get(review.otherTxnId); val b = dao.get(review.txnId)
                 if (a != null && b != null) {
+                    val book = loadBook(); val o = overrideMap()
                     if (review.asTransfer) {
-                        dao.update(a.copy(transferPeerId = b.id, category = Category.TRANSFER))
-                        dao.update(b.copy(transferPeerId = a.id, category = Category.TRANSFER))
+                        val a2 = a.copy(transferPeerId = b.id); val b2 = b.copy(transferPeerId = a.id)
+                        dao.update(a2.copy(category = if (a2.categoryLocked) a2.category else autoCategory(a2, dao.records(a2.id), o, book, b2)))
+                        dao.update(b2.copy(category = if (b2.categoryLocked) b2.category else autoCategory(b2, dao.records(b2.id), o, book, a2)))
                     } else {
                         dao.moveRecords(b.id, a.id)
                         dao.delete(b.id)
                         dao.resolveReviewsFor(b.id)
-                        refresh(a.id, overrideMap())
+                        refresh(a.id, o, book)
                     }
                 }
             }
@@ -225,11 +271,12 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
             dao.deleteRecordsOf(idList)
             dao.deleteTxns(idList)
             val o = overrideMap()
+            val book = loadBook()
             for (l in linked) {
                 val peerGone = l.transferPeerId in idSet
                 dao.setLinks(l.id, l.transferPeerId.takeUnless { it in idSet }, l.offsetOfId.takeUnless { it in idSet })
                 // No longer a transfer: categorise it again (unless the user picked the category).
-                if (peerGone) refresh(l.id, o)
+                if (peerGone) refresh(l.id, o, book)
             }
             Deleted(txns, records, linked, reviews, tombstones)
         }
@@ -268,7 +315,134 @@ class Repository(val dao: TxnDao, private val tx: TxRunner, private val clock: (
 
     /** Stores a credit-card statement or limit; the same SMS twice is ignored (rawHash). */
     suspend fun addCardEvent(event: CardEvent, sender: String, body: String): Boolean =
-        dao.insertCardEvent(CardEventEntity.from(event, rawHashOf(Source.SMS, sender.trim().uppercase(), event.timestamp, body))) != -1L
+        (dao.insertCardEvent(CardEventEntity.from(event, rawHashOf(Source.SMS, sender.trim().uppercase(), event.timestamp, body))) != -1L)
+            .also { if (it) invalidateBook() }
+
+    // ---- accounts: edits and the recompute pass ----
+
+    /**
+     * Saves the user's edits to one account (nickname, type, bank, mine, link) or a manual account,
+     * then re-derives transfer links and categories for existing data, all in one transaction.
+     * Returns how many transactions changed.
+     */
+    suspend fun saveAccount(s: AccountSetting): Int = lock.withLock {
+        tx.run {
+            dao.putAccount(AccountEntity.from(s.copy(nickname = s.nickname?.trim()?.takeIf { it.isNotEmpty() }?.take(AccountSetting.MAX_NICKNAME),
+                linkedTo = s.linkedTo?.takeIf { it != s.key }, createdAt = if (s.createdAt == 0L) clock() else s.createdAt)))
+            invalidateBook()
+            recomputeLocked()
+        }
+    }
+
+    /** Drops the stored edits of an account (back to auto-detected), or a manual account. */
+    suspend fun forgetAccount(key: String): Int = lock.withLock {
+        tx.run {
+            dao.deleteAccount(key)
+            invalidateBook()
+            recomputeLocked()
+        }
+    }
+
+    /** Puts an account row back exactly as it was ([prev] null = no row), for undo. */
+    suspend fun restoreAccount(key: String, prev: AccountSetting?): Int = lock.withLock {
+        tx.run {
+            if (prev == null) dao.deleteAccount(key) else dao.putAccount(AccountEntity.from(prev))
+            invalidateBook()
+            recomputeLocked()
+        }
+    }
+
+    suspend fun addSelfId(value: String, kind: SelfIdKind): Int = lock.withLock {
+        val v = SelfId.normalize(value, kind) ?: return@withLock 0
+        tx.run {
+            dao.putSelfId(SelfIdEntity.from(SelfId(v, kind, clock())))
+            invalidateBook()
+            recomputeLocked()
+        }
+    }
+
+    suspend fun removeSelfId(value: String): Int = lock.withLock {
+        tx.run {
+            dao.deleteSelfId(value)
+            invalidateBook()
+            recomputeLocked()
+        }
+    }
+
+    /** Re-derives everything account-driven over existing data (one transaction). Returns how many transactions changed. */
+    suspend fun recomputeAccounts(): Int = lock.withLock {
+        invalidateBook()
+        tx.run { recomputeLocked() }
+    }
+
+    /**
+     * The recompute pass (section 5, rule 8). Derives the target state of every transaction from
+     * the current accounts, self IDs and records, and writes only rows that differ:
+     *
+     *  - Transfer links: a link backed by a shared reference number or by the user accepting
+     *    "Is this a transfer?" is the user's / the bank's and is kept. Any other link was made by the
+     *    account rules and is dropped when a side is now "Not mine" or both sides became one account.
+     *    New qualifying pairs are linked one-to-one; a pair the user said no to never is. An open
+     *    question about a pair that gets linked is removed, and asked again if the link goes away.
+     *  - Categories: [AccountRules.category] for every row whose category the user didn't pick.
+     *
+     * Never touches locked categories, notes, exclusions or deletions. Pure in-memory work over
+     * one read of txns + records; runs inside the caller's transaction.
+     */
+    private suspend fun recomputeLocked(): Int {
+        val book = loadBook()
+        val txns = dao.all()
+        if (txns.isEmpty()) return 0
+        val byId = HashMap<Long, TxnEntity>(txns.size * 2).apply { txns.forEach { put(it.id, it) } }
+        val recs = dao.allRecordsSlim().groupBy { it.txnId }
+        val overrides = overrideMap()
+        val reviews = dao.allReviews().filter { it.asTransfer }
+        val confirmed = reviews.filter { it.resolved }.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
+        val open = reviews.filter { !it.resolved }
+        val peer = HashMap<Long, Long?>()
+        txns.forEach { peer[it.id] = it.transferPeerId }
+        fun refs(t: TxnEntity) = (listOfNotNull(t.ref) + recs[t.id].orEmpty().mapNotNull { it.ref }).toSet()
+        fun side(t: TxnEntity) = AccountRules.Side(t.id, t.amountPaise, t.direction, t.kind, t.accountLast4, t.timestamp, !t.timeKnown)
+        fun live(t: TxnEntity) = recs[t.id].orEmpty().any { it.source == Source.SMS }
+
+        // 1. Drop automatic links that no longer qualify.
+        val reask = mutableListOf<Pair<Long, Long>>()
+        for (t in txns) {
+            val p = t.transferPeerId?.let { byId[it] } ?: continue
+            if (t.id > p.id) continue
+            val durable = refs(t).intersect(refs(p)).isNotEmpty() || AccountRules.key(t.id, p.id) in confirmed
+            // Only account facts undo a link: a side marked not mine, or both sides now one account (linked card).
+            val broken = book.isNotMine(t.accountLast4) || book.isNotMine(p.accountLast4) ||
+                t.accountLast4 != null && p.accountLast4 != null && book.same(t.accountLast4, p.accountLast4)
+            if (durable || !broken) continue
+            peer[t.id] = null; peer[p.id] = null
+            // Today's behaviour without the account rules: ask about a live debit/credit pair minutes apart.
+            if (live(t) && live(p) && kotlin.math.abs(t.timestamp - p.timestamp) <= Matcher.LIVE_WINDOW_MS) reask += t.id to p.id
+        }
+        // 2. Link new pairs between the user's own accounts. A resolved question on an unlinked pair = the user said no.
+        val rejected = confirmed.filterTo(HashSet()) { (a, b) -> peer[a] != b }
+        val free = txns.filter { peer[it.id] == null }.map(::side)
+        val linkedNow = HashSet<Pair<Long, Long>>()
+        for ((a, b) in AccountRules.pairs(free, book, rejected)) { peer[a] = b; peer[b] = a; linkedNow += AccountRules.key(a, b) }
+        open.filter { AccountRules.key(it.txnId, it.otherTxnId) in linkedNow }.takeIf { it.isNotEmpty() }?.let { dao.deleteReviews(it.map { r -> r.id }) }
+        val asked = open.mapTo(HashSet()) { AccountRules.key(it.txnId, it.otherTxnId) }
+        for ((a, b) in reask) if (AccountRules.key(a, b) !in asked && peer[a] == null && peer[b] == null)
+            dao.insertReview(ReviewEntity(txnId = maxOf(a, b), otherTxnId = minOf(a, b), asTransfer = true, score = Matcher.ASK))
+
+        // 3. Categories, and write what changed.
+        var changed = 0
+        for (t in txns) {
+            val p = peer[t.id]
+            val linked = t.copy(transferPeerId = p)
+            val cat = if (t.categoryLocked) t.category
+                else AccountRules.category(factsOf(linked, recs[t.id].orEmpty(), p?.let { byId[it] }), book, overrides)
+            if (p != t.transferPeerId || cat != t.category) {
+                dao.update(linked.copy(category = cat))
+                changed++
+            }
+        }
+        return changed
+    }
 
     suspend fun setBudget(category: Category?, paise: Long?) {
         val key = category?.name ?: "ALL"

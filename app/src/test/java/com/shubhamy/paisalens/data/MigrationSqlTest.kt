@@ -182,4 +182,73 @@ class MigrationSqlTest {
             assertNull(e.optJSONArray("indices")?.takeIf { it.length() > 0 })
         }
     }
+    // ---- v4: accounts and self_ids ----
+
+    private fun assertV4Works(c: Connection) {
+        exec(c, listOf(
+            "INSERT INTO accounts (`key`, last4, bank, type, nickname, linkedTo, createdAt) VALUES ('acct:1234', '1234', 'HDFC', 'SAVINGS', 'Salary account', NULL, 1)",
+            "INSERT INTO accounts (`key`, last4, bank, type, nickname, mine, linkedTo, manual, createdAt) VALUES ('acct:9999', '9999', 'HDFC', 'DEBIT_CARD', NULL, 1, 'acct:1234', 0, 2)",
+            "INSERT INTO self_ids (value, kind, createdAt) VALUES ('SHUBHAM YADAV', 'NAME', 3)",
+        ))
+        // Defaults: mine = 1, manual = 0.
+        assertEquals(1, count(c, "SELECT mine FROM accounts WHERE `key` = 'acct:1234'"))
+        assertEquals(0, count(c, "SELECT manual FROM accounts WHERE `key` = 'acct:1234'"))
+        assertThrows(java.sql.SQLException::class.java) { exec(c, listOf("INSERT INTO accounts (`key`, last4, createdAt) VALUES ('acct:1234', '1234', 4)")) }
+        assertThrows(java.sql.SQLException::class.java) { exec(c, listOf("INSERT INTO self_ids (value, kind, createdAt) VALUES ('SHUBHAM YADAV', 'NAME', 5)")) }
+    }
+
+    @Test fun migration3to4MatchesFreshV4AndKeepsData() {
+        assertEquals(4, schema(4).getInt("version"))
+        mem().use { migrated ->
+            create(migrated, schema(3))
+            seedV2(migrated)
+            assertV3Works(migrated)
+            exec(migrated, Migrations.V3_TO_V4)
+            mem().use { fresh -> create(fresh, schema(4)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(7, count(migrated, "SELECT transferPeerId FROM txn WHERE id = 8"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn WHERE note = 'family' AND categoryLocked = 1"))
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM card_events"))
+            assertEquals(2, count(migrated, "SELECT COUNT(*) FROM dismissals"))
+            assertEquals(0, count(migrated, "SELECT COUNT(*) FROM accounts"))
+            assertV4Works(migrated)
+            exec(migrated, Migrations.V3_TO_V4)
+        }
+    }
+
+    @Test fun migration1to2to3to4MatchesFreshV4AndKeepsData() {
+        mem().use { migrated ->
+            create(migrated, schema(1))
+            exec(migrated, listOf(
+                "INSERT INTO txn (id, amountPaise, direction, kind, channel, timestamp, counterparty, category, categoryLocked, accountLast4, ref, timeKnown, excluded) " +
+                    "VALUES (7, 64900, 'DEBIT', 'PAYMENT', 'UPI', 1766550000000, 'NETFLIX', 'ENTERTAINMENT', 0, '1234', NULL, 1, 0)",
+                "INSERT INTO record (txnId, source, sender, timestamp, amountPaise, direction, kind, channel, accountLast4, balancePaise, rawHash, raw) " +
+                    "VALUES (7, 'SMS', 'AD-HDFCBK', 1766550000000, 64900, 'DEBIT', 'PAYMENT', 'UPI', '1234', 4200000, 'h1', 'raw')",
+            ))
+            exec(migrated, Migrations.V1_TO_V2)
+            exec(migrated, Migrations.V2_TO_V3)
+            exec(migrated, Migrations.V3_TO_V4)
+            mem().use { fresh -> create(fresh, schema(4)); assertEquals(describe(fresh), describe(migrated)) }
+            assertEquals(1, count(migrated, "SELECT COUNT(*) FROM txn"))
+            assertEquals(4200000, count(migrated, "SELECT balancePaise FROM record WHERE rawHash = 'h1'"))
+            assertV3Works(migrated)
+            assertV4Works(migrated)
+        }
+    }
+
+    @Test fun v3TablesUnchangedInV4() {
+        fun tables(db: JSONObject) = db.getJSONArray("entities").let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("tableName") to a.getJSONObject(it).toString() } }
+        val t3 = tables(schema(3)); val t4 = tables(schema(4))
+        for ((name, json) in t3) assertEquals("table $name changed between v3 and v4", json, t4[name])
+        assertEquals(t3.keys + "accounts" + "self_ids", t4.keys)
+    }
+
+    @Test fun migration4SqlMatchesExportedSchema() {
+        val entities = schema(4).getJSONArray("entities").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+        for ((i, name) in listOf("accounts", "self_ids").withIndex()) {
+            val e = entities.single { it.getString("tableName") == name }
+            assertEquals(e.getString("createSql").replace("\${TABLE_NAME}", name), Migrations.V3_TO_V4[i])
+            assertNull(e.optJSONArray("indices")?.takeIf { it.length() > 0 })
+        }
+    }
 }

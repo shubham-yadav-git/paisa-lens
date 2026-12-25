@@ -1,5 +1,6 @@
 package com.shubhamy.paisalens.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -28,7 +29,10 @@ data class TxnEntity(
     val offsetOfId: Long? = null,
     val note: String? = null,
 ) {
-    fun toView() = TxnView(id, amountPaise, direction, kind, category, Categorizer.displayName(counterparty), timestamp, channel, timeKnown, excluded, accountLast4, counterparty)
+    /** [book] marks not-mine rows (left out of every total), rolls linked cards up to their account and names the account. */
+    fun toView(book: AccountBook) = TxnView(id, amountPaise, direction, kind, category, Categorizer.displayName(counterparty), timestamp, channel, timeKnown, excluded,
+        accountLast4, counterparty, notMine = book.isNotMine(accountLast4), rollupLast4 = book.rootLast4(accountLast4),
+        accountName = accountLast4?.let { book.shortName(it) })
 }
 
 /** One raw observation (SMS, notification, statement row, order). */
@@ -130,3 +134,50 @@ data class DismissalEntity(@PrimaryKey val key: String, val kind: String, val un
         fun from(d: Dismissal) = DismissalEntity(d.key, d.kind.name, d.untilEpochDay, d.createdAt)
     }
 }
+
+/**
+ * An account, card or wallet the user named, typed, marked not mine or added by hand ([AccountSetting]).
+ * Auto-detected accounts without edits are not stored. Same table on iOS.
+ */
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey val key: String,
+    val last4: String,
+    val bank: String?,
+    /** [AccountType] name, or null = auto-guessed. */
+    val type: String?,
+    val nickname: String?,
+    @ColumnInfo(defaultValue = "1") val mine: Boolean = true,
+    /** Key of the account a debit card draws from. */
+    val linkedTo: String?,
+    @ColumnInfo(defaultValue = "0") val manual: Boolean = false,
+    val createdAt: Long,
+) {
+    fun toSetting() = AccountSetting(key, last4, bank, AccountType.of(type), nickname, mine, linkedTo, manual, createdAt)
+
+    companion object {
+        fun from(s: AccountSetting) = AccountEntity(s.key, s.last4, s.bank, s.type?.name, s.nickname, s.mine, s.linkedTo, s.manual, s.createdAt)
+    }
+}
+
+/** One of the user's own names or UPI IDs, for self-transfer detection ([SelfId]). */
+@Entity(tableName = "self_ids")
+data class SelfIdEntity(@PrimaryKey val value: String, val kind: String, val createdAt: Long) {
+    fun toSelfId() = runCatching { SelfIdKind.valueOf(kind) }.getOrNull()?.let { SelfId(value, it, createdAt) }
+
+    companion object {
+        fun from(s: SelfId) = SelfIdEntity(s.value, s.kind.name, s.createdAt)
+    }
+}
+
+/** Per account and sender: how often it appears, for auto-detecting accounts. */
+data class AccountUsageRow(val last4: String, val sender: String, val source: Source, val n: Int, val lastSeen: Long,
+                           val debitCardHits: Int, val creditCardHits: Int) {
+    fun toUsage() = AccountUsage(last4, sender, source, n, lastSeen, debitCardHits, creditCardHits)
+}
+
+/** Transactions per account. */
+data class AccountTxnCount(val last4: String, val n: Int, val lastSeen: Long)
+
+/** The parts of a record the account rules read. */
+data class RecordSlim(val txnId: Long, val source: Source, val accountLast4: String?, val counterparty: String?, val ref: String?, val raw: String)

@@ -19,7 +19,10 @@ import kotlin.math.abs
  *       so two genuine ₹20 payments seconds apart stay two transactions.
  *       Score >= [AUTO_MERGE] merges; [ASK] .. AUTO_MERGE asks the user.
  *  4. A debit and a credit of the same amount on two different own accounts within minutes looks like a
- *     self-transfer -> suggested to the user, never auto-applied.
+ *     self-transfer. With an [AccountBook] (the user's accounts) a pair between two MINE accounts is
+ *     linked as a transfer ([AccountRules.canPair]); otherwise it is suggested to the user.
+ *
+ * With a book, a linked debit card and its bank account count as the same account ([AccountBook.same]).
  */
 object Matcher {
 
@@ -36,6 +39,8 @@ object Matcher {
         val kind: Kind,
         val timestamp: Long,
         val records: List<ParsedRecord>,
+        /** Already one side of a transfer. */
+        val linked: Boolean = false,
     ) {
         val refs: Set<String> get() = records.mapNotNull { it.ref?.let(::normRef) }.toSet()
         val sources: Set<Source> get() = records.map { it.source }.toSet()
@@ -55,7 +60,7 @@ object Matcher {
 
     fun normRef(r: String) = r.uppercase().trimStart('0')
 
-    fun decide(record: ParsedRecord, candidates: List<Candidate>, zone: ZoneId = ZoneId.systemDefault()): Decision {
+    fun decide(record: ParsedRecord, candidates: List<Candidate>, zone: ZoneId = ZoneId.systemDefault(), book: AccountBook = AccountBook.EMPTY): Decision {
         // 1. duplicates of an already stored raw record
         for (c in candidates) for (r in c.records) {
             if (r.rawHash == record.rawHash) return Decision.Duplicate
@@ -84,7 +89,7 @@ object Matcher {
         var best: Pair<Candidate, Int>? = null
         var tie = false
         for (c in candidates) {
-            val s = score(record, c, ref, zone) ?: continue
+            val s = score(record, c, ref, zone, book) ?: continue
             val b = best
             if (b == null || s > b.second) { best = c to s; tie = false } else if (s == b.second) tie = true
         }
@@ -93,7 +98,14 @@ object Matcher {
             if (s >= ASK) return Decision.Ask(c.txnId, s)
         }
 
-        // 4. possible self-transfer between two own accounts
+        // 4. transfer between two of the user's own accounts
+        if (book.enabled && record.accountLast4 != null) {
+            val side = AccountRules.Side(0, record.amountPaise, record.direction, record.kind, record.accountLast4, record.timestamp, record.source == Source.STATEMENT)
+            val fits = candidates.filter { !it.linked && AccountRules.canPair(side, it.side(), book, zone) }
+            val closest = fits.minOfOrNull { abs(it.timestamp - record.timestamp) }
+            val best = fits.filter { abs(it.timestamp - record.timestamp) == closest }
+            if (best.size == 1) return Decision.Link(best.single().txnId, LinkType.TRANSFER)
+        }
         if (record.accountLast4 != null && record.source == Source.SMS) {
             candidates.firstOrNull { c ->
                 c.direction == record.direction.opposite() && c.amountPaise == record.amountPaise &&
@@ -107,12 +119,16 @@ object Matcher {
     private val OFFSET_KINDS = setOf(Kind.REVERSAL, Kind.REFUND)
 
     /** Null when the record cannot be the same payment as [c]. */
-    internal fun score(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId): Int? {
+    private fun Candidate.side() = AccountRules.Side(txnId, amountPaise, direction, kind, records.firstNotNullOfOrNull { it.accountLast4 }, timestamp,
+        records.isNotEmpty() && records.all { it.source == Source.STATEMENT })
+
+    internal fun score(r: ParsedRecord, c: Candidate, normRef: String?, zone: ZoneId, book: AccountBook = AccountBook.EMPTY): Int? {
+        fun same(a: String, b: String) = if (book.enabled) book.same(a, b) else sameAccount(a, b)
         if (r.amountPaise != c.amountPaise || r.direction != c.direction) return null
         if (r.source in c.sources) return null
         // two different reference numbers mean two different payments
         if (normRef != null && c.refs.isNotEmpty() && normRef !in c.refs) return null
-        if (r.accountLast4 != null && c.accounts.isNotEmpty() && c.accounts.none { sameAccount(it, r.accountLast4) }) return null
+        if (r.accountLast4 != null && c.accounts.isNotEmpty() && c.accounts.none { same(it, r.accountLast4) }) return null
 
         val statementInvolved = r.source == Source.STATEMENT || Source.STATEMENT in c.sources
         val orderInvolved = r.source == Source.ORDER || Source.ORDER in c.sources
@@ -134,7 +150,7 @@ object Matcher {
                 if (dt <= 2 * 60_000L) score += 15
             }
         }
-        if (r.accountLast4 != null && c.accounts.any { sameAccount(it, r.accountLast4) }) score += 15
+        if (r.accountLast4 != null && c.accounts.any { same(it, r.accountLast4) }) score += 15
         val names = c.records.mapNotNull { it.counterparty }
         val nameSim = r.counterparty?.let { n -> names.maxOfOrNull { Similarity.merchant(n, it) } } ?: 0.0
         score += when {
@@ -149,7 +165,8 @@ object Matcher {
         return score
     }
 
-    private fun sameAccount(a: String, b: String): Boolean {
+    /** Same last digits (at least 3): "1234" ~ "XX1234" ~ "234". */
+    fun sameAccount(a: String, b: String): Boolean {
         val n = minOf(a.length, b.length, 4)
         return n >= 3 && a.takeLast(n) == b.takeLast(n)
     }

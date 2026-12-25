@@ -38,7 +38,8 @@ object Alerts {
         val budgets = app.repo.dao.budgets()
         if (budgets.isEmpty()) return
         val month = YearMonth.now()
-        val summary = Insights().summary(app.repo.dao.all().map { it.toView() }, month)
+        val book = app.repo.loadBook()
+        val summary = Insights().summary(app.repo.dao.all().map { it.toView(book) }, month)
         val alerted = app.prefs.budgetAlerted.split(",").filter { it.startsWith("$month|") }.toMutableSet()
         for (b in budgets) {
             val cat = if (b.key == "ALL") null else runCatching { Category.valueOf(b.key) }.getOrNull()

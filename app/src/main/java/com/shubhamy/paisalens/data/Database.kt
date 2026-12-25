@@ -123,6 +123,34 @@ interface TxnDao {
     @Query("SELECT * FROM dismissals WHERE `key` = :key") suspend fun dismissal(key: String): DismissalEntity?
     @Query("SELECT * FROM dismissals") fun observeDismissals(): Flow<List<DismissalEntity>>
     @Query("SELECT * FROM dismissals") suspend fun dismissals(): List<DismissalEntity>
+    // accounts and self ids
+    @Query("SELECT * FROM accounts") fun observeAccounts(): Flow<List<AccountEntity>>
+    @Query("SELECT * FROM accounts") suspend fun accounts(): List<AccountEntity>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putAccount(a: AccountEntity)
+    @Query("DELETE FROM accounts WHERE `key` = :key") suspend fun deleteAccount(key: String)
+    @Query("SELECT * FROM self_ids ORDER BY createdAt") fun observeSelfIds(): Flow<List<SelfIdEntity>>
+    @Query("SELECT * FROM self_ids ORDER BY createdAt") suspend fun selfIds(): List<SelfIdEntity>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun putSelfId(s: SelfIdEntity)
+    @Query("DELETE FROM self_ids WHERE value = :value") suspend fun deleteSelfId(value: String)
+    @Query("SELECT accountLast4 AS last4, sender, source, COUNT(*) AS n, MAX(timestamp) AS lastSeen, " +
+        "SUM(CASE WHEN lower(raw) LIKE '%debit card%' OR lower(raw) LIKE '%card used%' THEN 1 ELSE 0 END) AS debitCardHits, " +
+        "SUM(CASE WHEN lower(raw) LIKE '%credit card%' THEN 1 ELSE 0 END) AS creditCardHits " +
+        "FROM record WHERE accountLast4 IS NOT NULL GROUP BY accountLast4, sender, source")
+    fun observeAccountUsage(): Flow<List<AccountUsageRow>>
+    @Query("SELECT accountLast4 AS last4, sender, source, COUNT(*) AS n, MAX(timestamp) AS lastSeen, " +
+        "SUM(CASE WHEN lower(raw) LIKE '%debit card%' OR lower(raw) LIKE '%card used%' THEN 1 ELSE 0 END) AS debitCardHits, " +
+        "SUM(CASE WHEN lower(raw) LIKE '%credit card%' THEN 1 ELSE 0 END) AS creditCardHits " +
+        "FROM record WHERE accountLast4 IS NOT NULL GROUP BY accountLast4, sender, source")
+    suspend fun accountUsage(): List<AccountUsageRow>
+    @Query("SELECT accountLast4 AS last4, COUNT(*) AS n, MAX(timestamp) AS lastSeen FROM txn WHERE accountLast4 IS NOT NULL GROUP BY accountLast4")
+    suspend fun accountTxnCounts(): List<AccountTxnCount>
+    @Query("SELECT accountLast4 AS last4, COUNT(*) AS n, MAX(timestamp) AS lastSeen FROM txn WHERE accountLast4 IS NOT NULL GROUP BY accountLast4")
+    fun observeAccountTxnCounts(): Flow<List<AccountTxnCount>>
+    /** Every record, slim (no IN list: thousands of ids would pass SQLite's bind limit). */
+    @Query("SELECT txnId, source, accountLast4, counterparty, ref, raw FROM record") suspend fun allRecordsSlim(): List<RecordSlim>
+    @Query("SELECT * FROM review") suspend fun allReviews(): List<ReviewEntity>
+    @Query("SELECT COUNT(*) FROM txn") suspend fun txnCount(): Int
+
     /** Drops SKIP rows whose occurrence is long past. */
     @Query("DELETE FROM dismissals WHERE untilEpochDay IS NOT NULL AND untilEpochDay < :today") suspend fun pruneDismissals(today: Long)
 }
@@ -131,8 +159,8 @@ data class SourceCount(val source: Source, val n: Int)
 
 @Database(
     entities = [TxnEntity::class, RecordEntity::class, ReviewEntity::class, CategoryOverrideEntity::class, BudgetEntity::class, UnparsedEntity::class,
-        CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class],
-    version = 3,
+        CardEventEntity::class, DeletedHashEntity::class, DismissalEntity::class, AccountEntity::class, SelfIdEntity::class],
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -147,7 +175,7 @@ abstract class AppDatabase : RoomDatabase() {
             val factory = SupportOpenHelperFactory(DbKey.passphrase(context))
             return Room.databaseBuilder(context, AppDatabase::class.java, NAME)
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
         }
     }
@@ -168,6 +196,13 @@ object Migrations {
         "CREATE TABLE IF NOT EXISTS `deleted_hashes` (`rawHash` TEXT NOT NULL, `deletedAt` INTEGER, PRIMARY KEY(`rawHash`))",
         "CREATE TABLE IF NOT EXISTS `dismissals` (`key` TEXT NOT NULL, `kind` TEXT NOT NULL, `untilEpochDay` INTEGER, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
     )
+
+    /** v4: the user's accounts (nickname, type, mine, linked card) and own names / UPI IDs. Same tables on iOS. */
+    val V3_TO_V4 = listOf(
+        "CREATE TABLE IF NOT EXISTS `accounts` (`key` TEXT NOT NULL, `last4` TEXT NOT NULL, `bank` TEXT, `type` TEXT, `nickname` TEXT, " +
+            "`mine` INTEGER NOT NULL DEFAULT 1, `linkedTo` TEXT, `manual` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+        "CREATE TABLE IF NOT EXISTS `self_ids` (`value` TEXT NOT NULL, `kind` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`value`))",
+    )
 }
 
 /** Adds the card_events table; existing data is untouched. */
@@ -181,5 +216,12 @@ val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
 val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         Migrations.V2_TO_V3.forEach(db::execSQL)
+    }
+}
+
+/** Adds the accounts and self_ids tables; existing data is untouched. */
+val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        Migrations.V3_TO_V4.forEach(db::execSQL)
     }
 }

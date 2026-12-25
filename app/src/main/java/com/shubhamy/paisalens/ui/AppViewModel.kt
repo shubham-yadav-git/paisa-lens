@@ -24,7 +24,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val dao get() = repo.dao
 
     val txns: StateFlow<List<TxnEntity>> = dao.observeAll().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val views: StateFlow<List<TxnView>> = txns.map { l -> l.map { it.toView() } }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** The user's accounts (stored edits + auto-detected + self IDs), rebuilt when any input changes. */
+    private val bookFlow: Flow<AccountBook> = combine(dao.observeAccounts(), dao.observeSelfIds(), dao.observeAccountUsage(), dao.observeAccountTxnCounts(),
+        dao.observeCardEvents()) { stored, self, usage, counts, events ->
+        AccountBook.build(stored.map { it.toSetting() }, self.mapNotNull { it.toSelfId() },
+            AccountDetect.detect(usage.map { it.toUsage() }, counts.associate { it.last4 to (it.n to it.lastSeen) }, events.map { it.toEvent() }))
+    }.flowOn(Dispatchers.Default)
+    val book: StateFlow<AccountBook> = bookFlow.stateIn(viewModelScope, SharingStarted.Eagerly, AccountBook.EMPTY)
+    val selfIds: StateFlow<List<SelfId>> = dao.observeSelfIds().map { l -> l.mapNotNull { it.toSelfId() } }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val views: StateFlow<List<TxnView>> = combine(txns, book) { l, b -> l.map { it.toView(b) } }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val reviews = dao.openReviews().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val budgets = dao.observeBudgets().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val unparsed = dao.observeUnparsed().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -32,10 +42,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Balances, credit cards and upcoming bills, recomputed when any of their inputs change. */
     // From the DAO, not `views` (which starts empty): a paid card must not flash as due on start.
-    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll().map { l -> l.map { it.toView() } }, dao.observeCardEvents(), dao.observeBalanceRows(),
-        dao.observeDismissals()) { v, events, rows, dismissals ->
-        MoneySnapshot.of(v, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
-            dismissals = dismissals.mapNotNull { it.toDismissal() })
+    val money: StateFlow<MoneySnapshot> = combine(dao.observeAll(), dao.observeCardEvents(), dao.observeBalanceRows(),
+        dao.observeDismissals(), bookFlow) { t, events, rows, dismissals, b ->
+        MoneySnapshot.of(t.map { it.toView(b) }, events.map { it.toEvent() }, rows.map { it.toObservation() }, System.currentTimeMillis(),
+            dismissals = dismissals.mapNotNull { it.toDismissal() }, book = b)
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, MoneySnapshot.EMPTY)
 
     init {

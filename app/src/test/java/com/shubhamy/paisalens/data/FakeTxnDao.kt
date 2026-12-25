@@ -14,6 +14,8 @@ class FakeTxnDao : TxnDao {
     val cardRows = mutableListOf<CardEventEntity>()
     val tombstones = mutableMapOf<String, DeletedHashEntity>()
     val dismissalRows = mutableMapOf<String, DismissalEntity>()
+    val accountRows = mutableMapOf<String, AccountEntity>()
+    val selfIdRows = mutableMapOf<String, SelfIdEntity>()
     // AUTOINCREMENT: ids are never reused.
     private var txnSeq = 0L; private var recSeq = 0L; private var reviewSeq = 0L
 
@@ -84,6 +86,26 @@ class FakeTxnDao : TxnDao {
     override suspend fun dismissal(key: String) = dismissalRows[key]
     override fun observeDismissals(): Flow<List<DismissalEntity>> = flowOf(dismissalRows.values.toList())
     override suspend fun dismissals() = dismissalRows.values.toList()
+    override fun observeAccounts(): Flow<List<AccountEntity>> = flowOf(accountRows.values.toList())
+    override suspend fun accounts() = accountRows.values.toList()
+    override suspend fun putAccount(a: AccountEntity) { accountRows[a.key] = a }
+    override suspend fun deleteAccount(key: String) { accountRows.remove(key) }
+    override fun observeSelfIds(): Flow<List<SelfIdEntity>> = flowOf(selfIdRows.values.sortedBy { it.createdAt })
+    override suspend fun selfIds() = selfIdRows.values.sortedBy { it.createdAt }
+    override suspend fun putSelfId(s: SelfIdEntity) { selfIdRows[s.value] = s }
+    override suspend fun deleteSelfId(value: String) { selfIdRows.remove(value) }
+    private fun usage() = recs.values.filter { it.accountLast4 != null }.groupBy { Triple(it.accountLast4!!, it.sender, it.source) }.map { (k, l) ->
+        AccountUsageRow(k.first, k.second, k.third, l.size, l.maxOf { it.timestamp },
+            l.count { it.raw.lowercase().let { r -> "debit card" in r || "card used" in r } }, l.count { "credit card" in it.raw.lowercase() })
+    }
+    override fun observeAccountUsage(): Flow<List<AccountUsageRow>> = flowOf(usage())
+    override suspend fun accountUsage() = usage()
+    private fun counts() = txns.values.filter { it.accountLast4 != null }.groupBy { it.accountLast4!! }.map { (k, l) -> AccountTxnCount(k, l.size, l.maxOf { it.timestamp }) }
+    override suspend fun accountTxnCounts() = counts()
+    override fun observeAccountTxnCounts(): Flow<List<AccountTxnCount>> = flowOf(counts())
+    override suspend fun allRecordsSlim() = recs.values.map { RecordSlim(it.txnId, it.source, it.accountLast4, it.counterparty, it.ref, it.raw) }
+    override suspend fun allReviews() = reviews.values.toList()
+    override suspend fun txnCount() = txns.size
     override suspend fun pruneDismissals(today: Long) { dismissalRows.values.removeIf { it.untilEpochDay != null && it.untilEpochDay < today } }
 }
 
