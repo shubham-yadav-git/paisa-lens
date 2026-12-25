@@ -9,6 +9,8 @@ struct CategoryShare: Equatable, Identifiable {
 
 struct MerchantStat: Equatable, Identifiable {
     let merchant: String; let totalPaise: Int64; let count: Int; let avgPaise: Int64
+    /// `Similarity.key` the payments were grouped by.
+    var key: String = ""
     var id: String { merchant }
 }
 
@@ -40,6 +42,69 @@ struct PatternOverview {
     let biggest: [TxnView]
     var highlights: [Insight] = []
     var isEmpty: Bool { totalSpentPaise == 0 && totalIncomePaise == 0 }
+
+    // Drill-down (docs/specs/drill-down.md): what each number was computed from.
+    var zone: TimeZone = .current
+    /// The full months used by averages (`from` … `lastFull`); equal to `to` unless it's running.
+    var lastFull: YearMonth? = nil
+    var trendFrom: YearMonth? = nil
+    var smallIds: Set<Int64> = []
+    var weekendIds: Set<Int64> = []
+    var recurringIds: Set<Int64> = []
+
+    private var periodLabel: String { from == to ? from.label : "\(from.label) – \(to.label)" }
+    private var fullLabel: String {
+        let l = lastFull ?? to
+        return from == l ? from.label : "\(from.label) – \(l.label)"
+    }
+    private var fullMonths: Int { max((lastFull.map { ($0.year - from.year) * 12 + ($0.month - from.month) } ?? (monthsCovered - 1)) + 1, 1) }
+    private func range(_ basis: TxnBasis, _ title: String, _ subtitle: String? = nil) -> TxnFilter {
+        let (a, b) = TxnFilter.range(from, to, zone: zone)
+        return TxnFilter(from: a, to: b, title: title, subtitle: subtitle ?? periodLabel, basis: basis)
+    }
+    private func full(_ basis: TxnBasis, _ title: String, _ note: String) -> TxnFilter {
+        let (a, b) = TxnFilter.range(from, lastFull ?? to, zone: zone)
+        let months = fullMonths
+        return TxnFilter(from: a, to: b, title: title, subtitle: "\(fullLabel) · \(note) over \(months) full month\(months == 1 ? "" : "s")", basis: basis)
+    }
+    /// Total of the period (`totalSpentPaise`).
+    var spentFilter: TxnFilter { range(.netSpend, "Spending") }
+    /// "Spend / month": the full months it averages.
+    var avgSpendFilter: TxnFilter { full(.netSpend, "Spending", "\(Amounts.format(avgMonthlySpendPaise)) a month") }
+    var avgIncomeFilter: TxnFilter { full(.income, "Income", "\(Amounts.format(avgMonthlyIncomePaise)) a month") }
+    var savedFilter: TxnFilter { full(.flow, "Income and spending", savingsRatePct.map { "kept \($0)%" } ?? "no income") }
+    func monthFilter(_ m: YearMonth) -> TxnFilter { TxnFilter.month(m, zone: zone, basis: .netSpend, title: "Spending") }
+    func categoryFilter(_ c: Category) -> TxnFilter { var f = range(.spend, "\(c.emoji) \(c.label)"); f.category = c; return f }
+    /// The recent-vs-before window of a category's change.
+    func categoryTrendFilter(_ c: CategoryShare) -> TxnFilter {
+        var f = categoryFilter(c.category)
+        if let a = trendFrom, let l = lastFull, let ch = c.changePct {
+            (f.from, f.to) = TxnFilter.range(a, l, zone: zone)
+            f.subtitle = "\(a.label) – \(l.label) · \(ch > 0 ? "+" : "")\(ch)% recent months vs before"
+        }
+        return f
+    }
+    func merchantFilter(_ m: MerchantStat) -> TxnFilter {
+        var f = range(.spend, m.merchant, "\(periodLabel) · \(m.count) payment\(m.count == 1 ? "" : "s"), about \(Amounts.format(m.avgPaise)) each"); f.merchantKey = m.key; return f
+    }
+    var paymentsFilter: TxnFilter { range(.spend, "Payments", "\(periodLabel) · \(paymentsPerMonth) a month, \(Amounts.format(avgPaymentPaise)) on average") }
+    var smallFilter: TxnFilter { var f = range(.spend, "Small payments (under ₹200)", "\(periodLabel) · \(Amounts.format(smallPerMonthPaise)) a month"); f.ids = smallIds; return f }
+    var weekendFilter: TxnFilter {
+        var f = range(.spend, "Weekends", "\(periodLabel)" + (weekendDayVsWeekday.map { String(format: " · a weekend day costs %.1f× a weekday", $0) } ?? ""))
+        f.ids = weekendIds; return f
+    }
+    func weekdayFilter(_ d: Weekday) -> TxnFilter { var f = range(.spend, "\(d.name)s"); f.weekday = d.rawValue; return f }
+    func hourFilter(_ h: Int) -> TxnFilter {
+        var f = range(.spend, "Around \(Patterns.hourLabel(h))", "\(periodLabel) · \(h):00–\(h):59, the busiest hour by number of payments"); f.hourFrom = h; f.hourTo = h + 1; return f
+    }
+    var lateFilter: TxnFilter {
+        var f = range(.spend, "Late night (10 pm – 4 am)", "\(periodLabel) · \(lateNightPct)% of timed spending")
+        f.hourFrom = Insights.LATE.from; f.hourTo = Insights.LATE.to; return f
+    }
+    var recurringFilter: TxnFilter {
+        TxnFilter(ids: recurringIds, title: "Fixed commitments", subtitle: "\(recurringCount) regular payment\(recurringCount == 1 ? "" : "s") · about \(Amounts.format(recurringMonthlyPaise)) a month · all time", basis: .spend)
+    }
+    var biggestFilter: TxnFilter { var f = range(.spend, "Biggest payments"); f.ids = Set(biggest.map(\.id)); return f }
 }
 
 struct Patterns {
@@ -99,7 +164,7 @@ struct Patterns {
             .map { _, list in
                 let total = list.reduce(0) { $0 + $1.amountPaise }
                 let name = Self.firstMax(list.orderedGroups(by: \.merchant).map { ($0.0, $0.1.count) })!
-                return MerchantStat(merchant: name, totalPaise: total, count: list.count, avgPaise: total / Int64(list.count))
+                return MerchantStat(merchant: name, totalPaise: total, count: list.count, avgPaise: total / Int64(list.count), key: Similarity.key(list[0].merchant))
             }
         let merchants = Array(Self.stableDesc(merchantGroups) { $0.totalPaise }.prefix(8))
 
@@ -113,7 +178,7 @@ struct Patterns {
         let timed = spends.filter(\.timeKnown)
         let hours = ins.byHour(spends)
         let timedTotal = hours.values.reduce(0, +)
-        let late = hours.filter { $0.key >= 22 || $0.key < 4 }.values.reduce(0, +)
+        let late = hours.filter { TxnFilter.inHours($0.key, from: Insights.LATE.from, to: Insights.LATE.to) }.values.reduce(0, +)
         let hourCounts = timed.orderedGroups { ins.hour($0.timestamp) }.map { ($0.0, $0.1.count) }
         let recurring = ins.recurring(txns)
         let recurringMonthly = recurring.reduce(Int64(0)) { $0 + $1.typicalPaise * 30 / Int64(max($1.intervalDays, 1)) } / 100 * 100
@@ -139,6 +204,12 @@ struct Patterns {
             lateNightPct: (timed.count < Self.MIN_TIMED || timedTotal == 0) ? 0 : Int(late * 100 / timedTotal),
             recurringMonthlyPaise: recurringMonthly, recurringCount: recurring.count,
             biggest: Array(Self.stableDesc(spends) { $0.amountPaise }.prefix(5)))
+        o.zone = zone
+        o.lastFull = lastFull
+        o.trendFrom = canTrend ? lastFull.minus(2 * recentN - 1) : nil
+        o.smallIds = Set(small.map(\.id))
+        o.weekendIds = Set(spends.filter { [.SAT, .SUN].contains(ins.weekday($0.timestamp)) }.map(\.id))
+        o.recurringIds = Set(recurring.flatMap(\.ids))
         o.highlights = highlights(o)
         return o
     }
@@ -150,34 +221,36 @@ struct Patterns {
         if let s = o.savingsRatePct {
             out.append(Insight(emoji: s >= 20 ? "💪" : (s >= 0 ? "🙂" : "⚠️"),
                                title: s >= 0 ? "You keep \(s)% of what comes in" : "Spending is \(-s)% more than income",
-                               detail: "About \(Amounts.format(o.avgMonthlySpendPaise)) out and \(Amounts.format(o.avgMonthlyIncomePaise)) in\(per)."))
+                               detail: "About \(Amounts.format(o.avgMonthlySpendPaise)) out and \(Amounts.format(o.avgMonthlyIncomePaise)) in\(per).",
+                               filter: o.savedFilter))
         } else {
-            out.append(Insight(emoji: "💸", title: "You spend about \(Amounts.format(o.avgMonthlySpendPaise))\(per)", detail: "No income seen yet in this period, so no savings rate."))
+            out.append(Insight(emoji: "💸", title: "You spend about \(Amounts.format(o.avgMonthlySpendPaise))\(per)", detail: "No income seen yet in this period, so no savings rate.", filter: o.avgSpendFilter))
         }
         if let c = o.categories.first {
-            out.append(Insight(emoji: c.category.emoji, title: "\(c.category.label) is your biggest category", detail: "\(c.pct)% of spending: \(Amounts.format(c.totalPaise))."))
+            out.append(Insight(emoji: c.category.emoji, title: "\(c.category.label) is your biggest category", detail: "\(c.pct)% of spending: \(Amounts.format(c.totalPaise)).", filter: o.categoryFilter(c.category)))
         }
         if let c = o.categories.filter({ $0.changePct != nil && $0.totalPaise >= 1000_00 }).max(by: { abs($0.changePct!) < abs($1.changePct!) }),
            let ch = c.changePct, abs(ch) >= 25 {
-            out.append(Insight(emoji: ch > 0 ? "📈" : "📉", title: "\(c.category.label) \(ch > 0 ? "rising" : "falling"): \(ch > 0 ? "+" : "")\(ch)%", detail: "Recent months compared with the months before."))
+            out.append(Insight(emoji: ch > 0 ? "📈" : "📉", title: "\(c.category.label) \(ch > 0 ? "rising" : "falling"): \(ch > 0 ? "+" : "")\(ch)%", detail: "Recent months compared with the months before.", filter: o.categoryTrendFilter(c)))
         }
         if o.smallCount >= 10 && o.smallPerMonthPaise >= 500_00 {
-            out.append(Insight(emoji: "☕", title: "Small payments add up to \(Amounts.format(o.smallPerMonthPaise))\(per)", detail: "\(o.smallCount) payments under ₹200 in this period."))
+            out.append(Insight(emoji: "☕", title: "Small payments add up to \(Amounts.format(o.smallPerMonthPaise))\(per)", detail: "\(o.smallCount) payments under ₹200 in this period.", filter: o.smallFilter))
         }
         if let r = o.weekendDayVsWeekday {
-            if r >= 1.3 { out.append(Insight(emoji: "🎉", title: "A weekend day costs \(String(format: "%.1f", r))× a weekday", detail: "Weekends are where the money goes.")) }
-            else if r <= 0.7 { out.append(Insight(emoji: "💼", title: "Weekdays cost more than weekends", detail: "A weekend day is \(Self.roundToInt(r * 100))% of a weekday.")) }
+            if r >= 1.3 { out.append(Insight(emoji: "🎉", title: "A weekend day costs \(String(format: "%.1f", r))× a weekday", detail: "Weekends are where the money goes.", filter: o.weekendFilter)) }
+            else if r <= 0.7 { out.append(Insight(emoji: "💼", title: "Weekdays cost more than weekends", detail: "A weekend day is \(Self.roundToInt(r * 100))% of a weekday.", filter: o.weekendFilter)) }
         }
         if let h = o.peakHour {
             out.append(Insight(emoji: "🕗", title: "Your busiest time to pay: around \(Self.hourLabel(h))",
-                               detail: o.lateNightPct >= 15 ? "\(o.lateNightPct)% happens between 10 pm and 4 am." : "From payments with a known time."))
+                               detail: o.lateNightPct >= 15 ? "\(o.lateNightPct)% happens between 10 pm and 4 am." : "From payments with a known time.",
+                               filter: o.hourFilter(h)))
         }
         if o.recurringCount > 0 {
             out.append(Insight(emoji: "🔁", title: "Fixed commitments: \(Amounts.format(o.recurringMonthlyPaise)) a month",
-                               detail: "\(o.recurringCount) regular payment\(o.recurringCount > 1 ? "s" : "") (subscriptions, rent, bills)."))
+                               detail: "\(o.recurringCount) regular payment\(o.recurringCount > 1 ? "s" : "") (subscriptions, rent, bills).", filter: o.recurringFilter))
         }
         if let (m, v) = o.highestMonth, o.monthsCovered >= 3 {
-            out.append(Insight(emoji: "📅", title: "Most expensive month: \(m.label)", detail: "\(Amounts.format(v)), against an average of \(Amounts.format(o.avgMonthlySpendPaise))."))
+            out.append(Insight(emoji: "📅", title: "Most expensive month: \(m.label)", detail: "\(Amounts.format(v)), against an average of \(Amounts.format(o.avgMonthlySpendPaise)).", filter: o.monthFilter(m)))
         }
         return out
     }

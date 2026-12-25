@@ -96,3 +96,38 @@ enum DemoData {
     }
 }
 #endif
+
+#if DEBUG
+/// -PLScreen drill… : opens a drill-down taken from the live summaries (screenshots; simctl can't tap).
+/// Overview: drillHero drillCategory drillMerchant drillLate drillAccount drillUpcoming drillCard.
+/// Insights (-PLTab insights): drillMonthWeekday drillMonthNight drillPatAvg drillPatMerchant drillPatHabit.
+@MainActor
+enum DemoDrill {
+    static func filter(_ name: String?, model: AppModel, insightsTab: Bool = false) -> TxnFilter? {
+        guard let name, name.hasPrefix("drill") else { return nil }
+        let onInsights = name.hasPrefix("drillMonth") || name.hasPrefix("drillPat")
+        guard onInsights == insightsTab else { return nil }
+        let views = model.repo.views
+        let ins = Insights()
+        let s = ins.summary(views, model.month)
+        let notes = ins.insights(views, now: model.month)
+        let o = Patterns().overview(views, end: YearMonth.now(), months: 6)
+        let cards = model.cardSummaries
+        switch name {
+        case "drillHero": return s.spentFilter
+        case "drillCategory": return s.byCategory.first.map { s.categoryFilter($0.0) }
+        case "drillMerchant": return s.topMerchants.first.map { s.merchantFilter($0.0) }
+        case "drillLate": return notes.first { $0.emoji == "🌙" }?.filter ?? ins.lateNightFilter(model.month)
+        case "drillAccount": return model.balances(cards: cards).accounts.first?.filter
+        case "drillUpcoming": return model.upcoming(cards: cards).first { !$0.isCardBill }?.history
+        case "drillCard": return cards.first?.cycleFilter
+        case "drillMonthWeekday": return ins.weekdayFilter(model.month, .SAT)
+        case "drillMonthNight": return ins.dayPartFilter(model.month, .night)
+        case "drillPatAvg": return o.avgSpendFilter
+        case "drillPatMerchant": return o.merchants.first.map(o.merchantFilter)
+        case "drillPatHabit": return o.smallFilter
+        default: return nil
+        }
+    }
+}
+#endif

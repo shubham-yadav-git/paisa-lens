@@ -26,7 +26,7 @@ struct TxnEntity: Codable, Equatable, Identifiable {
 
     func toView() -> TxnView {
         TxnView(id: id, amountPaise: amountPaise, direction: direction, kind: kind, category: category,
-                merchant: displayName, timestamp: timestamp, channel: channel, timeKnown: timeKnown, excluded: excluded)
+                merchant: displayName, timestamp: timestamp, channel: channel, timeKnown: timeKnown, excluded: excluded, accountLast4: accountLast4)
     }
 }
 

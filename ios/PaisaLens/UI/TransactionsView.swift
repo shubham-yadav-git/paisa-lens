@@ -106,20 +106,7 @@ struct TransactionsView: View {
                 Button("Import statement") { showImporter = true }.buttonStyle(.bordered)
             }.listRowBackground(Color.clear)
         }
-        ForEach(days, id: \.0) { _, txns in
-            Section(Fmt.day(txns[0].timestamp)) {
-                ForEach(txns) { t in
-                    NavigationLink(value: t.id) { TxnRow(t: t) }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            // Not role: .destructive, which removes the row before the user confirms.
-                            Button { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }.tint(.red)
-                        }
-                        .contextMenu {
-                            Button(role: .destructive) { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }
-                        }
-                }
-            }
-        }
+        TxnDayRows(days: days, pendingDelete: $pendingDelete)
     }
 
     /// DEBUG -PLScreen select | deleteConfirm | deleted | txnDetail (screenshots of states that need gestures).
@@ -148,6 +135,30 @@ struct TransactionsView: View {
             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Brand.primary)
         }
         .accessibilityLabel("Add transactions")
+    }
+}
+
+/// Day-grouped transaction rows (Transactions and drill-downs): tap opens the detail, swipe or
+/// touch and hold to delete (`pendingDelete` drives the confirmation).
+struct TxnDayRows: View {
+    let days: [(Int, [TxnEntity])]
+    @Binding var pendingDelete: [Int64]?
+
+    var body: some View {
+        ForEach(days, id: \.0) { _, txns in
+            Section(Fmt.day(txns[0].timestamp)) {
+                ForEach(txns) { t in
+                    NavigationLink(value: t.id) { TxnRow(t: t) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            // Not role: .destructive, which removes the row before the user confirms.
+                            Button { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }.tint(.red)
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) { pendingDelete = [t.id] } label: { Label("Delete", systemImage: "trash") }
+                        }
+                }
+            }
+        }
     }
 }
 
