@@ -60,7 +60,14 @@ android {
         // PdfBox logs through android.util.Log; in JVM unit tests those calls just return.
         unitTests.isReturnDefaultValues = true
     }
-    buildFeatures {
+    packaging {
+        resources {
+            // BouncyCastle (pulled in by pdfbox-android for certificate-locked PDFs) ships
+            // ~4 MB of post-quantum algorithm data. PdfBox never references it.
+            excludes += "org/bouncycastle/pqc/**"
+        }
+    }
+        buildFeatures {
         compose = true
         buildConfig = true
     }
