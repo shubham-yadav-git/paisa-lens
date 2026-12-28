@@ -1,3 +1,4 @@
 - Fewer "Unknown" payments: Paisa Lens now finds the shop or person's name in many more bank emails and UPI app notifications.
 - Payments already saved as Unknown are read again and named where the message says who it was.
 - Check for updates from Privacy > About. The Play Store does the checking; Paisa Lens still has no internet access.
+- Share a transaction, list or month as a picture or text. You see what is sent first.

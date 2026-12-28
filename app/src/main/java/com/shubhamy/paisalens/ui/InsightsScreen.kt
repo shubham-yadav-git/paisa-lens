@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Savings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +37,8 @@ fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
     val hours = remember(inMonth) { ins.byHour(inMonth) }
     val recurring = remember(views) { ins.recurring(views) }
     val summary = remember(views, month) { ins.summary(views, month) }
+    var sharing by remember { mutableStateOf(false) }
+    if (sharing) ShareSheet({ ShareContent.of(summary, it) }) { sharing = false }
     var overview by rememberSaveable { mutableStateOf(true) }
     var period by rememberSaveable { mutableStateOf<Int?>(6) }
     val patterns = remember(views, period) { Patterns().overview(views, java.time.YearMonth.now(), period) }
@@ -48,7 +51,12 @@ fun InsightsScreen(vm: AppViewModel, open: (Overlay) -> Unit) {
             }
         }
         if (overview) { patternsOverview(patterns, period, { period = it }, open); return@LazyColumn }
-        item { MonthSwitcher(vm) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { MonthSwitcher(vm) }
+                IconButton(onClick = { sharing = true }, enabled = summary.byCategory.isNotEmpty()) { Icon(Icons.Default.Share, "Share this month's spending") }
+            }
+        }
         item {
             Card(onClick = openBudgets, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {

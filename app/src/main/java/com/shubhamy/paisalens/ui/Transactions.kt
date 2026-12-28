@@ -312,6 +312,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
     var pickCategory by remember { mutableStateOf(false) }
     var note by remember(txn.id) { mutableStateOf(txn.note ?: "") }
     var confirmDelete by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CategoryDot(txn.category)
@@ -321,6 +322,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
                 Text(Instant.ofEpochMilli(txn.timestamp).atZone(ZoneId.systemDefault()).let { it.format(DAY_FMT) + if (txn.timeKnown) " · " + it.format(TIME_FMT) else "" },
                     style = MaterialTheme.typography.bodySmall)
             }
+            IconButton(onClick = { sharing = true }) { Icon(Icons.Default.Share, "Share this transaction") }
         }
         Spacer(Modifier.height(12.dp))
         Text((if (txn.direction == Direction.CREDIT) "+" else "−") + Amounts.format(txn.amountPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
@@ -377,6 +379,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
         Spacer(Modifier.height(32.dp))
     }
     if (pickCategory) CategoryPicker(txn, vm) { pickCategory = false }
+    if (sharing) ShareSheet({ ShareContent.of(txn, it) }) { sharing = false }
     if (confirmDelete) DeleteTxnDialog(1, onConfirm = { vm.deleteTxns(listOf(txn.id)); close() }) { confirmDelete = false }
 }
 
