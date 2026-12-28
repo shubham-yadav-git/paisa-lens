@@ -701,6 +701,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         app.deleteDatabase(AppDatabase.NAME)
         DbKey.destroy(app)
         app.prefs.clear()
+        ShareFiles.clean(app, all = true)
         withContext(Dispatchers.Main) { onDone() }
     }
 

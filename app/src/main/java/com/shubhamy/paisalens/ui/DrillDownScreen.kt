@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +44,8 @@ fun DrillDownScreen(vm: AppViewModel, drill: TxnFilter, open: (Overlay) -> Unit)
     val listState = rememberLazyListState()
     var selected by rememberSaveable { mutableStateOf(setOf<Long>()) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    val book by vm.book.collectAsState()
     val p = page
     val visibleSelected = remember(selected, p) { p?.ids?.filter { it in selected } ?: emptyList() }
     val selecting = selected.isNotEmpty()
@@ -55,7 +59,7 @@ fun DrillDownScreen(vm: AppViewModel, drill: TxnFilter, open: (Overlay) -> Unit)
     Column(Modifier.fillMaxSize()) {
         if (selecting) SelectionBar(visibleSelected.size, onCancel = { selected = emptySet() }, onAll = { selected = p.ids.toSet() }) { confirmDelete = true }
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 24.dp)) {
-            item(key = "header") { DrillHeader(r) }
+            item(key = "header") { DrillHeader(r) { sharing = true } }
             if (r.chips.isNotEmpty()) item(key = "chips") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     items(r.chips) { c ->
@@ -70,24 +74,25 @@ fun DrillDownScreen(vm: AppViewModel, drill: TxnFilter, open: (Overlay) -> Unit)
             }
         }
     }
+    if (sharing) ShareSheet({ ShareContent.of(r, book.accounts.flatMap { a -> listOfNotNull(a.fullName, a.plainName, a.nickname) }, it) }) { sharing = false }
     if (confirmDelete) DeleteTxnDialog(visibleSelected.size, onConfirm = { vm.deleteTxns(visibleSelected); selected = emptySet() }) { confirmDelete = false }
 }
 
 @Composable
-private fun DrillHeader(r: DrillResult) {
+private fun DrillHeader(r: DrillResult, onShare: () -> Unit) {
     val d = r.drill
     Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Column(Modifier.padding(20.dp)) {
-            if (d.subtitle.isNotBlank()) Text(d.subtitle, style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(d.subtitle, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                if (r.countedCount > 0) IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Share, "Share this list") }
+            }
             val t = r.total
             val notCounted = r.rows.size - t.count
-            Text((if (t.signed && t.paise > 0) "+" else if (t.paise < 0) "−" else "") + Amounts.format(kotlin.math.abs(t.paise)),
+            Text(r.amountText,
                 style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-            when {
-                t.signed -> Text("${t.label} · in ${Amounts.format(t.inPaise)}, out ${Amounts.format(t.outPaise)}", style = MaterialTheme.typography.bodyMedium)
-                d.basis == Basis.NET_SPEND && t.inPaise > 0 -> Text("${Amounts.format(t.outPaise)} spent − ${Amounts.format(t.inPaise)} refunds", style = MaterialTheme.typography.bodyMedium)
-            }
-            Text((if (t.signed) "" else "${t.label} · ") + "${t.count} transaction${if (t.count == 1) "" else "s"}" +
+            r.breakdownText?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            Text(r.countText +
                 (if (notCounted > 0) " · $notCounted more not counted (excluded, not mine or failed)" else ""),
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
         }

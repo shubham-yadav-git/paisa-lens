@@ -45,6 +45,7 @@ class PaisaLensApp : Application() {
         MerchantAliases.shared = MerchantAliases.parse(assets.open(MerchantAliases.FILE_NAME).bufferedReader().use { it.readText() })
         Alerts.createChannel(this)
         Reminders.createChannel(this)
+        kotlin.concurrent.thread { com.shubhamy.paisalens.ui.ShareFiles.clean(this) }
         // Every process start (app, SMS, notification listener after boot) re-arms the daily check.
         Reminders.arm(this)
     }

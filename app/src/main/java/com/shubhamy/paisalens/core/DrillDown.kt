@@ -190,4 +190,13 @@ data class DrillResult(
     val outPaise get() = total.outPaise
     /** Rows that count (ALL also lists excluded and failed ones). */
     val countedCount get() = total.count
+
+    // The header's lines, shared by the screen and what the user shares from it.
+    val amountText get() = (if (total.signed && total.paise > 0) "+" else if (total.paise < 0) "−" else "") + Amounts.format(kotlin.math.abs(total.paise))
+    val breakdownText get() = when {
+        total.signed -> "${total.label} · in ${Amounts.format(total.inPaise)}, out ${Amounts.format(total.outPaise)}"
+        drill.basis == Basis.NET_SPEND && total.inPaise > 0 -> "${Amounts.format(total.outPaise)} spent − ${Amounts.format(total.inPaise)} refunds"
+        else -> null
+    }
+    val countText get() = (if (total.signed) "" else "${total.label} · ") + "${total.count} transaction${if (total.count == 1) "" else "s"}"
 }

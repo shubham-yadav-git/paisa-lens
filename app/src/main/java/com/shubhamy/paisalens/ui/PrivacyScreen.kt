@@ -55,7 +55,7 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
                     Text("This app has no internet access", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Paisa Lens is built without the internet permission, so it can't upload, sync or phone home. No ads, no trackers, no analytics, no account.",
+                Text("Paisa Lens is built without the internet permission, so it can't upload, sync or phone home. Anything you share goes only to the app you pick. No ads, no trackers, no analytics, no account.",
                     style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.padding(top = 8.dp)) {
                     OutlinedButton(onClick = { ctx.openAppInfo() }, Modifier.padding(end = 8.dp)) { Text("App info") }
