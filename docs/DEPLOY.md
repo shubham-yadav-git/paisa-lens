@@ -6,7 +6,7 @@ Releases are built and signed by GitHub Actions (`Deploy to Google Play`). Same 
 - **Push to main** that touches the Android app: signed bundle and APK, uploaded to the **internal** track.
 - **Run workflow** by hand: any other track, and optionally a GitHub Release.
 
-Without `PLAY_STORE_SERVICE_ACCOUNT_JSON` the workflow still builds and keeps the signed files as an artifact, but uploads nothing to Play.
+Run from another branch, or from a fork with its own keystore, the workflow still builds and keeps the signed files as an artifact, but uploads nothing to Play.
 
 ## One-time setup (owner)
 1. **Upload keystore**, created and kept by the owner (never committed):
@@ -14,8 +14,11 @@ Without `PLAY_STORE_SERVICE_ACCOUNT_JSON` the workflow still builds and keeps th
 2. Repository secrets (Settings → Secrets → Actions, in environment `play-store`):
    - `KEYSTORE_BASE64`: `base64 -i paisalens-upload.jks | pbcopy`
    - `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`
-   - `PLAY_STORE_SERVICE_ACCOUNT_JSON`: base64 of a Google Cloud service-account JSON key that has *Release manager* access to this app in Play Console.
-3. The first bundle of a new app must be uploaded once by hand in Play Console (Internal testing → Create release). Download it from the workflow's artifact after running it with `status: draft`.
+3. **Google Play access**, without a key: GitHub signs in to Google Cloud through Workload Identity Federation.
+   - Service account `paisalens-deployer` (project `wallapp-611ae`), invited in Play Console → Users and permissions for this app only.
+   - Workload identity pool `github`, provider `paisa-lens`: issuer `https://token.actions.githubusercontent.com`, mapping `google.subject=assertion.sub`, `attribute.repository_id=assertion.repository_id`, condition `assertion.repository_id == '1510622744' && assertion.ref == 'refs/heads/main'`.
+   - The pool's `attribute.repository_id/1510622744` has *Workload Identity User* on the service account.
+4. The first bundle of a new app must be uploaded once by hand in Play Console (Internal testing → Create release). Download it from the workflow's artifact after running it with `status: draft`.
 
 
 ## Every release
