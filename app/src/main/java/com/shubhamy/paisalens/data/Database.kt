@@ -146,6 +146,7 @@ interface TxnDao {
     suspend fun accountTxnCounts(): List<AccountTxnCount>
     @Query("SELECT accountLast4 AS last4, COUNT(*) AS n, MAX(timestamp) AS lastSeen FROM txn WHERE accountLast4 IS NOT NULL GROUP BY accountLast4")
     fun observeAccountTxnCounts(): Flow<List<AccountTxnCount>>
+    @Query("UPDATE record SET counterparty = :name WHERE id = :id AND counterparty IS NULL") suspend fun nameRecord(id: Long, name: String)
     /** Every record, slim (no IN list: thousands of ids would pass SQLite's bind limit). */
     @Query("SELECT txnId, source, accountLast4, counterparty, ref, raw FROM record") suspend fun allRecordsSlim(): List<RecordSlim>
     @Query("SELECT * FROM review") suspend fun allReviews(): List<ReviewEntity>

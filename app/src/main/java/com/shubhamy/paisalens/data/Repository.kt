@@ -184,7 +184,7 @@ class Repository(
         val recs = dao.records(txnId)
         if (recs.isEmpty()) { dao.delete(txnId); return }
         val live = recs.filter { it.source != Source.STATEMENT }
-        val name = recs.mapNotNull { r -> r.counterparty?.let { it to nameRank(r.source, it) } }.maxByOrNull { it.second }?.first
+        val name = bestName(recs.mapNotNull { r -> r.counterparty?.let { r to it } })
         // "Failed / reversed" set by the user (reconciliation) sticks.
         val kind = if (t.kind == Kind.FAILED) Kind.FAILED else recs.map { it.kind }.firstOrNull { it != Kind.PAYMENT } ?: Kind.PAYMENT
         val channel = recs.map { it.channel }.firstOrNull { it != Channel.OTHER } ?: Channel.OTHER
@@ -201,6 +201,11 @@ class Repository(
         val named = if (next.counterparty == null && t.offsetOfId != null) next.copy(counterparty = t.counterparty) else next
         dao.update(named.copy(category = if (t.categoryLocked) t.category else autoCategory(named, recs, overrides, book)))
     }
+
+    /** The name a transaction shows. A shortened one ("ZEPTO MAR…") never beats a longer name it begins. */
+    private fun bestName(names: List<Pair<RecordEntity, String>>): String? = names.filterNot { (r, n) ->
+        PayeeName.isShortened(n, r.raw) && names.any { (_, o) -> o.length > n.length && o.startsWith(n, ignoreCase = true) }
+    }.maxByOrNull { nameRank(it.first.source, it.second) }?.second
 
     private fun nameRank(source: Source, name: String): Int {
         val base = when (source) { Source.NOTIFICATION -> 40; Source.ORDER -> 35; Source.SMS -> 30; Source.STATEMENT -> 20; Source.MANUAL -> 50 }
@@ -982,6 +987,44 @@ class Repository(
             }
         }
         return changed
+    }
+
+    // ---- names for notification rows saved without one ----
+
+    /**
+     * Reads the payee again from the stored text of notification records that have none, after the
+     * name rules improve ([PayeeName.VERSION]). Only fills gaps: a transaction that already has a
+     * name is left alone, and nothing else about a record (rawHash included) changes. Categories the
+     * user picked, notes, exclusions and links stay; the recompute then applies the new names to
+     * automatic categories and transfer links. Returns how many transactions got a name.
+     */
+    suspend fun repairNames(): Int = lock.withLock {
+        tx.run {
+            val overrides = overrideMap()
+            invalidateBook()
+            val book = loadBook()
+            val found = dao.allRecords().filter { it.source == Source.NOTIFICATION && it.counterparty == null }.mapNotNull { r ->
+                val name = if (r.sender.startsWith(EmailParser.SENDER_PREFIX)) EmailParser.payee(r.raw, r.sender, r.amountPaise, r.direction)
+                    else NotificationParser.payee(r.sender, r.raw, r.amountPaise, r.direction)
+                name?.let { r to it }
+            }.groupBy { it.first.txnId }
+            val named = mutableMapOf<Long, String>()
+            for ((txnId, rows) in found) {
+                val t = dao.get(txnId)?.takeIf { it.counterparty == null } ?: continue
+                for ((r, name) in rows) dao.nameRecord(r.id, name)
+                val name = bestName(rows)!!
+                val next = t.copy(counterparty = name)
+                dao.update(next.copy(category = if (t.categoryLocked) t.category else autoCategory(next, dao.records(txnId), overrides, book)))
+                named[txnId] = name
+            }
+            if (named.isNotEmpty()) {
+                // A refund or reversal shows the payee of the payment it offsets, as when it was linked.
+                for (t in dao.all()) if (t.counterparty == null) named[t.offsetOfId]?.let { dao.update(t.copy(counterparty = it)) }
+                invalidateBook()
+                recomputeLocked()
+            }
+            named.size
+        }
     }
 
     // ---- on-device AI ----

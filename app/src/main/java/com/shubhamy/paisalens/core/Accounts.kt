@@ -455,7 +455,8 @@ object AccountRules {
                 narrations.asSequence().flatMap { book.namedAccounts(it, ownLast4) }).any { book.same(it.last4, peerLast4) } ||
             namesWallet(counterparties, book.find(peerLast4))
         ) return TransferEvidence.OWN_ACCOUNT
-        val third = counterparties.any { isRealName(it) && !book.isSelf(listOf(it)) && !book.namesMine(it) }
+        // A shortened name ("SHUBHAM YAD…") may be the user's own: it is no proof of somebody else.
+        val third = counterparties.any { c -> isRealName(c) && !book.isSelf(listOf(c)) && !book.namesMine(c) && narrations.none { PayeeName.isShortened(c, it) } }
         return if (third) TransferEvidence.THIRD_PARTY else TransferEvidence.NONE
     }
 

@@ -61,6 +61,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (app.prefs.accountRulesVersion < AccountRules.VERSION && !app.demoMode) viewModelScope.launch(Dispatchers.IO) {
             runCatching { repo.recomputeAccounts() }.onSuccess { app.prefs.accountRulesVersion = AccountRules.VERSION }
         }
+        // Likewise for the payee-name rules: rows saved as "Unknown" are read again.
+        if (app.prefs.nameRulesVersion < PayeeName.VERSION && !app.demoMode) viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repo.repairNames() }.onSuccess { app.prefs.nameRulesVersion = PayeeName.VERSION }
+        }
     }
 
     // ---- My accounts ----
@@ -674,6 +678,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             resetDuplicates()
             // An older backup has no card events: let the next SMS scan look back for them again.
             app.prefs.cardsBackfilled = false
+            // An older backup may hold rows without a payee name.
+            runCatching { repo.repairNames() }
             // Restored accounts / self IDs apply to the restored transactions.
             runCatching { repo.recomputeAccounts() }
             "Backup restored"

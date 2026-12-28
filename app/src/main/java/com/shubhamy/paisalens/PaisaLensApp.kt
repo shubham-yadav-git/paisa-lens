@@ -82,6 +82,8 @@ class Prefs(context: Context) {
     var reminderCheckDay: Long get() = p.getLong("reminderCheckDay", -1); set(v) { p.edit().putLong("reminderCheckDay", v).apply() }
     /** The [AccountRules.VERSION] existing data was last re-derived with; each new version runs the recompute once. */
     var accountRulesVersion: Int get() = p.getInt("accountRulesVersion", 0); set(v) { p.edit().putInt("accountRulesVersion", v).apply() }
+    /** The [PayeeName.VERSION] saved notification rows without a name were last read again with. */
+    var nameRulesVersion: Int get() = p.getInt("nameRulesVersion", 0); set(v) { p.edit().putInt("nameRulesVersion", v).apply() }
     /** Reconciliation marks cleared by a later change ("accountKey|throughDay"), see [PaisaLensApp.clearedMarks]. */
     var clearedMarks: Set<String> get() = p.getStringSet("clearedMarks", emptySet()) ?: emptySet(); set(v) { p.edit().putStringSet("clearedMarks", v).apply() }
     /** "On-device AI" switch (Privacy); on by default, used only when the OS says the model is available. */
