@@ -70,16 +70,23 @@ object SmsParser {
         // A UPI handle is almost always the other side (an email domain has a dot after it).
         Regex("""\b([\w.\-]+@[A-Za-z][A-Za-z0-9]+)\b(?!\.[A-Za-z])""", I),
         Regex("""\bNEFT\s*Cr-[A-Z0-9]{11}-([^\-]+?)-""", I),
-        Regex("""\b(?:trf|transfer) (?:to|from)\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:ref\w*|on|upi)\b|[.,]|$)""", I),
-        Regex(""";\s*([A-Za-z0-9 &.\-]+?)\s+credited""", I),
-        Regex("""\bTo\s+([A-Za-z0-9 &.\-]+?)\s+On\b""", I),
-        Regex("""\binfo:?\s*([A-Za-z0-9 *&\-]+?)(?:[.,]|\s+avl\b|$)""", I),
-        Regex("""\bat\s+([A-Za-z0-9 &.*_\-]+?)(?:\s+(?:on|via|ref|txn|for|using|with|in)\b|[.,]|$)""", I),
-        Regex("""\bon\s+([A-Za-z][\w &*.\-]{1,38}?)\.?\s+(?:avl|available)\b""", I),
-        Regex("""\b(?:IST|hrs)\s+([A-Za-z][\w &*.\-]{1,38}?)\s+(?:avl|available)\b""", I),
-        Regex("""\btowards\s+(?:UPI/|NEFT/|IMPS/)?([A-Za-z0-9 &.\-]+?)(?:[.,]|\s+(?:on|total|new|avl)\b|$)""", I),
-        Regex("""\b(?:from|by)\s+([A-Za-z0-9 &.\-]+?)(?:\s+(?:on|ref|via|upi|in)\b|[.(,]|$)""", I),
+        Regex("""\b(?:trf|transfer) (?:to|from)\s+([A-Za-z0-9 &.'’\-]+?)(?:\s+(?:ref\w*|on|upi)\b|[.,]|$)""", I),
+        Regex(""";\s*([A-Za-z0-9 &.'’\-]+?)\s+credited""", I),
+        Regex("""\bTo\s+([A-Za-z0-9 &.'’\-]+?)\s+On\b""", I),
+        Regex("""\binfo\b:?\s*([A-Za-z0-9 *&'’\-]+?)(?:[.,]|\s+avl\b|$)""", I),
+        // "Rs 500 paid to Domino's via UPI": the closing word keeps prose out.
+        Regex("""(?<!\b(?:alert|e-?mail|mail|sms|statement|notification) (?:was |has been |is )?)\b(?:paid|sent)\s+(?:(?:rs\.?|inr|₹)\s*[\d,]+(?:\.\d+)?\s+)?to\s+(?:vpa\s+)?([A-Za-z0-9 &.'’\-]+?)\s+(?:via|using|through)\b""", I),
+        Regex("""\bat\s+([A-Za-z0-9 &.'’*_\-]+?)(?:\s+(?:on|via|ref|txn|for|using|with|in|from|is|was|against)\b|[.,]|$)""", I),
+        Regex("""\bon\s+([A-Za-z][\w &*.'’\-]{1,38}?)\.?\s+(?:avl|available)\b""", I),
+        Regex("""\b(?:IST|hrs)\s+([A-Za-z][\w &*.'’\-]{1,38}?)\s+(?:avl|available)\b""", I),
+        Regex("""\btowards\s+(?:UPI/|NEFT/|IMPS/)?([A-Za-z0-9 &.'’\-]+?)(?:[.,]|\s+(?:on|total|new|avl|via|from|through)\b|$)""", I),
+        Regex("""\b(?:from|by)\s+([A-Za-z0-9 &.'’\-]+?)(?:\s+(?:on|ref|via|upi|in)\b|[.(,]|$)""", I),
     )
+
+    private val CARD_BILL_NAME = Regex("""\bcred\b|cc ?bill|credit ?card|cardbill""", I)
+
+    /** Paying this payee settles a card bill. */
+    fun isCardBillName(name: String): Boolean = CARD_BILL_NAME.containsMatchIn(name)
 
     fun isBusinessSender(sender: String): Boolean {
         val s = sender.trim()
@@ -141,7 +148,7 @@ object SmsParser {
         }
 
         val counterparty = findCounterparty(text)
-        val billByName = counterparty != null && Regex("""\bcred\b|cc ?bill|credit ?card|cardbill""", I).containsMatchIn(counterparty)
+        val billByName = counterparty != null && isCardBillName(counterparty)
         val finalKind = if (kind == Kind.PAYMENT && direction == Direction.DEBIT && billByName) Kind.BILL_PAYMENT else kind
 
         return Result.Parsed(
@@ -177,12 +184,12 @@ object SmsParser {
         return null
     }
 
-    private val NOT_A_NAME = Regex("""^(?:your|you|a/?c|acct|account|card|bank|upi|the|ur|rs\.?|inr|vpa|atm|imps|neft|rtgs|nach|ecs|net ?banking|mobile ?banking|\d+.*)$""", I)
+    private val NOT_A_NAME = Regex("""^(?:your|you|a/?c|acct|account|card|bank|upi|the|ur|rs\.?|inr|vpa|atm|app|merchant|beneficiary|payee|imps|neft|rtgs|nach|ecs|net ?banking|mobile ?banking|\d+.*)$""", I)
 
     internal fun findCounterparty(text: String): String? {
         for (p in COUNTERPARTY_PATTERNS) {
             for (m in p.findAll(text)) {
-                val v = m.groupValues[1].trim().trim('.', ',', '-', ' ')
+                val v = m.groupValues[1].trim().trim('.', ',', '-', '\'', '’', ' ')
                 if (v.length < 2 || v.length > 40) continue
                 if (NOT_A_NAME.matches(v)) continue
                 if (Regex("""\b(?:a/c|acct|account|card)\b|[x*]{2,}\d|\bac\s*x\d|^(?:rs|inr)\.?\s*\d|^(?:reversal|refund|your|the)\b""", I).containsMatchIn(v)) continue

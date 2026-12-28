@@ -108,6 +108,7 @@ class FakeTxnDao : TxnDao {
     private fun counts() = txns.values.filter { it.accountLast4 != null }.groupBy { it.accountLast4!! }.map { (k, l) -> AccountTxnCount(k, l.size, l.maxOf { it.timestamp }) }
     override suspend fun accountTxnCounts() = counts()
     override fun observeAccountTxnCounts(): Flow<List<AccountTxnCount>> = flowOf(counts())
+    override suspend fun nameRecord(id: Long, name: String) { recs[id]?.let { if (it.counterparty == null) recs[id] = it.copy(counterparty = name) } }
     override suspend fun allRecordsSlim() = recs.values.map { RecordSlim(it.txnId, it.source, it.accountLast4, it.counterparty, it.ref, it.raw) }
     override suspend fun allReviews() = reviews.values.toList()
     private fun cardBills() = recs.values.mapNotNull { r ->
