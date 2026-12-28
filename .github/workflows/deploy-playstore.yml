@@ -34,6 +34,7 @@ concurrency:
 
 env:
   PACKAGE_NAME: com.shubhamy.paisalens
+  PLAY_REPOSITORY_ID: '1510622744' # the only repository Google Cloud trusts, on main
   VERSION_CODE_OFFSET: 100
   TRACK: ${{ inputs.track || 'internal' }}
   STATUS: ${{ inputs.status || 'completed' }}
@@ -42,6 +43,9 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: play-store
+    permissions:
+      contents: read
+      id-token: write # signs in to Google Cloud as this repository; no key is stored
     outputs:
       version: ${{ steps.version.outputs.name }}
       artifact: release-${{ steps.version.outputs.code }}
@@ -52,11 +56,10 @@ jobs:
         id: secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          SA_JSON: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::KEYSTORE_BASE64 is not set (see docs/DEPLOY.md)"; exit 1; fi
-          if [ -n "$SA_JSON" ]; then echo "play=true" >> "$GITHUB_OUTPUT"
-          else echo "::warning::PLAY_STORE_SERVICE_ACCOUNT_JSON is not set: building only, nothing goes to Google Play (see docs/DEPLOY.md)"; fi
+          if [ "$GITHUB_REPOSITORY_ID" = "$PLAY_REPOSITORY_ID" ] && [ "$GITHUB_REF" = refs/heads/main ]; then echo "play=true" >> "$GITHUB_OUTPUT"
+          else echo "::warning::Not the main branch of the owner's repository: building only, nothing goes to Google Play (see docs/DEPLOY.md)"; fi
 
       - name: Version
         id: version
@@ -101,15 +104,19 @@ jobs:
             app/build/outputs/mapping/release/mapping.txt
           retention-days: 90
 
-      - name: Decode service account
+      - name: Sign in to Google Cloud
+        id: auth
         if: steps.secrets.outputs.play == 'true'
-        run: echo "${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}" | base64 --decode > "$RUNNER_TEMP/service-account.json"
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/479261123124/locations/global/workloadIdentityPools/github/providers/paisa-lens
+          service_account: paisalens-deployer@wallapp-611ae.iam.gserviceaccount.com
 
       - name: Upload to Google Play
         if: steps.secrets.outputs.play == 'true'
         uses: r0adkll/upload-google-play@v1
         with:
-          serviceAccountJson: ${{ runner.temp }}/service-account.json
+          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: app/build/outputs/bundle/release/*.aab
           track: ${{ env.TRACK }}
@@ -118,7 +125,7 @@ jobs:
 
       - name: Clean up secrets
         if: always()
-        run: rm -f "$RUNNER_TEMP/upload.jks" "$RUNNER_TEMP/service-account.json"
+        run: rm -f "$RUNNER_TEMP/upload.jks"
 
   # Its own job, so only this one can write to the repository.
   github-release:
