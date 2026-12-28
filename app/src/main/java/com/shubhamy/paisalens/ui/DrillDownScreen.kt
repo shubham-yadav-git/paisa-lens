@@ -85,7 +85,7 @@ private fun DrillHeader(r: DrillResult, onShare: () -> Unit) {
         Column(Modifier.padding(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(d.subtitle, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                if (r.rows.isNotEmpty()) IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Share, "Share this list") }
+                if (r.countedCount > 0) IconButton(onClick = onShare, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Share, "Share this list") }
             }
             val t = r.total
             val notCounted = r.rows.size - t.count

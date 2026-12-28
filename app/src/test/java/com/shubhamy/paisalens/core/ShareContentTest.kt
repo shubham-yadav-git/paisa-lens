@@ -93,6 +93,35 @@ class ShareContentTest {
         assertFalse("9,999" in c.everything() || "7,777" in c.everything())
     }
 
+    @Test fun budgetRowsReadAsSpending() {
+        val c = share(TxnFilter(basis = Basis.NET_SPEND, title = "Overall budget", subtitle = "December 2026 · budget ₹50,000"), listOf(view(1)))
+        assertEquals("Spending", c.title)
+        assertFalse("udget" in c.everything())
+    }
+
+    @Test fun shareOfIncomeStaysOut() {
+        assertFalse("23%" in share(TxnFilter(title = "Swiggy", subtitle = "Kept from income · 23% of income · 6 full months"), listOf(view(1))).everything())
+    }
+
+    @Test fun numbersInsideOddNamesAreHidden() {
+        for ((cp, leak) in listOf("a/c no 123456" to "1234", "A/c ending 5678" to "5678", "NEFT CR 0012345 A/C 5678901" to "56789", "1234" to "1234",
+            "987.654.3210" to "654", "(987) 654-3210" to "654", "98765.43210" to "765", "CHQ DEP 001234 AVL BAL 5,432.10" to "432", "Shop Bal Rs. 5,432.10" to "432"))
+            assertFalse("$cp gave ${title(txn(cp))}", leak in title(txn(cp)))
+        // Ordinary names with a number are left alone.
+        for (n in listOf("Bar 1522", "Studio 24", "Balaji Stores", "7 Eleven")) assertEquals("Paid to ${Categorizer.displayName(n)}", title(txn(n)))
+    }
+
+    @Test fun accountNicknamesInTitles() {
+        val f = TxnFilter(basis = Basis.SPEND, title = "Joint · Family", subtitle = "December 2026")
+        assertEquals("One account", ShareContent.of(f.run(listOf(view(1)), zone), listOf("Joint · Family"), ShareOptions(), zone).title)
+        val food = TxnFilter(basis = Basis.SPEND, title = Category.FOOD.label, category = Category.FOOD)
+        assertEquals(Category.FOOD.label, ShareContent.of(food.run(listOf(view(1)), zone), listOf("Food"), ShareOptions(), zone).title)
+        val cycle = TxnFilter(basis = Basis.COUNTED, accountLast4 = "1234", title = "Spent since statement", subtitle = "HDFC ••1234")
+        val c = share(cycle, listOf(view(1)))
+        assertEquals("Spent since statement", c.title)
+        assertEquals("One account", c.details.first())
+    }
+
     @Test fun listAddsUpAndIsCutShort() {
         val views = (1L..14L).map { view(it) } + view(20, "Failed Shop", kind = Kind.FAILED) + view(21, "Excluded Shop", excluded = true)
         val c = share(TxnFilter(title = "Transactions"), views)

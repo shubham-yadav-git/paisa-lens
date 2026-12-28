@@ -73,8 +73,9 @@ data class ShareContent(
             val rows = r.rows.filter { it.counts }
             val names = accountNames + r.rows.mapNotNull { it.accountName }
             val d = r.drill
-            val wholeAccount = d.accountLast4 != null && d.merchantKey == null && d.category == null
-            val title = if (wholeAccount && !o.account) ONE_ACCOUNT else heading(d.title, names, o).ifEmpty { "Transactions" }
+            val wholeAccount = d.basis == Basis.ALL && d.accountLast4 != null && d.merchantKey == null && d.category == null
+            // The amount shared is what was spent, never the budget.
+            val title = if (wholeAccount && !o.account) ONE_ACCOUNT else if (d.title == "Overall budget") "Spending" else heading(d.title, names, o).ifEmpty { "Transactions" }
             return ShareContent(
                 title = title,
                 amount = r.amountText,
@@ -128,27 +129,42 @@ data class ShareContent(
 
         /**
          * A list's title or subtitle. Narrower lists carry their parent's title in "a · b · c" form, so each part
-         * is checked: one naming an account is replaced whole, and one with an amount (a budget, last month's total) is left out.
+         * is checked: one naming an account is replaced whole, and one with another figure (a budget, last
+         * month's total, a share of income) is left out.
          */
-        private fun heading(s: String, accountNames: Collection<String>, o: ShareOptions): String =
-            s.split(" · ").map { it.trim() }.filter { it.isNotEmpty() && '₹' !in it }.map { part ->
-                if (!o.account && (MASKED_DIGITS.containsMatchIn(part) || accountNames.any { names(part, it) })) ONE_ACCOUNT else safe(part, o)
-            }.distinct().joinToString(" · ")
+        private fun heading(s: String, accountNames: Collection<String>, o: ShareOptions): String {
+            // Account names first, as a nickname can contain the separator.
+            val text = if (o.account) s else accountNames.filter { it.isNotBlank() }.sortedByDescending { it.length }
+                .fold(s) { t, name -> if (t in CATEGORY_LABELS) t else wholeWords(name).replace(t, ONE_ACCOUNT) }
+            return text.split(" · ").map { it.trim() }.filter { it.isNotEmpty() && '₹' !in it && '%' !in it }
+                .map { if (!o.account && (ONE_ACCOUNT in it || MASKED_DIGITS.containsMatchIn(it))) ONE_ACCOUNT else safe(it, o) }
+                .distinct().joinToString(" · ")
+        }
 
-        /** [part] mentions [account] as whole words. */
-        private fun names(part: String, account: String): Boolean =
-            account.isNotBlank() && Regex("""(?<![\p{L}\p{N}])${Regex.escape(account.trim())}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE).containsMatchIn(part)
+        private val CATEGORY_LABELS = Category.entries.map { it.label }.toSet()
+
+        private fun wholeWords(name: String) = Regex("""(?<![\p{L}\p{N}])${Regex.escape(name.trim())}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
 
         private val MASKED_DIGITS = Regex("""[•xX*]{2,}[\s-]*\d{2,}""")
         private val UPI_ID = Regex("""([\p{L}\p{N}._+-]+)@([\p{L}\p{N}.-]+)""")
-        /** Phone and account numbers, also written with spaces or dashes. */
-        private val LONG_NUMBER = Regex("""\+?\d(?:[\s-]?\d){7,}""")
+        /** Phone, account and reference numbers, however they are spaced: five digits or more. */
+        private val LONG_NUMBER = Regex("""[+(]?\d(?:[\s().-]{0,2}\d){4,}""")
+        /** "A/c ending 5678", "account no 1234". */
+        private val ACCOUNT_DIGITS = Regex("""(\b(?:a/?c|acct?|account|card|ending|no)\b[^\d]{0,12})\d{3,}""", RegexOption.IGNORE_CASE)
+        private val ONLY_DIGITS = Regex("""^\s*\d{3,}\s*$""")
+        /** A statement row used as a name can run on into the balance. */
+        private val BALANCE = Regex("""\s*\b(?:(?:avl|avbl|avail|available|clear|closing|a/?c)\b[\s.:]*)?bal(?:ance)?\b[\s.:]*(?:is\s*)?(?:(?:rs|inr)\b[\s.:]*|₹\s*)?[\d,]+.*$""", RegexOption.IGNORE_CASE)
 
-        private fun safe(s: String, o: ShareOptions): String {
+        private fun safe(name: String, o: ShareOptions): String {
+            val s = BALANCE.replace(name, "")
             if (o.fullIds) return s
             val ids = UPI_ID.replace(s) { m -> m.groupValues[1].take(2) + "••••@" + m.groupValues[2] }
-            val numbers = LONG_NUMBER.replace(ids) { m -> val d = m.value.filter(Char::isDigit); d.take(2) + "••••" + d.takeLast(2) }
-            return MASKED_DIGITS.replace(numbers, "••••")
+            val numbers = LONG_NUMBER.replace(ids) { m ->
+                val d = m.value.filter(Char::isDigit)
+                (if (d.length >= 10) d.take(2) else "") + "••••" + d.takeLast(2)
+            }
+            val short = ACCOUNT_DIGITS.replace(numbers) { it.groupValues[1] + "••••" }
+            return ONLY_DIGITS.replace(MASKED_DIGITS.replace(short) { m -> if (m.value.startsWith("••••")) m.value else "••••" }, "••••")
         }
     }
 }

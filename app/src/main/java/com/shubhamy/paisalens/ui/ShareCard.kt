@@ -57,11 +57,11 @@ object ShareCard {
             y += 32
             s.title?.let { put(layout(it, paint(36f, TEAL, bold = true)), gap = 16) }
             for (r in s.rows) {
-                val amount = layout(r.amount, paint(38f, INK, bold = true), 320, 1, end = true)
-                put(amount, x = WIDTH - PAD - 320, advance = false)
-                val name = layout(r.name, paint(38f, INK), INNER - 344, 2)
+                val amount = layout(r.amount, paint(38f, INK, bold = true), 380, 1, end = true)
+                put(amount, x = WIDTH - PAD - 380, advance = false)
+                val name = layout(r.name, paint(38f, INK), INNER - 404, 2)
                 put(name, gap = if (r.detail == null) 18 else 0)
-                r.detail?.let { put(layout(it, paint(30f, MUTED), INNER - 344), gap = 18) }
+                r.detail?.let { put(layout(it, paint(30f, MUTED), INNER - 404), gap = 18) }
             }
             if (s.more > 0) put(layout(ShareContent.moreText(s.more), paint(34f, MUTED)))
         }
