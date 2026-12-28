@@ -16,8 +16,8 @@ jobs:
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+      - name: Unit tests and lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
 
       - name: Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace

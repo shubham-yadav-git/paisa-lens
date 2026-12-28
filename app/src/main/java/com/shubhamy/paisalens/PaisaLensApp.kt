@@ -90,5 +90,7 @@ class Prefs(context: Context) {
     var aiEnabled: Boolean get() = p.getBoolean("aiEnabled", true); set(v) { p.edit().putBoolean("aiEnabled", v).apply() }
     /** "Why this?" on a transaction stays open or closed as last left. */
     var whyExpanded: Boolean get() = p.getBoolean("whyExpanded", false); set(v) { p.edit().putBoolean("whyExpanded", v).apply() }
+    /** Version code of the update the user tapped "Later" on; a newer one shows again. */
+    var updateDismissed: Int get() = p.getInt("updateDismissed", 0); set(v) { p.edit().putInt("updateDismissed", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

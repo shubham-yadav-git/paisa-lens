@@ -135,6 +135,8 @@ dependencies {
     implementation(libs.pdfbox.android)
     // On-device AI (Gemini Nano through AICore, a separate system app). Its network permissions are stripped in the manifest.
     implementation(libs.mlkit.genai.prompt)
+    // "Check for updates": asks the Play Store app over IPC. Adds no permissions.
+    implementation(libs.play.app.update)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

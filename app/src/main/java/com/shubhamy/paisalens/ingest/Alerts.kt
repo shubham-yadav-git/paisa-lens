@@ -1,6 +1,7 @@
 package com.shubhamy.paisalens.ingest
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -59,6 +60,7 @@ object Alerts {
 
     private fun notify(context: Context, id: Int, title: String, text: String) = notify(context, CHANNEL, id, title, text)
 
+    @SuppressLint("MissingPermission")  // canNotify checks it; lint can't see through the call
     fun notify(context: Context, channel: String, id: Int, title: String, text: String) {
         if (!canNotify(context)) return
         val pi = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
