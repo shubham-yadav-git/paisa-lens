@@ -68,6 +68,28 @@ class NotificationNamesTest {
         ).forEach { assertNull(it, NotificationParser.parse("com.phonepe.app", null, it, t)) }
     }
 
+    @Test fun withoutOtpIsNotAOneTimePassword() {
+        val subject = "A charge just happened on your Credit Card without OTP"
+        val r = email("Thank you for using your HDFC Bank Card XX4321 for Rs. 2,417.92 at RAZ*URBAN FURNISH on 30-10-2026 13:39:19.", subject, "HDFC Bank InstaAlerts")
+        assertEquals(241792L, r?.amountPaise)
+        assertEquals("RAZ*URBAN FURNISH", r?.counterparty)
+        // One-time password mails stay out, the phrase or not.
+        assertNull(email("482913 is your OTP for a transaction of Rs. 4,999.00 at FLIPKART on your HDFC Bank Credit Card ending 4321.", "OTP for transaction"))
+        assertNull(email("482913 is your OTP to pay Rs. 4,999.00 at FLIPKART by Credit Card ending 4321.", "Never pay without OTP"))
+        assertNull(email("Use OTP 482913 for Rs 4,999.00 on card ending 4321. Do not transact without OTP.", subject))
+    }
+
+    @Test fun whatCanBeDoneWithoutOtpIsNotAPayment() {
+        listOf(
+            "Rs 5,000 can now be paid on your card without OTP.",
+            "Up to Rs 5,000 can be spent on your card without OTP.",
+            "Amounts below Rs 5,000 may be debited from your account without OTP using UPI Lite.",
+            "Your passcode 123456 approves Rs 500 to be debited from card XX1234. It will fail without an OTP.",
+            "123456 is the secret code for Rs 500 to be debited from A/c XX1234. No debit happens without OTP.",
+            "Use 123456 to approve Rs 500 to be paid on card XX1234. It will not go through without OTP.",
+        ).forEach { assertNull(it, EmailParser.parse("alerts@hdfcbank.net", "Card update", "Card update\n$it", t)) }
+    }
+
     @Test fun theOtherSideOfTheUpiPayment() {
         fun name(body: String) = email(body, "UPI alert", "HDFC Bank")?.counterparty
         assertEquals("SHARMA STORES", name("Rs 90.00 debited from your A/c XX1234 from VPA shubham@ybl (SHUBHAM YADAV) to VPA shop@okaxis (SHARMA STORES)"))

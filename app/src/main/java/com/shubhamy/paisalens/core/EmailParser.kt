@@ -73,8 +73,11 @@ object EmailParser {
 
         // 2. Bank alert: the SMS templates fit alert emails once the footer is gone. A safety note run
         // into the payment's own sentence ("… UPI If this was not you, call us") is cut off rather than losing both.
-        val text = essentials(body)
-        for (candidate in listOf(text, subj, untilWords(SAFETY_NOTE, body))) {
+        // A mail app's text starts with the subject again. "… on your Credit Card without OTP" (the only OTP
+        // subject that gets this far) would then read as a one-time password, so that repeat is left out.
+        val said = if (OTP.containsMatchIn(subj) && clean(body.trim().substringBefore('\n')) == subj) body.trim().substringAfter('\n', "") else body
+        val text = essentials(said)
+        for (candidate in listOf(text, subj, untilWords(SAFETY_NOTE, said))) {
             if (candidate.isEmpty() || !BANK_EVIDENCE.containsMatchIn(candidate)) continue
             val r = read(candidate, timestamp) ?: continue
             // The templates found no payee: the email-only layouts, on the text the record keeps (so the repair reads the same).
@@ -111,6 +114,7 @@ object EmailParser {
         """\btransaction of $AMT at (?!any\b|our\b|all\b).{2,60}?\b(?:was successful|is successful|is approved)\b""",
         """\btransaction on your\b.{0,60}?\bcard\b.{0,40}?\bfor $AMT.{0,80}?\bis approved\b""",
     ).joinToString("|"), I)
+    private val OTP = Regex("""\botp\b""", I)
     /** "Your beneficiary X has received …" is money going out. */
     private val BENEFICIARY_GOT = Regex("""\byour beneficiary\b.{0,60}\bhas received\b""", I)
 
@@ -181,7 +185,11 @@ object EmailParser {
      */
     fun payee(raw: String, sender: String, amountPaise: Long, direction: Direction): String? {
         // "…" written as dots ends a name for the templates and layouts.
-        val text = APOSTROPHES.fold(raw.replace("&amp;", "&").replace("&nbsp;", " ").replace("…", "...")) { t, a -> t.replace(a, "'") }
+        val written = APOSTROPHES.fold(raw.replace("&amp;", "&").replace("&nbsp;", " ").replace("…", "...")) { t, a -> t.replace(a, "'") }
+        // As in [parse]: "subject · subject …" with an OTP subject is read from after both.
+        val subject = written.substringBefore(" · ", "")
+        val after = written.substringAfter(" · ")
+        val text = if (OTP.containsMatchIn(subject) && after.startsWith(subject)) after.removePrefix(subject).trim() else written
         fun usable(name: String?): String? = PayeeName.visible(PayeeName.of(name, sender), raw)?.takeUnless { isHalved(it, raw) }
         fun template(t: String): String? {
             val r = read(t, 0) ?: return null
