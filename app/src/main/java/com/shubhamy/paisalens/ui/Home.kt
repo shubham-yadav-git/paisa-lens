@@ -215,6 +215,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
 
     val scanResult by vm.scanResult.collectAsState()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+        item(key = "update") { UpdateCard() }
         item { MonthSwitcher(vm) }
         if (views.isEmpty()) {
             item {
