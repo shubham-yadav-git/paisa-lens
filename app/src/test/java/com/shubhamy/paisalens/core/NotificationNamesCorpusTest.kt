@@ -25,15 +25,21 @@ class NotificationNamesCorpusTest {
     private fun JSONObject.textOrNull(k: String) = if (!has(k) || isNull(k)) null else getString(k)
     private fun norm(s: String) = s.trim().replace(Regex("""\s+"""), " ").lowercase()
 
-    @Test fun corpus_matches() {
+    @Test fun corpus_matches() = run(subjectInBody = false)
+
+    /** A mail app's big text is "subject\nbody", so the listener's body starts with the subject. */
+    @Test fun corpus_matches_as_the_listener_passes_it() = run(subjectInBody = true)
+
+    private fun run(subjectInBody: Boolean) {
         val cases = JSONObject(corpus().readText()).getJSONArray("cases")
         val problems = mutableListOf<String>()
         var named = 0; var found = 0; var wrong = 0; var missed = 0
         for (i in 0 until cases.length()) {
             val c = cases.getJSONObject(i)
             val id = c.getString("id")
-            val body = c.getString("body")
-            val p = if (c.getString("type") == "email") EmailParser.parse(c.getString("sender"), c.textOrNull("subject"), body, 1_766_550_000_000L)
+            val subject = c.textOrNull("subject")
+            val body = if (subjectInBody && c.getString("type") == "email" && subject != null) "$subject\n${c.getString("body")}" else c.getString("body")
+            val p = if (c.getString("type") == "email") EmailParser.parse(c.getString("sender"), subject, body, 1_766_550_000_000L)
                 else NotificationParser.parse(c.getString("package"), c.textOrNull("title"), body, 1_766_550_000_000L)
             val e = c.optJSONObject("expect")
             if (e == null) {
@@ -53,11 +59,13 @@ class NotificationNamesCorpusTest {
                 else -> { wrong++; problems += "$id: cp want=$want got=$got" }
             }
         }
+        // With the subject in the body there is something left to say it's a bank, so that one is read.
+        val gaps = if (subjectInBody) knownGaps - "e-trunc-axis-after-label" else knownGaps
         val gapped = problems.map { it.substringBefore(':') }.toSet()
-        problems.removeAll { it.substringBefore(':') in knownGaps }
+        problems.removeAll { it.substringBefore(':') in gaps }
         val ids = List(cases.length()) { cases.getJSONObject(it).getString("id") }
-        (knownGaps.keys - gapped).filter { it in ids }.forEach { problems += "$it: passes now, drop it from knownGaps" }
-        println("notification-names: cases=${cases.length()} named=$named found=$found wrong=$wrong missed=$missed")
+        (gaps.keys - gapped).filter { it in ids }.forEach { problems += "$it: passes now, drop it from knownGaps" }
+        println("notification-names (subjectInBody=$subjectInBody): cases=${cases.length()} named=$named found=$found wrong=$wrong missed=$missed")
         if (problems.isNotEmpty()) fail("${problems.size} corpus mismatches (found=$found/$named wrong=$wrong missed=$missed):\n" + problems.joinToString("\n"))
     }
 }
