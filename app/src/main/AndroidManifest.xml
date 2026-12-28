@@ -64,7 +64,9 @@
             android:name=".ui.ShareFileProvider"
             android:authorities="${applicationId}.share"
             android:exported="false"
-            android:grantUriPermissions="true" />
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/share_paths" />
+        </provider>
 
         <receiver
             android:name=".ingest.SmsReceiver"

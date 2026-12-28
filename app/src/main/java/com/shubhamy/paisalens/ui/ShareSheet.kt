@@ -23,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.shubhamy.paisalens.MainActivity
-import com.shubhamy.paisalens.R
 import com.shubhamy.paisalens.core.ShareContent
 import com.shubhamy.paisalens.core.ShareOptions
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +31,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Its own class, so it can't clash with a FileProvider a library declares. */
-class ShareFileProvider : FileProvider(R.xml.share_paths)
+class ShareFileProvider : FileProvider()
 
 /** Pictures waiting to be read by the app the user picked. */
 object ShareFiles {
