@@ -320,6 +320,20 @@ class AccountsTest {
         assertEquals(1_200_00, s.accountDrill("1234").run(rows, zone).totalPaise)
     }
 
+    @Test fun unlinkedDebitCardDoesNotDoubleItsBanksBalance() {
+        fun o(last4: String, paise: Long, day: Int, sender: String = "AD-HDFCBK") = BalanceObservation(Source.SMS, sender, last4, paise, ts(day))
+        val b = book(acct("1234"), acct("9999", AccountType.DEBIT_CARD), acct("7777", AccountType.DEBIT_CARD, bank = "SBI"))
+        val two = Balances.compute(listOf(o("1234", 1_12_450_00, 10), o("9999", 1_11_200_00, 11)), ts(12), book = b)
+        assertEquals(listOf("1234"), two.accounts.map { it.last4 })
+        assertEquals(1_12_450_00, two.bankTotalPaise)
+        // The only sign of that bank's account: keep it.
+        val only = Balances.compute(listOf(o("1234", 1_12_450_00, 10), o("7777", 5_000_00, 11, "VM-SBIINB")), ts(12), book = b)
+        assertEquals(setOf("1234", "7777"), only.accounts.map { it.last4 }.toSet())
+        // The account's own balance is too old to show: the card's stands in.
+        val old = Balances.compute(listOf(BalanceObservation(Source.SMS, "AD-HDFCBK", "1234", 1_00, ts(10) - 90 * 86_400_000L), o("9999", 1_11_200_00, 11)), ts(12), book = b)
+        assertEquals(listOf("9999"), old.accounts.map { it.last4 })
+    }
+
     @Test fun balancesShowBankWalletAndMealButNotCardsOrLoans() {
         val b = book(acct("1234"), acct("5678", AccountType.CREDIT_CARD), acct("8888", AccountType.LOAN), acct("3333", AccountType.WALLET, bank = "Paytm"))
         val obs = listOf("1234", "5678", "8888", "3333").map { BalanceObservation(Source.SMS, "AD-HDFCBK", it, 1_000_00, ts(10)) }

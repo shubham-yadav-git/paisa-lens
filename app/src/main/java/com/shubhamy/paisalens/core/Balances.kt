@@ -44,7 +44,8 @@ object Balances {
      *
      * With [book]: not-mine accounts, credit cards and loans are left out; a linked debit card's
      * balance quotes count as its account's (one balance, counted once); names and wallet / meal
-     * types come from the user's accounts.
+     * types come from the user's accounts. A debit card not linked yet quotes the balance of an
+     * account that is usually listed already, so it is left out while its bank has one.
      */
     fun compute(observations: List<BalanceObservation>, now: Long, creditCards: Set<String> = emptySet(), cardDuesPaise: Long = 0,
                 hidden: Set<String> = emptySet(), book: AccountBook = AccountBook.EMPTY): BalancesView {
@@ -62,11 +63,14 @@ object Balances {
             AccountBalance(last4, bank, newest.balancePaise!!, newest.timestamp, acct?.shortName ?: "$bank ••$last4",
                 acct?.type?.isWalletLike == true || Banks.isMealCard(bank))
         }
-        val fresh = all.filter { now - it.asOf <= STALE_DAYS * DAY }
+        val recent = all.filter { now - it.asOf <= STALE_DAYS * DAY }
+        fun isCard(a: AccountBalance) = book.type(a.last4) == AccountType.DEBIT_CARD
+        val banksWithAccount = recent.filter { !isCard(it) && !it.isMealCard }.mapTo(HashSet()) { it.bank }
+        val fresh = recent.filter { !(isCard(it) && it.bank in banksWithAccount) }
         val banks = fresh.filter { !it.isMealCard }.sortedByDescending { it.balancePaise }
         val meal = fresh.filter { it.isMealCard }.sortedByDescending { it.balancePaise }
         val total = banks.sumOf { it.balancePaise }
-        return BalancesView(banks, meal, all.size - fresh.size, total, cardDuesPaise,
+        return BalancesView(banks, meal, all.size - recent.size, total, cardDuesPaise,
             if (banks.isEmpty()) null else total - cardDuesPaise)
     }
 

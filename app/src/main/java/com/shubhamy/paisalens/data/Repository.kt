@@ -222,10 +222,10 @@ class Repository(
             dao.update(t.copy(category = category, categoryLocked = true))
             val name = t.counterparty
             if (applyToMerchant && !name.isNullOrBlank()) {
-                val key = Similarity.key(name)
+                val key = Categorizer.overrideKey(name, t.direction)
                 dao.putOverride(CategoryOverrideEntity(key, category))
                 for (other in dao.all()) {
-                    if (other.id != txnId && !other.categoryLocked && other.counterparty != null && Similarity.key(other.counterparty) == key &&
+                    if (other.id != txnId && !other.categoryLocked && !other.counterparty.isNullOrBlank() && Categorizer.overrideKey(other.counterparty, other.direction) == key &&
                         other.transferPeerId == null && other.kind == Kind.PAYMENT) dao.update(other.copy(category = category))
                 }
             }

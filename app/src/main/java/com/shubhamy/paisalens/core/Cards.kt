@@ -49,7 +49,8 @@ object Cards {
     /** [paysCard]: bank debit id → the card it pays, when known ([AccountRules.cardPayments]). */
     fun summaries(events: List<CardEvent>, txns: List<TxnView>, now: Long, zone: ZoneId = ZoneId.systemDefault(), paysCard: Map<Long, String> = emptyMap()): List<CardSummary> {
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-        return events.groupBy { it.cardLast4 }.map { (last4, list) -> summary(last4, list, txns, now, today, paysCard) }
+        val pays = whichCard(events, txns, paysCard)
+        return events.groupBy { it.cardLast4 }.map { (last4, list) -> summary(last4, list, txns, now, today, pays) }
             .sortedWith(compareBy<CardSummary> { it.state !in setOf(CardPayState.DUE, CardPayState.OVERDUE, CardPayState.PARTLY_PAID) }
                 .thenBy { it.statement?.dueDate ?: LocalDate.MAX }.thenBy { it.issuer })
     }
@@ -84,6 +85,41 @@ object Cards {
             .minBy { it.timestamp }
     }
 
+    /** In [whichCard]'s answer: the debit pays one of several cards and nothing says which. */
+    const val UNCLEAR = ""
+
+    /**
+     * [known] plus an answer for every other bill payment that could be for more than one card ("CRED",
+     * or a bank with two cards): the card whose number it names, else the only one whose bill at that
+     * time was exactly this amount, else [UNCLEAR]. One payment never pays two cards: a card wrongly
+     * shown as paid costs a late fee, one wrongly shown as due only a look.
+     */
+    fun whichCard(events: List<CardEvent>, txns: List<TxnView>, known: Map<Long, String> = emptyMap()): Map<Long, String> {
+        val cards = events.groupBy { it.cardLast4 }
+        if (cards.size < 2) return known
+        val out = HashMap(known)
+        for (t in txns) {
+            if (t.id in known || !isBillPayment(t) || t.direction != Direction.DEBIT) continue
+            val fits = cards.filter { (last4, list) -> couldPay(t, last4, list.maxBy { it.timestamp }.issuer) }
+            if (fits.size < 2) continue
+            val name = t.counterparty ?: t.merchant
+            out[t.id] = fits.keys.singleOrNull { name.contains(it) }
+                ?: fits.filter { (_, list) -> latestStatement(list.filter { it.timestamp < t.timestamp })?.amountPaise == t.amountPaise }.keys.singleOrNull()
+                ?: UNCLEAR
+        }
+        return out
+    }
+
+    private fun isBillPayment(t: TxnView) = t.counts && (t.kind == Kind.BILL_PAYMENT || t.category == Category.CARD_BILL)
+
+    /** A bank debit whose payee is CRED, this card's bank or this card. */
+    private fun couldPay(t: TxnView, last4: String, issuer: String): Boolean {
+        val issuerWord = issuer.substringBefore(' ').lowercase()
+        val name = t.counterparty ?: t.merchant
+        return t.direction == Direction.DEBIT && t.accountLast4 != last4 &&
+            (CRED.containsMatchIn(name) || (issuerWord.length >= 2 && name.lowercase().contains(issuerWord)) || name.contains(last4))
+    }
+
     /**
      * Bill payments after [since]: credits on the card itself (BILL_PAYMENT, same last4), or,
      * when the card's own SMS didn't arrive, bank debits paying the issuer or CRED. A bill payment
@@ -92,17 +128,15 @@ object Cards {
      */
     fun paidSince(last4: String, issuer: String, since: Long, txns: List<TxnView>): Long = paymentsSince(last4, issuer, since, txns).sumOf { it.amountPaise }
 
-    /** The payments [paidSince] adds up. */
+    /** The payments [paidSince] adds up. With several cards, pass [whichCard]'s answer as [paysCard]. */
     fun paymentsSince(last4: String, issuer: String, since: Long, txns: List<TxnView>, paysCard: Map<Long, String> = emptyMap()): List<TxnView> {
-        val after = txns.filter { it.counts && (it.kind == Kind.BILL_PAYMENT || it.category == Category.CARD_BILL) && it.timestamp > since }
+        val after = txns.filter { isBillPayment(it) && it.timestamp > since }
         val onCard = after.filter { it.direction == Direction.CREDIT && it.accountLast4 == last4 }
         if (onCard.isNotEmpty()) return onCard
-        val issuerWord = issuer.substringBefore(' ').lowercase()
         return after.filter { t ->
             // A debit known to pay a card counts for that card only.
             paysCard[t.id]?.let { return@filter t.direction == Direction.DEBIT && Matcher.sameAccount(it, last4) }
-            t.direction == Direction.DEBIT && t.accountLast4 != last4 &&
-                (t.counterparty ?: t.merchant).let { cp -> CRED.containsMatchIn(cp) || (issuerWord.length >= 2 && cp.lowercase().contains(issuerWord)) || cp.contains(last4) }
+            couldPay(t, last4, issuer)
         }
     }
 

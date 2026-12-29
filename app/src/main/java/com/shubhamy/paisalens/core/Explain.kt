@@ -227,11 +227,12 @@ object Explain {
         val known = listOfNotNull(s.decision.target, peer?.let { book.root(it.accountLast4) }, book.root(t.accountLast4))
             .firstOrNull { it.type == AccountType.CREDIT_CARD }
         val ids = listOfNotNull(t.id, peer?.id).toSet()
+        val paysCard = Cards.whichCard(s.cardEvents, views, s.paysCard)
         for ((last4, events) in s.cardEvents.filter { it.timestamp < t.timestamp }.groupBy { it.cardLast4 }.toSortedMap()) {
             if (known != null && !book.same(known.last4, last4)) continue
             val statement = Cards.latestStatement(events) ?: continue
             val issuer = events.maxBy { it.timestamp }.issuer
-            if (Cards.paymentsSince(last4, issuer, statement.timestamp, views, s.paysCard).none { it.id in ids }) continue
+            if (Cards.paymentsSince(last4, issuer, statement.timestamp, views, paysCard).none { it.id in ids }) continue
             return CardBill(known ?: book.find(last4), statement, issuer)
         }
         return CardBill(known, null, null)
@@ -279,7 +280,7 @@ object Explain {
         val name = Categorizer.displayName(t.counterparty)
         val other = s.decision.target?.plainName
         val why: String? = if (t.categoryLocked) {
-            if (t.counterparty != null && s.overrides[Similarity.key(t.counterparty)] == t.category) ", because you set all $name payments to $label"
+            if (t.counterparty != null && s.overrides[Categorizer.overrideKey(t.counterparty, t.direction)] == t.category) ", because you set all $name payments to $label"
             else ", because you set it"
         } else if (s.decision.category != t.category) {
             // Set by something the rules don't re-derive (a restored or older row): no claim.

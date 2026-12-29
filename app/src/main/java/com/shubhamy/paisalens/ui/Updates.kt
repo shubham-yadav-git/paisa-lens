@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -20,6 +19,7 @@ import com.google.android.play.core.appupdate.AppUpdateManagerFactory
 import com.google.android.play.core.appupdate.AppUpdateOptions
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.UpdateAvailability
+import com.shubhamy.paisalens.BuildConfig
 import com.shubhamy.paisalens.app
 
 /**
@@ -82,16 +82,16 @@ object Updates {
     }
 }
 
-/** Privacy → About. */
+/** Near the top of Privacy. */
 @Composable
 fun UpdateRow() {
     val ctx = LocalContext.current
     val s = Updates.state
     ListItem(
-        headlineContent = { Text("Check for updates") },
+        headlineContent = { Text("Paisa Lens ${BuildConfig.VERSION_NAME}") },
         supportingContent = {
             Text(when (s) {
-                Updates.State.Idle -> "Asks the Play Store app; Paisa Lens itself stays offline"
+                Updates.State.Idle -> "The Play Store app does the checking; Paisa Lens stays offline"
                 Updates.State.Checking -> "Checking…"
                 Updates.State.UpToDate -> "You have the latest version"
                 is Updates.State.Available -> "A new version is ready"
@@ -101,12 +101,12 @@ fun UpdateRow() {
         leadingContent = { Icon(Icons.Default.SystemUpdate, null) },
         trailingContent = {
             when (s) {
-                is Updates.State.Available -> TextButton(onClick = { Updates.start(ctx) }) { Text("Update") }
-                Updates.State.Unknown -> TextButton(onClick = { Updates.openStore(ctx) }) { Text("Open") }
-                else -> {}
+                is Updates.State.Available -> Button(onClick = { Updates.start(ctx) }) { Text("Update") }
+                Updates.State.Unknown -> OutlinedButton(onClick = { Updates.openStore(ctx) }) { Text("Play Store") }
+                Updates.State.Checking -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                else -> OutlinedButton(onClick = { Updates.check(ctx) }) { Text("Check for updates") }
             }
         },
-        modifier = Modifier.clickable { Updates.check(ctx) },
     )
 }
 

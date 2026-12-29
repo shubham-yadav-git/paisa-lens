@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import com.shubhamy.paisalens.app
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.shubhamy.paisalens.core.*
@@ -216,6 +217,7 @@ fun HomeScreen(vm: AppViewModel, open: (Overlay) -> Unit, goTo: (Tab) -> Unit) {
     val scanResult by vm.scanResult.collectAsState()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         item(key = "update") { UpdateCard() }
+        if (smsOn) item(key = "smallsms") { SmallPaymentsCard { goTo(Tab.PRIVACY) } }
         item { MonthSwitcher(vm) }
         if (views.isEmpty()) {
             item {
@@ -348,6 +350,29 @@ private fun DuplicatesCard(open: Int, lastResult: String?, onReview: () -> Unit,
                 Spacer(Modifier.width(6.dp))
             }
             OutlinedButton(onClick = onCheck, contentPadding = padding) { Text("Check now") }
+        }
+    }
+}
+
+/**
+ * From 1 January 2027 RBI lets banks stop texting payments of ₹500 or less (they must still email, when
+ * they have an address), so an SMS-only setup can quietly miss them. Shown until put away.
+ */
+@Composable
+private fun SmallPaymentsCard(sources: () -> Unit) {
+    val prefs = LocalContext.current.app.prefs
+    var seen by remember { mutableStateOf(prefs.smallSmsNoticeSeen) }
+    if (seen) return
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Small payments may stop showing up", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("From 1 January 2027, banks can choose not to send SMS for payments of ₹500 or less. To keep counting them, turn on " +
+                "notification access here, and make sure your bank has your email address. Importing a statement fills any gaps.", style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.padding(top = 8.dp)) {
+                Button(onClick = sources) { Text("Check sources") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = { prefs.smallSmsNoticeSeen = true; seen = true }) { Text("Got it") }
+            }
         }
     }
 }
