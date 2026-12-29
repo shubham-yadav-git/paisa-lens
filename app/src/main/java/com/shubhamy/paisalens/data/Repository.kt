@@ -828,6 +828,9 @@ class Repository(
 
     suspend fun undismiss(key: String) = lock.withLock { dao.deleteDismissal(key) }
 
+    /** Every bank SMS the app has kept, read or skipped. */
+    suspend fun knownSmsTexts(): Set<String> = dao.knownSmsTexts().toHashSet()
+
     suspend fun addUnparsed(sender: String, ts: Long, body: String) {
         dao.insertUnparsed(UnparsedEntity(sender = sender, timestamp = ts, body = body, rawHash = rawHashOf(Source.SMS, sender, ts, body)))
     }

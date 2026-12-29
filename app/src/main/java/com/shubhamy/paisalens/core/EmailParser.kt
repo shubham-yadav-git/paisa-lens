@@ -125,7 +125,7 @@ object EmailParser {
     private fun read(text: String, timestamp: Long): ParsedRecord? {
         var result = SmsParser.parse(PARSE_SENDER, text, timestamp)
         if (result !is SmsParser.Result.Parsed && DEBIT_HINT.containsMatchIn(text))
-            result = SmsParser.parse(PARSE_SENDER, "$text debited", timestamp)
+            result = SmsParser.parse(PARSE_SENDER, "$text · debited", timestamp)
         val r = (result as? SmsParser.Result.Parsed)?.record ?: return null
         return if (BENEFICIARY_GOT.containsMatchIn(text)) r.copy(direction = Direction.DEBIT) else r
     }

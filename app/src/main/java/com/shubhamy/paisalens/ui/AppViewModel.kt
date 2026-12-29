@@ -168,18 +168,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning
 
+    init {
+        // Once after an upgrade that changed the SMS rules: payments the old ones dropped were never saved, so the
+        // inbox is read again. Down here because it uses the two flows above.
+        if (app.prefs.smsRulesVersion < SmsParser.VERSION && app.prefs.lastSmsScan > 0 && app.prefs.smsEnabled && !app.demoMode &&
+            app.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED) scanSms()
+    }
+
     fun observeTxn(id: Long) = dao.observe(id)
     fun observeRecords(id: Long) = dao.observeRecords(id)
 
     fun scanSms(days: Int = 180) = viewModelScope.launch(Dispatchers.IO) {
         if (_scanning.value) return@launch
         _scanning.value = true
+        val rules = app.prefs.smsRulesVersion
         try {
             val p = SmsScanner.scanInbox(app, days)
             _status.value = "Scanned ${p.scanned} bank messages · ${p.added} new transactions"
             Alerts.checkBudgets(app)
         } catch (e: SecurityException) {
             _status.value = "SMS permission is off"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Caught, so trying the full look back again next time is safe.
+            app.prefs.smsRulesVersion = rules
+            _status.value = "Couldn't read bank messages. Try Scan again."
         } finally { _scanning.value = false }
     }
 

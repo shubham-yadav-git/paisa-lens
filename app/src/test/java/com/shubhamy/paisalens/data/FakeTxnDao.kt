@@ -61,6 +61,7 @@ class FakeTxnDao : TxnDao {
     override suspend fun deleteBudget(key: String) { budgetsMap.remove(key) }
     override fun observeBudgets(): Flow<List<BudgetEntity>> = flowOf(budgetsMap.values.toList())
     override suspend fun budgets() = budgetsMap.values.toList()
+    override suspend fun knownSmsTexts() = recs.values.filter { it.source == com.shubhamy.paisalens.core.Source.SMS }.map { it.raw } + unparsedRows.map { it.body }
     override suspend fun insertUnparsed(u: UnparsedEntity): Long { unparsedRows += u; return unparsedRows.size.toLong() }
     override fun observeUnparsed(): Flow<List<UnparsedEntity>> = flowOf(unparsedRows)
     override suspend fun dismissUnparsed(id: Long) { dismissedUnparsed += id }
