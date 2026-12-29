@@ -1,4 +1,7 @@
-- Fewer "Unknown" payments: Paisa Lens now finds the shop or person's name in many more bank emails and UPI app notifications.
-- Payments already saved as Unknown are read again and named where the message says who it was.
-- Check for updates from Privacy > About. The Play Store does the checking; Paisa Lens still has no internet access.
-- Share a transaction, list or month as a picture or text. You see what is sent first.
+• One CRED payment no longer marks every credit card as paid
+• An unlinked debit card no longer doubles your bank balance
+• "Use for all" leaves money you received, and other payees, alone
+• App lock stays on when you rotate the phone
+• Notes save when you go back
+• Check for updates is near the top of Privacy
+• A heads-up: from 1 January banks may stop SMS for payments of ₹500 or less

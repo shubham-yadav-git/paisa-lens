@@ -66,6 +66,14 @@ object Categorizer {
 
     private val BUSINESS_WORD = Regex("""\b(store|mart|shop|traders|enterprises|services|foods|ltd|pvt)\b""", RegexOption.IGNORE_CASE)
 
+    /**
+     * What a "use for all" choice is saved under: one payee, one direction, so choosing Food for what
+     * you pay a friend leaves what they pay you as income. A name with no Latin letters (a number,
+     * Hindi) is its own key; sharing the empty one would tie them all together.
+     */
+    fun overrideKey(name: String, direction: Direction): String =
+        (if (direction == Direction.CREDIT) "in:" else "") + Similarity.key(name).ifEmpty { name.trim().lowercase() }
+
     fun categorize(
         counterparty: String?,
         direction: Direction,
@@ -90,7 +98,7 @@ object Categorizer {
             else -> {}
         }
         val name = counterparty?.trim().orEmpty()
-        if (name.isNotEmpty()) overrides[Similarity.key(name)]?.let { return it to Why.OVERRIDE }
+        if (name.isNotEmpty()) overrides[overrideKey(name, direction)]?.let { return it to Why.OVERRIDE }
         if (direction == Direction.CREDIT) return Category.INCOME to Why.CREDIT
         if (name.isEmpty()) return Category.OTHER to Why.NO_NAME
         RULES.firstOrNull { (_, r) -> r.containsMatchIn(name) }?.let { return it.first to Why.RULE }

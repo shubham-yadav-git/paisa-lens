@@ -64,6 +64,9 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
             }
         }
 
+        SectionTitle("App version")
+        UpdateRow()
+
         SectionTitle("Sources")
         SmsPermissionCard(vm)
         if (ctx.hasSms()) TextButton(onClick = { ctx.openAppInfo() }) { Text("Turn off SMS access (App info → Permissions)") }
@@ -126,7 +129,6 @@ fun PrivacyScreen(vm: AppViewModel, onRequestLock: (() -> Unit) -> Unit, onWiped
         }
 
         SectionTitle("About")
-        UpdateRow()
         Text("Paisa Lens ${BuildConfig.VERSION_NAME} · open source (MIT)", style = MaterialTheme.typography.bodySmall)
         TextButton(onClick = { ctx.openUrl("https://shubham-yadav-git.github.io/paisa-lens/privacy.html") }) { Text("Privacy policy") }
         Spacer(Modifier.height(32.dp))

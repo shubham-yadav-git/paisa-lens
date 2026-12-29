@@ -118,7 +118,7 @@ fun SmsPermissionCard(vm: AppViewModel) {
     SourceCard(
         icon = Icons.Default.Sms, title = "Bank & UPI SMS", badge = "Most complete",
         reads = "Only messages from bank and payment senders (like AD-HDFCBK): debits, credits, refunds.",
-        never = "Messages from people, OTPs, promotions. They are skipped before they are read.",
+        never = "Messages from people are skipped unread. OTPs and promotions from banks are checked on this phone, then dropped.",
         action = {
             when {
                 scanning -> Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Reading bank messages…") }

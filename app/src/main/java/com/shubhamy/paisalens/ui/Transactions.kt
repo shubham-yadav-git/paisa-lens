@@ -17,6 +17,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -311,6 +313,10 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
     val txn = t ?: return
     var pickCategory by remember { mutableStateOf(false) }
     var note by remember(txn.id) { mutableStateOf(txn.note ?: "") }
+    // Saved on the way out too (Back, another screen, leaving the app), so a typed note is never lost.
+    val saveNote by rememberUpdatedState { if (note.trim() != (txn.note ?: "")) vm.setNote(txn.id, note.trim()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { saveNote() }
+    DisposableEffect(txn.id) { onDispose { saveNote() } }
     var confirmDelete by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -322,7 +328,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
                 Text(Instant.ofEpochMilli(txn.timestamp).atZone(ZoneId.systemDefault()).let { it.format(DAY_FMT) + if (txn.timeKnown) " · " + it.format(TIME_FMT) else "" },
                     style = MaterialTheme.typography.bodySmall)
             }
-            IconButton(onClick = { sharing = true }) { Icon(Icons.Default.Share, "Share this transaction") }
+            IconButton(onClick = { saveNote(); sharing = true }) { Icon(Icons.Default.Share, "Share this transaction") }
         }
         Spacer(Modifier.height(12.dp))
         Text((if (txn.direction == Direction.CREDIT) "+" else "−") + Amounts.format(txn.amountPaise), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
@@ -348,7 +354,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
             Switch(!txn.excluded, { vm.setExcluded(txn.id, !it) })
         }
         OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Note") },
-            trailingIcon = { if (note != (txn.note ?: "")) IconButton(onClick = { vm.setNote(txn.id, note) }) { Icon(Icons.Default.Check, "Save note") } })
+            trailingIcon = { if (note != (txn.note ?: "")) IconButton(onClick = { saveNote() }) { Icon(Icons.Default.Check, "Save note") } })
 
         val aiHashes by vm.aiHashes.collectAsState()
         SectionTitle("Seen in ${records.size} place${if (records.size > 1) "s" else ""}")
@@ -391,7 +397,7 @@ private fun CategoryPicker(t: TxnEntity, vm: AppViewModel, onDismiss: () -> Unit
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
             Text("Category", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             if (!t.counterparty.isNullOrBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(applyAll, { applyAll = it }); Text("Use for all ${Categorizer.displayName(t.counterparty)} payments")
+                Checkbox(applyAll, { applyAll = it }); Text(Categorizer.displayName(t.counterparty).let { if (t.direction == Direction.CREDIT) "Use for all money received from $it" else "Use for all payments to $it" })
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Category.entries.forEach { c ->

@@ -138,6 +138,38 @@ class MoneyAssistantTest {
         assertEquals(7_500_00L, s.paidPaise)
     }
 
+    private val twoCards = listOf(statement("5678", 18_000_00, today.plusDays(5), daysAgo(10)), statement("4002", 23_000_00, today.plusDays(7), daysAgo(9), "ICICI"))
+    private fun cred(amount: Long, days: Int = 2, cp: String = "CRED") = txn(amount, Direction.DEBIT, daysAgo(days), Kind.BILL_PAYMENT, "1234", cp = cp)
+    private fun states(events: List<CardEvent>, vararg t: TxnView) = Cards.summaries(events, t.toList(), now).associate { it.last4 to it.state }
+
+    @Test fun oneCredPaymentPaysOnlyTheCardWithThatBill() {
+        assertEquals(mapOf("5678" to CardPayState.DUE, "4002" to CardPayState.PAID), states(twoCards, cred(23_000_00)))
+        assertEquals(mapOf("5678" to CardPayState.PAID, "4002" to CardPayState.DUE), states(twoCards, cred(18_000_00)))
+        assertEquals(mapOf("5678" to CardPayState.PAID, "4002" to CardPayState.PAID), states(twoCards, cred(18_000_00), cred(23_000_00)))
+    }
+
+    @Test fun credPaymentThatFitsNoOneCardPaysNone() {
+        assertEquals(setOf(CardPayState.DUE), states(twoCards, cred(5_000_00)).values.toSet())
+        // Two bills of the same amount: no telling which.
+        val same = listOf(twoCards[0], statement("4002", 18_000_00, today.plusDays(7), daysAgo(9), "ICICI"))
+        assertEquals(setOf(CardPayState.DUE), states(same, cred(18_000_00)).values.toSet())
+    }
+
+    @Test fun twoCardsOfOneBankAndACardNamedByNumber() {
+        val hdfc = listOf(twoCards[0], statement("4002", 23_000_00, today.plusDays(7), daysAgo(9)))
+        assertEquals(mapOf("5678" to CardPayState.DUE, "4002" to CardPayState.PAID), states(hdfc, cred(23_000_00, cp = "HDFC CC BILL")))
+        assertEquals(mapOf("5678" to CardPayState.PARTLY_PAID, "4002" to CardPayState.DUE), states(hdfc, cred(5_000_00, cp = "HDFC CC 5678")))
+    }
+
+    @Test fun paymentTheOtherCardConfirmedIsNotCountedAgain() {
+        // HDFC's own SMS confirmed ₹18,000; the unlinked CRED debit for it must not part-pay ICICI.
+        val s = states(twoCards, cred(18_000_00), txn(18_000_00, Direction.CREDIT, daysAgo(2), Kind.BILL_PAYMENT, "5678"))
+        assertEquals(mapOf("5678" to CardPayState.PAID, "4002" to CardPayState.DUE), s)
+        // Its next statement has arrived since: still that card's old bill.
+        val next = twoCards + statement("5678", 9_000_00, today.plusDays(25), daysAgo(1))
+        assertEquals(mapOf("5678" to CardPayState.DUE, "4002" to CardPayState.DUE), states(next, cred(18_000_00)))
+    }
+
     @Test fun reminderRepeatOfStatementDoesNotResetPaid() {
         val due = today.plusDays(4)
         val events = listOf(statement("4455", 4_500_00, due, daysAgo(15), "Kotak"), statement("4455", 4_500_00, due, daysAgo(1), "Kotak"))

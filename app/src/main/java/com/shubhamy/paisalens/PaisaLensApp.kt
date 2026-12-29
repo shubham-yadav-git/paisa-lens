@@ -39,6 +39,14 @@ class PaisaLensApp : Application() {
     @Volatile var demoMode = false
         private set
 
+    /**
+     * App lock, kept for the life of the process: a rotated or restored screen asks here, and a
+     * process Android killed and brought back starts locked.
+     */
+    @Volatile var unlocked = false
+    /** When the app last left the screen (elapsedRealtime), 0 before that. */
+    @Volatile var backgroundedAt = 0L
+
     override fun onCreate() {
         super.onCreate()
         // The shared merchant alias table, before anything can ingest a message.
@@ -93,5 +101,7 @@ class Prefs(context: Context) {
     var whyExpanded: Boolean get() = p.getBoolean("whyExpanded", false); set(v) { p.edit().putBoolean("whyExpanded", v).apply() }
     /** Version code of the update the user tapped "Later" on; a newer one shows again. */
     var updateDismissed: Int get() = p.getInt("updateDismissed", 0); set(v) { p.edit().putInt("updateDismissed", v).apply() }
+    /** The notice about banks no longer texting small payments was put away. */
+    var smallSmsNoticeSeen: Boolean get() = p.getBoolean("smallSmsNoticeSeen", false); set(v) { p.edit().putBoolean("smallSmsNoticeSeen", v).apply() }
     fun clear() = p.edit().clear().commit()
 }

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,7 +23,6 @@ import com.shubhamy.paisalens.ui.*
 class MainActivity : FragmentActivity() {
     private val vm: AppViewModel by viewModels()
     private var locked by mutableStateOf(false)
-    private var backgroundedAt = 0L
     private var pendingShare by mutableStateOf<Intent?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,19 +31,21 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         // Money screens are kept out of screenshots and the recent-apps preview (release builds).
         if (BuildConfig.SECURE_SCREENS) window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-        locked = app.prefs.lockEnabled && savedInstanceState == null && !app.demoMode
+        // Opened afresh: ask. Recreated (rotation, theme, font size): as it was.
+        if (savedInstanceState == null) app.unlocked = false
+        locked = app.prefs.lockEnabled && !app.unlocked && !app.demoMode
         pendingShare = intent?.takeIf { it.action == Intent.ACTION_SEND }
 
         setContent {
             PaisaTheme {
                 var onboarded by remember { mutableStateOf(app.prefs.onboarded || app.demoMode) }
                 when {
-                    !onboarded -> OnboardingScreen(vm, onRequestLock = ::authenticate) { app.prefs.onboarded = true; onboarded = true }
-                    locked -> LockScreen(onUnlock = { authenticate { locked = false } })
+                    !onboarded -> OnboardingScreen(vm, onRequestLock = ::changeLock) { app.prefs.onboarded = true; onboarded = true }
+                    locked -> LockScreen(onUnlock = { authenticate { app.unlocked = true; locked = false } })
                     else -> {
                         val share = pendingShare
                         LaunchedEffect(share) { if (share != null) { handleShare(share); pendingShare = null } }
-                        AppScaffold(vm, onRequestLock = ::authenticate, onWiped = ::restart, initialOverlays = demoOverlays(),
+                        AppScaffold(vm, onRequestLock = ::changeLock, onWiped = ::restart, initialOverlays = demoOverlays(),
                             initialTab = if (BuildConfig.DEBUG && app.demoMode && intent?.getStringExtra("PLOpen") == "privacy") Tab.PRIVACY else Tab.HOME)
                     }
                 }
@@ -58,13 +60,16 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        backgroundedAt = SystemClock.elapsedRealtime()
+        app.backgroundedAt = SystemClock.elapsedRealtime()
     }
 
     override fun onStart() {
         super.onStart()
         // Re-lock after a minute in the background.
-        if (app.prefs.lockEnabled && !app.demoMode && backgroundedAt > 0 && SystemClock.elapsedRealtime() - backgroundedAt > 60_000) locked = true
+        if (app.prefs.lockEnabled && !app.demoMode && app.backgroundedAt > 0 && SystemClock.elapsedRealtime() - app.backgroundedAt > 60_000) {
+            app.unlocked = false
+            locked = true
+        }
     }
 
     /**
@@ -104,6 +109,15 @@ class MainActivity : FragmentActivity() {
 
     fun canAuthenticate(): Boolean =
         BiometricManager.from(this).canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
+
+    /** Turning App lock on or off. Without a screen lock on the phone it would protect nothing, so it stays off. */
+    private fun changeLock(onSuccess: () -> Unit) {
+        if (!canAuthenticate() && !app.prefs.lockEnabled) {
+            Toast.makeText(this, "Set a screen lock in your phone's settings first", Toast.LENGTH_LONG).show()
+            return
+        }
+        authenticate { app.unlocked = true; onSuccess() }
+    }
 
     private fun authenticate(onSuccess: () -> Unit) {
         if (!canAuthenticate()) { onSuccess(); return }
