@@ -87,4 +87,56 @@ class SmsRealPaymentTest {
         val r = (parse("Rs.3,210.00 debited from A/c XX4821 towards EMI of Loan Ref No 445566778") as SmsParser.Result.Parsed).record
         assertNull(r.ref)
     }
+
+    // ---- from the review of these rules ----
+
+    @Test fun oneTimePasswordsInEveryLayout() = check(
+        silent("OTP 482910 for Rs 2,000 spent on Card XX5678. Do not share"),
+        silent("One time password (OTP) is 482910 for Rs 2,000 debited from A/c XX4821"),
+        silent("OTP is: 482910. Rs 2,000 debited from A/c XX4821"),
+        silent("Use OTP 482910 for Rs 2,000 debited from A/c XX4821"),
+        silent("482-910 is the OTP for Rs 2,000 debited from A/c XX4821"),
+        silent("Your verification code 482910. Rs 2,000 debited from A/c XX4821"),
+        silent("OTP 482910. Rs 2,000 debited from A/c XX4821. Daily limit Rs 1.5 lakh"),
+        silent("Rs 2,000 debited from A/c XX4821. Do not share OTP 482910 with anyone"),
+        silent("482910 for Rs 2,000 debited from A/c XX4821. Never share your OTP"),
+        out("2000", "Rs 2,000.00 debited from A/c XX4821 to SHOP. Beware of OTP fraud"),
+        out("2000", "Rs 2,000.00 spent on Card XX5678 at SHOP. Txn done without OTP"),
+    )
+
+    @Test fun dressedUpNonPayments() = check(
+        none("Rs 5,00,000 credited to A/c XX4821 in 2 minutes! Pre-approved loan, apply now"),
+        none("Get flat Rs 500 credited to A/c XX4821. Offer ends today"),
+        none("Loan of Rs 3,00,000 sanctioned. Rs 3,00,000 credited to A/c XX4821 after e-sign. Apply now"),
+        none("ROHAN has requested money. On approval Rs 500 debited from A/c XX4821"),
+        none("A/c XX4821 will be auto-debited with Rs 649 for NETFLIX"),
+        none("Card XX5678 statement is generated. Total due Rs 8,000. Last payment received Rs 5,000 on 02-12-26"),
+        none("Rs 12,000 spent on Card XX5678 has been converted into EMI"),
+        none("If Rs.500 was debited from A/c XX4821, it will come back in 5 days"),
+        none("Rs 500 has not been debited from A/c XX4821"),
+        none("Rs 649 is to be auto-debited from A/c XX4821"),
+        into("85000", "Rs 85,000 credited to A/c XX4821 on 01-12-26. Info: SALARY. Get pre-approved loan"),
+    )
+
+    @Test fun theFirstAmountIsThePayment() = check(
+        out("500", "A/c XX4821 Bal: INR 9,100.00 Debited INR 500.00"),
+        out("500", "A/c XX4821 Avl Bal Rs 9,100.00 Debited Rs 500.00"),
+        out("1000", "Rs 1,000.00 withdrawn from A/c XX4821. A fee of Rs 20 debited", null),
+        out("500", "Rs 500.00 + GST Rs 90.00 debited from A/c XX4821"),
+        out("700", "Rs 700.00 debited from A/c XX4821 to SHOP. Loans upto Rs 5 lakhs"),
+    )
+
+    @Test fun paymentsReadBeforeStayRead() = check(
+        into("85000", "Rs 85,000 credited to your savings account. Info: SALARY"),
+        into("900", "Rs 900 credited to Acct **21"),
+        into("900", "INR 900 credited to A/c X21"),
+        into("900", "Rs 900 received from Rohan via UPI"),
+        into("900", "Payment of Rs 900 received from Rohan via UPI"),
+        out("700", "Rs 700.00 debited from A/c XX4821 to SHOP. PIN Code - 400001"),
+        out("700", "Rs 700.00 debited from A/c XX4821 to SHOP. Branch code: 004821"),
+        out("590", "Rs 590.00 debited from A/c XX4821 towards cheque return charges due to insufficient funds"),
+        out("295", "Rs 295.00 debited from A/c XX4821 for ECS bounced charges"),
+        into("499", "Refund of Rs 499 has been processed to your Card XX5678", Kind.REFUND),
+        out("499", "Rs 499.00 debited from A/c XX4821 to SHOP. Refund if any will be credited. Never share OTP"),
+    )
 }

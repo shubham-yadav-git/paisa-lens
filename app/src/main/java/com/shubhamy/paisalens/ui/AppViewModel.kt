@@ -187,6 +187,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             Alerts.checkBudgets(app)
         } catch (e: SecurityException) {
             _status.value = "SMS permission is off"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _status.value = "Couldn't read bank messages. Try Scan again."
         } finally { _scanning.value = false }
     }
 

@@ -176,6 +176,7 @@ interface TxnDao {
     @Query("SELECT * FROM ai_records") suspend fun aiRecords(): List<AiRecordEntity>
     @Query("SELECT rawHash FROM ai_records") fun observeAiHashes(): Flow<List<String>>
     @Query("SELECT DISTINCT r.txnId FROM record r JOIN ai_records a ON a.rawHash = r.rawHash") fun observeAiTxnIds(): Flow<List<Long>>
+    @Query("SELECT raw FROM record WHERE source = 'SMS' UNION SELECT body FROM unparsed") suspend fun knownSmsTexts(): List<String>
     @Query("SELECT * FROM unparsed WHERE id = :id") suspend fun unparsed(id: Long): UnparsedEntity?
 
     // smarter duplicates: learned merchant pairs, the scan and the balance chain (only live records have a timed balance)

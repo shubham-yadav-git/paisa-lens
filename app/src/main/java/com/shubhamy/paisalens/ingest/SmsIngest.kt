@@ -55,10 +55,15 @@ object SmsScanner {
     suspend fun scanInbox(context: Context, days: Int = 180, onProgress: (Progress) -> Unit = {}): Progress {
         val prefs = context.app.prefs
         val windowStart = System.currentTimeMillis() - days * 86_400_000L
-        // New reading rules: the whole window again. Messages already saved, or deleted by the user, are recognised.
-        val since = if (prefs.smsRulesVersion < SmsParser.VERSION) windowStart else maxOf(prefs.lastSmsScan - 86_400_000L, windowStart)
+        val since = maxOf(prefs.lastSmsScan - 86_400_000L, windowStart)
+        // New reading rules: once, also look further back for payments the old ones dropped. A text the app
+        // already has, read or skipped, is left as it is, so nothing is added twice or offered again. Marked
+        // as done first: if this ever fails, the next start must not try again.
+        val rereading = prefs.smsRulesVersion < SmsParser.VERSION && since > windowStart
+        prefs.smsRulesVersion = SmsParser.VERSION
+        val known = if (rereading) context.app.repo.knownSmsTexts() else emptySet()
         // Card tracking came after the first scans: read the whole window once for card events only.
-        val cardsSince = if (prefs.cardsBackfilled) since else windowStart
+        val cardsSince = if (prefs.cardsBackfilled && !rereading) since else windowStart
         val repo = context.app.repo
         val parsed = mutableListOf<ParsedRecord>()
         var scanned = 0
@@ -87,7 +92,10 @@ object SmsScanner {
                     val body = c.getString(1) ?: continue
                     val ts = c.getLong(2)
                     CardAlerts.parse(addr, body, ts)?.let { repo.addCardEvent(it, addr, body) }
-                    if (ts < since) continue // older than the normal scan: card events only
+                    if (ts < since) { // older than the normal scan: card events, and what the new rules can now read
+                        if (rereading && body !in known) (SmsParser.parse(addr, body, ts) as? SmsParser.Result.Parsed)?.let { parsed += it.record }
+                        continue
+                    }
                     scanned++
                     when (val r = SmsParser.parse(addr, body, ts)) {
                         is SmsParser.Result.Parsed -> parsed += r.record
