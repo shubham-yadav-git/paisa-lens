@@ -55,7 +55,8 @@ object SmsScanner {
     suspend fun scanInbox(context: Context, days: Int = 180, onProgress: (Progress) -> Unit = {}): Progress {
         val prefs = context.app.prefs
         val windowStart = System.currentTimeMillis() - days * 86_400_000L
-        val since = maxOf(prefs.lastSmsScan - 86_400_000L, windowStart)
+        // New reading rules: the whole window again. Messages already saved, or deleted by the user, are recognised.
+        val since = if (prefs.smsRulesVersion < SmsParser.VERSION) windowStart else maxOf(prefs.lastSmsScan - 86_400_000L, windowStart)
         // Card tracking came after the first scans: read the whole window once for card events only.
         val cardsSince = if (prefs.cardsBackfilled) since else windowStart
         val repo = context.app.repo
@@ -100,6 +101,7 @@ object SmsScanner {
         val res = repo.ingestAll(parsed)
         prefs.lastSmsScan = System.currentTimeMillis()
         prefs.cardsBackfilled = true
+        prefs.smsRulesVersion = SmsParser.VERSION
         val added = (res[com.shubhamy.paisalens.data.Repository.Outcome.ADDED] ?: 0)
         return Progress(scanned, added).also(onProgress)
     }

@@ -101,6 +101,8 @@ class Prefs(context: Context) {
     var whyExpanded: Boolean get() = p.getBoolean("whyExpanded", false); set(v) { p.edit().putBoolean("whyExpanded", v).apply() }
     /** Version code of the update the user tapped "Later" on; a newer one shows again. */
     var updateDismissed: Int get() = p.getInt("updateDismissed", 0); set(v) { p.edit().putInt("updateDismissed", v).apply() }
+    /** The [com.shubhamy.paisalens.core.SmsParser.VERSION] the inbox was last read from the start with. */
+    var smsRulesVersion: Int get() = p.getInt("smsRulesVersion", 0); set(v) { p.edit().putInt("smsRulesVersion", v).apply() }
     /** The notice about banks no longer texting small payments was put away. */
     var smallSmsNoticeSeen: Boolean get() = p.getBoolean("smallSmsNoticeSeen", false); set(v) { p.edit().putBoolean("smallSmsNoticeSeen", v).apply() }
     fun clear() = p.edit().clear().commit()

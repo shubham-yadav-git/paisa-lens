@@ -22,19 +22,22 @@ object SmsParser {
     /** Business sender IDs: "AD-HDFCBK", "VM-SBIUPI-S", "HDFCBK", "JX-ICICIT". */
     private val BUSINESS_SENDER = Regex("""^(?:[A-Z]{2}-)?[A-Z0-9]{5,9}(?:-[A-Z])?$""", I)
 
+    /** Raised when messages that used to be dropped can now be read: past SMS are then read once more. */
+    const val VERSION = 1
+
     private val IGNORE_PATTERNS = listOf(
         Regex("""\botp\b|one[ -]time password|verification code|\bcode is\b""", I),
         Regex("""has requested (?:money|rs|inr|₹)|collect request|requesting (?:rs|inr|₹)""", I),
         Regex("""will be debited|is due|due on|due date|will be (?:auto[- ]?)?debited|scheduled|mandate|e-?mandate|reminder|overdue""", I),
-        Regex("""pre-?approved|loan (?:of|up ?to)|apply now|win (?:rs|inr|₹|up)|offer|limit (?:has been )?(?:increased|enhanced)|bit\.ly|congratulations""", I),
+        Regex("""pre-?approved|loan (?:of|up ?to)|apply now|win (?:rs|inr|₹|up)|you(?:'ve| have) won|claim (?:now|your)|offer|limit (?:has been )?(?:increased|enhanced)|bit\.ly|congratulations""", I),
         // Counters, statements, EMI conversions, SIP registration and mandate set-up: no money moved.
         Regex("""\bur \d+(?:st|nd|rd|th) upi txn|statement .{0,40}(?:sent|generated)|total (?:amount )?due|minimum (?:amount )?due|converted (?:in)?to emi|sip (?:request )?(?:is |has been )?registered|autopay .{0,40}(?:created|set ?up|registered)|mandate .{0,20}(?:created|registered)""", I),
     )
 
     /** "USD 11.80 spent" – the only INR figure in these is the card limit, so there's no INR amount to record. */
-    private val FOREIGN_AMOUNT = Regex("""\b(?:USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|THB|MYR|HKD|SAR|QAR|NZD|CNY|LKR|NPR)\s?\d""")
+    private val FOREIGN_AMOUNT = Regex("""\b(?:USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|THB|MYR|HKD|SAR|QAR|NZD|CNY|LKR|NPR|TRY|ZAR|IDR|VND|KRW|PHP|TWD|SEK|NOK|DKK|PLN|CZK|HUF|OMR|KWD|BHD|EGP|KES|MUR|MVR|BDT|BTN|ILS|BRL|MXN)\s?\d""")
     /** Card limits are not balances and never the transaction amount. */
-    private val LIMIT = Regex("""(?:avl|avbl|available|aval)\.?\s*(?:credit\s*)?(?:lmt|limit)\s*(?:is)?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[:.]?\s*$NUM""", I)
+    private val LIMIT = Regex("""(?:avl|avbl|available|aval)\.?\s*(?:(?:credit|cr)\s*)?(?:lmt|limit)\s*(?:is)?\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*[:.]?\s*$NUM""", I)
 
     private val DEBIT_WORDS = Regex("""\b(debited|debit|spent|sent|paid|withdrawn|purchase|deducted|transferred|dr|used (?:for|at)|inb txn|sip txn successful)\b""", I)
     private val CREDIT_WORDS = Regex("""\b(credited|credit alert|received|deposited|refund(?:ed)?|reversed|reversal|cr|loaded with|has credit for)\b""", I)
@@ -43,7 +46,39 @@ object SmsParser {
 
     private const val NUM = """(\d{1,3}(?:,\d{2,3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)"""
     private val VERB_AMOUNT = Regex("""(?:debited|credited|spent|withdrawn|sent|paid)\s+(?:by|for|with|of)?\s*$NUM""", I)
-    private val BALANCE = Regex("""(?:avl|avbl|available|aval|clr|clear|total)?\.?\s*bal(?:ance)?\.?\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹)?\s*:?\s*$NUM""", I)
+    private val BALANCE = Regex("""(?:avl|avbl|available|aval|clr|clear|total)?\.?\s*bal(?:ance)?\.?\s*(?:(?:in|of|for)\s+(?:your\s+)?(?:a/c|acct|account|ac)\b\.?\s*(?:no\.?\s*)?[x*.\d]*\s*)?(?:as (?:of|on)\s+[^\s:]+\s*)?(?:is|:|-)?\s*(?:rs\.?|inr|₹)?\s*:?\s*$NUM""", I)
+
+    // ---- did money move? ----
+
+    private const val MONEY = """(?:rs\.?|inr|₹)\s*[:.]?\s*$NUM"""
+    private const val DONE = """(?:debited|credited|spent|withdrawn|deducted|sent|paid|transferred|received|deposited)"""
+    /**
+     * An amount and a finished verb side by side ("Rs 500 debited", "debited with Rs 500"). "Will be", "to be"
+     * and "can now be" don't fit, nor does "get Rs 500 credited". With an account or card number this is a
+     * payment, whatever the footer goes on to say about OTPs, offers or due dates.
+     */
+    private val MOVED = Regex("""(?<!\b(?:get|win|won|earn|avail|want|need|up ?to|of up to) )$MONEY\s+(?:(?:has been|have been|is|was)\s+)?(?:successfully\s+)?$DONE\b|(?<!\bbe )(?<!\bnot )(?<!\bget )\b$DONE\s+(?:by|for|with|of)?\s*$MONEY""", I)
+    /** A code next to "OTP": never read, never kept. */
+    private val HAS_OTP = Regex("""\b\d{4,8}\b (?:is|as) .{0,30}?\b(?:otp|one[ -]time password|verification code)\b|\b(?:otp|one[ -]time password|verification code|code)\b(?: for .{0,80}?)?\s*(?:is|:|-)\s*\d{4,8}\b""", I)
+    /** Parts that say what might happen or what not to do. They are blanked before the verbs are read. */
+    private val NOT_SAID = listOf(
+        Regex("""\b(?:will|shall|would|can|could|may|to)(?: \w+)? be (?:\w+ )?(?:credited|debited|reversed|refunded|deducted|paid|received|transferred|deposited)(?: back)?\b""", I),
+        Regex("""\bif\b[^.!?;]{0,80}""", I),
+        Regex("""\b(?:never|do not|don'?t)\s+(?:share|disclose|reveal)[^.!?;]{0,80}""", I),
+        Regex("""\bget (?:it|this|them) credited\b""", I),
+        Regex("""\bdear dr\b""", I),
+    )
+    private val FAILED = Regex("""failed|declined|unsuccessful|could not be processed|returned (?:unpaid|due to|for)|insufficient (?:funds|balance)|dishonou?red|bounced""", I)
+    /** A biller or shop confirming it got the user's payment. */
+    private val RECEIPT = Regex("""\breceived (?:your |the )?(?:payment|premium)\b|\b(?:payment|premium|fees?)\b.{0,30}\breceived\b|\brecharge\b.{0,30}\bsuccess""", I)
+    private val REFUND_STARTED = Regex("""\brefund\b.{0,80}\b(?:initiated|processed|on its way)\b""", I)
+    private val BIG_UNIT = Regex("""^\s*(?:lakhs?|lacs?|crores?)\b""", I)
+
+    /** The user's own account or card, in more layouts than [ACCOUNT_PATTERNS] takes a number from. */
+    private val NAMES_ACCOUNT = Regex("""\b(?:a/c|acct|account)\s*(?:no\.?\s*)?(?:ending (?:in |with )?)?\(?[x*]*\d{3,6}\b""", I)
+    private val DEBIT_CARD = Regex("""\bdebit card\b""", I)
+
+    private fun blank(text: String, parts: List<Regex>) = parts.fold(text) { t, p -> p.replace(t) { " ".repeat(it.value.length) } }
 
     private val REF_PATTERNS = listOf(
         Regex("""upi\s*ref(?:erence)?\.?\s*(?:no\.?|number)?\s*[:\-]?\s*(\d{9,})""", I),
@@ -53,7 +88,7 @@ object SmsParser {
         Regex("""\bUPI[/:]\s*(\d{12})\b""", I),
         Regex("""\(UPI\s*(?:ref)?\s*[:\-]?\s*(\d{9,})\)""", I),
         Regex("""\b(?:rrn|utr)\s*(?:no\.?)?\s*[:\-]?\s*([A-Z0-9]{9,})""", I),
-        Regex("""\bref(?:\.|erence)?\s*(?:no\.?|num(?:ber)?|id)?\s*[:\-]?\s*(\d{6,})""", I),
+        Regex("""(?<!\b(?:loan|policy|folio) )\bref(?:\.|erence)?\s*(?:no\.?|num(?:ber)?|id)?\s*[:\-]?\s*(\d{6,})""", I),
         Regex("""\btxn\s*(?:id|no\.?)\s*[:\-]?\s*([A-Z0-9]{8,})""", I),
     )
 
@@ -97,45 +132,62 @@ object SmsParser {
     fun parse(sender: String, body: String, timestamp: Long): Result {
         if (!isBusinessSender(sender)) return Result.Ignored
         val text = body.replace(Regex("""\s+"""), " ").trim()
-        if (IGNORE_PATTERNS.any { it.containsMatchIn(text) }) return Result.Ignored
+        if (HAS_OTP.containsMatchIn(text)) return Result.Ignored
+        val said = blank(text, NOT_SAID)
+        val hasAccount = NAMES_ACCOUNT.containsMatchIn(text) || ACCOUNT_PATTERNS.any { it.containsMatchIn(text) }
+        val moved = if (hasAccount) MOVED.find(said) else null
+        if (moved == null && IGNORE_PATTERNS.any { it.containsMatchIn(text) }) return Result.Ignored
 
         val balanceMatch = BALANCE.find(text)
         val limitMatch = LIMIT.find(text)
         val firstInr = Amounts.CURRENCY_AMOUNT.find(text)?.range?.first ?: Int.MAX_VALUE
         FOREIGN_AMOUNT.find(text)?.let { if (it.range.first < firstInr || limitMatch?.range?.contains(firstInr) == true) return Result.Unparsed("foreign currency") }
-        val amount = firstAmountOutside(text, balanceMatch?.range, limitMatch?.range) ?: run {
+        val movedAmount = moved?.let { m -> m.groups[1] ?: m.groups[2] }
+        val amount = movedAmount?.let { Amounts.toPaise(it.value) } ?: firstAmountOutside(text, balanceMatch?.range, limitMatch?.range) ?: run {
             return if (DEBIT_WORDS.containsMatchIn(text) || CREDIT_WORDS.containsMatchIn(text))
                 Result.Unparsed("no amount") else Result.Ignored
         }
         if (amount <= 0) return Result.Ignored
+        // "Rs 1.5 Lakh" would be read as Rs 1.50.
+        if (movedAmount != null && BIG_UNIT.containsMatchIn(text.substring(movedAmount.range.last + 1)) ||
+            Amounts.CURRENCY_AMOUNT.findAll(text).any { BIG_UNIT.containsMatchIn(text.substring(it.range.last + 1)) }) return Result.Unparsed("amount in lakh or crore")
 
-        val debitAt = DEBIT_WORDS.find(text)?.range?.first ?: Int.MAX_VALUE
-        val creditAt = CREDIT_WORDS.find(text)?.range?.first ?: Int.MAX_VALUE
-        val lower = text.lowercase()
-        val failedWords = Regex("""failed|declined|unsuccessful|could not be processed""").containsMatchIn(lower)
+        val creditAt = CREDIT_WORDS.find(said)?.range?.first ?: Int.MAX_VALUE
+        // "Your Debit Card a/c is credited": the card's name is only a direction when nothing else is.
+        val debitWord = DEBIT_WORDS.find(blank(said, listOf(DEBIT_CARD))) ?: if (creditAt == Int.MAX_VALUE) DEBIT_WORDS.find(said) else null
+        val debitAt = debitWord?.range?.first ?: Int.MAX_VALUE
+        val lower = said.lowercase()
+        val failedWords = FAILED.containsMatchIn(lower)
         if (debitAt == Int.MAX_VALUE && creditAt == Int.MAX_VALUE && !failedWords) {
+            // Only a promise or a condition: nothing has happened.
+            if (said != text && (DEBIT_WORDS.containsMatchIn(text) || CREDIT_WORDS.containsMatchIn(text))) return Result.Ignored
             // Balance-only messages ("Avl bal in A/c XX12 is Rs 5,000") have no movement.
             return if (Regex("""\bbal(?:ance)?\b""").containsMatchIn(lower)) Result.Ignored else Result.Unparsed("no direction")
         }
         // A failed attempt with no verb ("UPI transaction of Rs 300 has failed") was an outgoing payment.
         var direction = if (debitAt <= creditAt) Direction.DEBIT else Direction.CREDIT
         if (SENT_TO_YOU.containsMatchIn(text)) direction = Direction.CREDIT
-        // "will be reversed / refunded" is a promise: the money hasn't come back yet.
-        val settled = lower.replace(Regex("""will be (?:reversed|refunded|credited)(?: back)?"""), "")
+        // A promised or conditional refund was blanked with the rest: the money hasn't come back yet.
+        val refunded = Regex("""(?<!non[- ])\brefund(?:ed|s)?\b""").containsMatchIn(lower)
 
         val kind = when {
-            Regex("""failed|declined|unsuccessful|could not be processed""").containsMatchIn(lower) &&
-                !settled.contains("revers") && !settled.contains("refund") -> Kind.FAILED
-            settled.contains("revers") -> Kind.REVERSAL
-            settled.contains("refund") -> Kind.REFUND
+            failedWords && !lower.contains("revers") && !refunded -> Kind.FAILED
+            lower.contains("revers") -> Kind.REVERSAL
+            refunded -> Kind.REFUND
             lower.contains("cashback") && direction == Direction.CREDIT -> Kind.CASHBACK
             Regex("""payment (?:of .{0,25})?(?:has been )?received.{0,40}credit card|received (?:your )?payment.{0,60}credit card|credit card.{0,60}payment.{0,20}received|thank you for (?:the )?payment""").containsMatchIn(lower) -> Kind.BILL_PAYMENT
-            Regex("""\batm\b|cash withdraw|withdrawn""").containsMatchIn(lower) -> Kind.CASH_WITHDRAWAL
+            Regex("""\batm\b(?! pin)|cash withdraw|withdrawn""").containsMatchIn(lower) -> Kind.CASH_WITHDRAWAL
             Regex("""added to (?:your )?[\w ]{0,20}(?:wallet|balance)|wallet (?:top ?up|load)|add money""").containsMatchIn(lower) && !lower.contains("meal") -> Kind.WALLET_TOPUP
             else -> Kind.PAYMENT
         }
         if (kind == Kind.REVERSAL || kind == Kind.REFUND || kind == Kind.BILL_PAYMENT && !lower.contains("debited")) {
             direction = Direction.CREDIT
+        }
+
+        if (direction == Direction.CREDIT && moved == null && !hasAccount) {
+            // Money that came in names where it went, or how. A shop's receipt or "refund started" doesn't.
+            if (kind == Kind.PAYMENT && RECEIPT.containsMatchIn(text) || kind == Kind.REFUND && REFUND_STARTED.containsMatchIn(text)) return Result.Ignored
+            if (kind == Kind.PAYMENT && refOf(text) == null && !VPA.containsMatchIn(text)) return Result.Unparsed("no account")
         }
 
         val channel = when {
@@ -169,6 +221,8 @@ object SmsParser {
             )
         )
     }
+
+    private val VPA = Regex("""\b[\w.\-]+@[a-z][a-z0-9]+\b""", I)
 
     /** The UPI / UTR / reference number in [text], as [parse] reads it (for records read another way, e.g. on-device AI). */
     fun refOf(text: String): String? = REF_PATTERNS.firstNotNullOfOrNull { it.find(text)?.groupValues?.get(1) }?.uppercase()

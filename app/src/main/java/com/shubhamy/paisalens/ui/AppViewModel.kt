@@ -168,6 +168,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning
 
+    init {
+        // Once after an upgrade that changed the SMS rules: payments the old ones dropped were never saved, so the
+        // inbox is read again. Down here because it uses the two flows above.
+        if (app.prefs.smsRulesVersion < SmsParser.VERSION && app.prefs.lastSmsScan > 0 && app.prefs.smsEnabled && !app.demoMode &&
+            app.checkSelfPermission(android.Manifest.permission.READ_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED) scanSms()
+    }
+
     fun observeTxn(id: Long) = dao.observe(id)
     fun observeRecords(id: Long) = dao.observeRecords(id)
 

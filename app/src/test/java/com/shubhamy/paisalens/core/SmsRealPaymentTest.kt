@@ -1,0 +1,90 @@
+package com.shubhamy.paisalens.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Payments whose footer sounds like something else, and messages that only sound like payments. All invented. */
+class SmsRealPaymentTest {
+    private fun parse(body: String, sender: String = "VM-HDFCBK") = SmsParser.parse(sender, body, 1_766_550_000_000L)
+
+    private fun paid(rupees: String, dir: Direction, body: String, kind: Kind? = Kind.PAYMENT, sender: String = "VM-HDFCBK"): String? {
+        val r = (parse(body, sender) as? SmsParser.Result.Parsed)?.record ?: return "not read: $body"
+        val want = Amounts.toPaise(rupees)
+        return if (r.amountPaise != want || r.direction != dir || kind != null && r.kind != kind) "${r.direction} ${r.amountPaise} ${r.kind}, wanted $dir $want $kind: $body" else null
+    }
+    private fun out(rupees: String, body: String, kind: Kind? = Kind.PAYMENT) = paid(rupees, Direction.DEBIT, body, kind)
+    private fun into(rupees: String, body: String, kind: Kind? = Kind.PAYMENT) = paid(rupees, Direction.CREDIT, body, kind)
+    private fun none(body: String, sender: String = "VM-HDFCBK") =
+        (parse(body, sender) as? SmsParser.Result.Parsed)?.record?.let { "recorded ${it.direction} ${it.amountPaise} ${it.kind}: $body" }
+    private fun silent(body: String) = if (parse(body) == SmsParser.Result.Ignored) null else "kept (${parse(body)}): $body"
+    private fun check(vararg p: String?) = p.filterNotNull().let { if (it.isNotEmpty()) fail("${it.size} wrong:\n" + it.joinToString("\n")) }
+
+    @Test fun footersDoNotHideAPayment() = check(
+        out("1850", "Rs.1,850.00 debited from A/c XX4821 on 12-12-26 to VPA freshmart@ybl (UPI Ref 636212340001). Never share your OTP/PIN with anyone."),
+        out("1850", "Rs.1,850.00 debited from A/c XX4821 to freshmart@ybl. Bank never asks for OTP"),
+        out("2499", "INR 2,499.00 spent on ICICI Bank Card XX4002 on 12-Dec-26 at CROMA. Avl Lmt INR 1,20,000. Check offers on iMobile app"),
+        out("640", "INR 640.00 debited A/c no. XX1234 12-12-26 CAFE MONDO Not you? https://bit.ly/axblock"),
+        out("649", "Rs.649.00 debited from A/c XX4821 towards NETFLIX UPI Mandate. UPI Ref 636212340002"),
+        out("199", "Your account XX789 has been debited with Rs 199.00 on 12-12-26 for SPOTIFY as per e-mandate. RRN 636212340003"),
+        out("5000", "Rs.5,000.00 debited from A/c XX4821 for your scheduled SIP in BLUECHIP FUND"),
+        out("12450", "Rs.12,450.00 debited from A/c XX4821 towards EMI due on 05-Dec-26 for Loan"),
+        into("85000", "Rs 85,000.00 credited to A/c XX4821 on 01-12-26. Info: SALARY. Pre-approved loan offers await you."),
+    )
+
+    @Test fun askingOfferingAndPromisingAreNotPayments() = check(
+        none("Rs 50,000 is ready to be credited to your account XX4821. Click http://x.co/a"),
+        none("Your loan request of Rs 2,00,000 is approved! Amount will be credited to A/c XX4821"),
+        none("Get Rs 5,00,000 credited to A/c XX4821 today. Pre-approved loan, apply now"),
+        none("Rs 10,000 bonus credited to your wallet! Play now", "AD-RUMMYX"),
+        none("Salary of Rs 85,000 will be credited tomorrow to A/c XX4821"),
+        none("Payments up to Rs 5,000 can now be paid on your Card XX5678 without OTP"),
+        none("Rs 5,000 can now be paid on your Credit Card XX5678 without OTP"),
+        none("Reminder: Rs.649.00 to be debited from A/c XX4821 on 05-01-27 for NETFLIX e-mandate"),
+        none("If Rs 500 was debited from A/c XX4821 for a failed txn, it will be refunded in 5 days"),
+        none("You have won Rs 5,000! Claim now to get it credited to A/c XX4821"),
+        none("Offer: spend Rs 2,000 on Card XX5678 and get Rs 200 cashback"),
+    )
+
+    @Test fun oneTimePasswordsAreNeverKept() = check(
+        silent("482910 is the OTP for Rs 2,000.00 to be debited from A/c XX4821. Do not share."),
+        silent("Your OTP is 482910 for txn of INR 2,000.00 at AMAZON on Card XX5678"),
+        silent("OTP for Rs 900 spent on Card XX5678 is 482910"),
+        silent("INR 900.00 debited from A/c XX4821 needs approval. OTP: 482910"),
+    )
+
+    @Test fun billersReceiptsAreNotIncome() = check(
+        none("We have received your payment of Rs 1,240 towards electricity bill of CA 100200300. Thank you", "VM-BESCOM"),
+        none("Dear Policyholder, premium of Rs 18,500 received for policy 123456789. Receipt will be emailed", "VM-LICIND"),
+        none("Recharge successful. Rs 299.00 received for 9800000001", "VK-TELCOM"),
+        into("700", "Payment of Rs 700 received in your A/c XX4821 from rohan@okaxis UPI Ref 636212340009"),
+    )
+
+    @Test fun bouncedAndFailedMoveNothing() = check(
+        out("12450", "NACH debit of Rs 12,450.00 from A/c XX4821 returned due to insufficient funds.", Kind.FAILED),
+        none("Refund of Rs 499 for order 1122 has been initiated and will be credited in 5-7 days", "VM-FLPKRT"),
+        out("500", "Your UPI txn of Rs 500 from A/c XX4821 has failed. If debited, amount shall be refunded", Kind.FAILED),
+        out("320", "Rs.320.00 debited from A/c XX4821 to METRO. If transaction failed, amount will be refunded."),
+        "a returned cheque counted".takeIf { (parse("Cheque no 112233 for Rs 25,000 deposited in A/c XX4821 returned unpaid.") as? SmsParser.Result.Parsed)?.record?.kind.let { k -> k != null && k != Kind.FAILED } },
+    )
+
+    @Test fun wordsAboutTheDealDoNotChangeIt() = check(
+        out("2000", "Rs 2,000.00 paid from A/c XX4821 to GOA STAYS (non-refundable booking)"),
+        out("10000", "Rs 10,000.00 debited from A/c XX4821 towards refundable deposit"),
+        into("5000", "Dear Dr. Mehta, your A/c XX4821 is credited with Rs 5,000.00 on 12-12-26"),
+        into("300", "Your Debit Card XX9999 a/c XX4821 credited with Rs 300 cashback", null),
+        out("450", "Rs.450 debited from A/c XX4821 to CAFE. Never share your ATM PIN"),
+    )
+
+    @Test fun theBalanceOrLimitIsNeverTheAmount() = check(
+        out("500", "Bal in your a/c XX1122 is Rs.9,100.00 after Rs.500.00 debited on 12-12-26"),
+        none("Your A/c XX4321 is debited. Balance in A/c XX4321 is Rs 45,000.00 CR"),
+        none("Balance in your A/c XX4821 as of yesterday: Rs 56,000.00. Any credited amount reflects after clearing"),
+        none("TRY 450.00 spent on HDFC Bank Card 5678 at ISTANBUL CAFE. Avl Cr Limit: Rs 1,40,000"),
+        none("Rs 1.5 Lakh credited to A/c XX4821"),
+    )
+
+    @Test fun aLoanNumberIsNotAPaymentReference() {
+        val r = (parse("Rs.3,210.00 debited from A/c XX4821 towards EMI of Loan Ref No 445566778") as SmsParser.Result.Parsed).record
+        assertNull(r.ref)
+    }
+}
