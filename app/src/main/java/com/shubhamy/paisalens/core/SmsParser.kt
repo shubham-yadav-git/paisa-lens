@@ -58,12 +58,14 @@ object SmsParser {
      * payment, whatever the footer goes on to say about OTPs, offers or due dates.
      */
     private val MOVED = Regex("""(?<!\b(?:get|win|won|earn|avail|want|need|up ?to|of up to) )$MONEY\s+(?:(?:has been|have been|is|was)\s+)?(?:successfully\s+)?$DONE\b|(?<!\bbe )(?<!\bnot )(?<!\bget )\b$DONE\s+(?:by|for|with|of)?\s*$MONEY""", I)
-    private const val OTP_WORDS = """\b(?:otp|o\.t\.p|one[- ]time (?:password|pin|code|passcode)|(?:verification|secret|security|login) code|passcode)\b"""
+    private const val OTP_WORDS = """\b(?:otp(?:is)?\d*|o\.t\.p|one[- ]time (?:password|pin|code|passcode)|(?:verification|secret|security|login|auth|authentication) code|passcode)\b"""
     private val OTP = Regex(OTP_WORDS, I)
     /** A code beside "OTP", or opening a message that mentions one. */
     private val OTP_CODE = Regex("""$OTP_WORDS[^.!?]{0,25}?\b\d{3,4}[- ]?\d{1,4}\b|^\W*(?:dear \w+\W+)?\d{3,4}-?\d{1,4}\b|(?<![\w*])\d{3,4}-?\d{1,4} is (?:the|your|ur)\b""", I)
+    /** A code to type in, whether or not the message says "OTP". */
+    private val CODE_TO_ENTER = Regex("""\b(?:enter|use) \d{3,4}-?\d{1,4}\b|(?<!\b(?:pin|branch|ifsc|sort|area) )\bcode is:? ?\d{4,8}\b|(?<![\w*])\d{4,8} is (?:the|your|ur) (?:\w+ )?code\b""", I)
     /** The only ways a payment's own message may say "OTP". */
-    private val OTP_ADVICE = Regex("""\b(?:never|do not|don'?t|not)\s+(?:\w+\s+){0,2}?(?:share|disclose|reveal|asks?)\b[^.!?;]{0,80}|\bbeware of[^.!?;]{0,40}|\bwithout (?:an? )?otp\b""", I)
+    private val OTP_ADVICE = Regex("""\b(?:never|do not|don'?t|not)\s+(?:\w+\s+){0,2}?(?:share|disclose|reveal|asks?|calls?)\b[^.!?;]{0,80}|\botp(?:\s*/\s*\w+){0,3} (?:should|must|is|are|will) (?:not|never)\b[^.!?;]{0,40}|\bbeware of[^.!?;]{0,40}|\bwithout (?:an? )?otp\b""", I)
     /** Parts that say what might happen or what not to do. They are blanked before the verbs are read. */
     private val NOT_SAID = listOf(
         Regex("""\b(?:will|shall|would|can|could|may|to)(?: \w+)? be (?:\w+[ -])?(?:credited|debited|reversed|refunded|deducted|paid|received|transferred|deposited|spent|sent|withdrawn|used)(?: back)?\b""", I),
@@ -81,6 +83,8 @@ object SmsParser {
     /** A biller or shop confirming it got the user's payment. */
     private val RECEIPT = Regex("""\breceived (?:your |the )?(?:payment|premium)\b|\b(?:payment|premium|fees?)\b.{0,30}\breceived\b|\brecharge\b.{0,30}\bsuccess""", I)
     private val REFUND_STARTED = Regex("""\brefund\b.{0,80}\b(?:initiated|on its way)\b""", I)
+    /** "Valid till 31-12-26" dates the offer, not a payment. */
+    private val OFFER_ENDS = Regex("""\b(?:valid|till|until|before|by|expir\w+|ends?)\b\W+(?:\w+\W+){0,2}?\d{1,2}[-/ ](?:\d{1,2}|[a-z]{3})[-/ ]\d{2,4}\b|\bin \d+ (?:minutes?|mins?|hours?|seconds?)\b""", I)
     private val PAID_OUT = Regex("""\b(?:debited|spent|withdrawn|deducted|sent|paid|transferred)\b""", I)
     private val BIG_UNIT = Regex("""^\s*(?:lakhs?|lacs?|crores?)\b""", I)
 
@@ -143,6 +147,7 @@ object SmsParser {
         if (!isBusinessSender(sender)) return Result.Ignored
         val text = body.take(MAX_CHARS).replace(Regex("""\s+"""), " ").trim()
         // One-time passwords come first: such a message is neither read nor kept, even as "skipped".
+        if (CODE_TO_ENTER.containsMatchIn(text)) return Result.Ignored
         if (OTP.containsMatchIn(text) && (OTP_CODE.containsMatchIn(text) || OTP.containsMatchIn(OTP_ADVICE.replace(text, " ")))) return Result.Ignored
         if (NEVER_A_PAYMENT.any { it.containsMatchIn(text) }) return Result.Ignored
         val said = blank(text, NOT_SAID)
@@ -154,7 +159,9 @@ object SmsParser {
         val limitMatch = LIMIT.find(text)
         val firstInr = Amounts.CURRENCY_AMOUNT.find(text)?.range?.first ?: Int.MAX_VALUE
         FOREIGN_AMOUNT.find(text)?.let { if (it.range.first < firstInr || limitMatch?.range?.contains(firstInr) == true) return Result.Unparsed("foreign currency") }
-        val stated = firstAmountOutside(text, balanceMatch?.range, limitMatch?.range) ?: moved?.let { it.groups[1] ?: it.groups[2] } ?: run {
+        val promo = PROMO.containsMatchIn(text)
+        // An offer's own figure ("Win Rs 1,000! Rs 500 debited") may come first.
+        val stated = (if (promo) moved?.let { it.groups[1] ?: it.groups[2] } else null) ?: firstAmountOutside(text, balanceMatch?.range, limitMatch?.range) ?: moved?.let { it.groups[1] ?: it.groups[2] } ?: run {
             return if (DEBIT_WORDS.containsMatchIn(said) || CREDIT_WORDS.containsMatchIn(said))
                 Result.Unparsed("no amount") else Result.Ignored
         }
@@ -181,7 +188,7 @@ object SmsParser {
         // A promised or conditional refund was blanked with the rest: the money hasn't come back yet.
         // A debit that mentions refunds afterwards ("Refund if any …") is still a debit.
         val paidOutAt = moved?.takeIf { PAID_OUT.containsMatchIn(it.value) }?.range?.first ?: Int.MAX_VALUE
-        val refunded = Regex("""(?<!non[- ])\brefund(?:ed|s)?\b""").findAll(lower).any { it.value == "refunded" || it.range.first < paidOutAt }
+        val refunded = Regex("""(?<!non[- ])\brefund(?:ed|s)?\b""").findAll(lower).any { it.value == "refunded" || it.range.first < paidOutAt || "credited" in lower }
 
         val kind = when {
             failedWords && !lower.contains("revers") && !refunded -> Kind.FAILED
@@ -202,7 +209,7 @@ object SmsParser {
             val fromSomeone = refOf(text) != null || VPA.containsMatchIn(text) || Regex("""\b(?:from|via)\b""").containsMatchIn(lower)
             if (!hasAccount && (kind == Kind.PAYMENT && !fromSomeone && RECEIPT.containsMatchIn(text) || kind == Kind.REFUND && REFUND_STARTED.containsMatchIn(text))) return Result.Ignored
             // "Rs 5,00,000 credited to A/c XX4821! Apply now": a real credit says when, or what's left. Otherwise the user decides.
-            if (PROMO.containsMatchIn(text) && balanceMatch == null && refOf(text) == null && !DATE.containsMatchIn(text)) return Result.Unparsed("may be an offer")
+            if (promo && balanceMatch == null && refOf(text) == null && !DATE.containsMatchIn(OFFER_ENDS.replace(text, " "))) return Result.Unparsed("may be an offer")
         }
 
         val channel = when {

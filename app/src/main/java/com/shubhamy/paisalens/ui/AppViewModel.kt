@@ -181,6 +181,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun scanSms(days: Int = 180) = viewModelScope.launch(Dispatchers.IO) {
         if (_scanning.value) return@launch
         _scanning.value = true
+        val rules = app.prefs.smsRulesVersion
         try {
             val p = SmsScanner.scanInbox(app, days)
             _status.value = "Scanned ${p.scanned} bank messages · ${p.added} new transactions"
@@ -190,6 +191,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Caught, so trying the full look back again next time is safe.
+            app.prefs.smsRulesVersion = rules
             _status.value = "Couldn't read bank messages. Try Scan again."
         } finally { _scanning.value = false }
     }

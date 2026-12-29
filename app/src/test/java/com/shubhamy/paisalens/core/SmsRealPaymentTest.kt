@@ -140,4 +140,27 @@ class SmsRealPaymentTest {
         into("499", "Refund of Rs 499 has been processed to your Card XX5678", Kind.REFUND),
         out("499", "Rs 499.00 debited from A/c XX4821 to SHOP. Refund if any will be credited. Never share OTP"),
     )
+
+    // ---- from the second review ----
+
+    @Test fun codesToTypeIn() = check(
+        silent("To complete payment of Rs 2,000 from A/c XX4821, enter 482910. Do not share this OTP"),
+        silent("Enter 482910 to authorise Rs 2,000 from A/c XX4821. Never share OTP"),
+        silent("Hi, use 482910 for Rs 2,000 debited A/c XX4821. Never share OTP"),
+        silent("Your code is 482910 to approve payment of Rs 2,000 from A/c XX4821"),
+        silent("Your auth code is 482910. Rs 2,000 debited from A/c XX4821"),
+        silent("OTPis 482910. Rs 2,000 debited from A/c XX4821"),
+        silent("OTP482910 for Rs 2,000 debited from A/c XX4821"),
+        silent("482910 is your code. Rs 2,000 paid from A/c XX4821"),
+        out("2000", "Rs 2,000.00 debited from A/c XX4821 to SHOP. OTP/PIN should not be shared"),
+        out("2000", "Rs 2,000.00 debited from A/c XX4821 to SHOP. Bank never calls for OTP"),
+        out("2000", "Rs 2,000.00 debited from A/c XX4821 to SHOP. OTP is never asked by the bank"),
+    )
+
+    @Test fun offersAroundAPayment() = check(
+        out("500", "Pre-approved loan of Rs 50,000 for you. Rs 500 debited from A/c XX4821"),
+        out("500", "Win Rs 1,000 cashback! Rs 500 debited from A/c XX4821 to SHOP"),
+        none("Rs 5,00,000 credited to A/c XX4821 in 2 minutes! Pre-approved loan, apply now. Valid till 31-12-26"),
+        into("499", "Rs 499 debited from A/c XX4821 on 01-12-26 has been credited back as refund", Kind.REFUND),
+    )
 }

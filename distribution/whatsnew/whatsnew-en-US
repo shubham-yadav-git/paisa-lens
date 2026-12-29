@@ -1,7 +1,5 @@
-• One CRED payment no longer marks every credit card as paid
-• An unlinked debit card no longer doubles your bank balance
-• "Use for all" leaves money you received, and other payees, alone
-• App lock stays on when you rotate the phone
-• Notes save when you go back
-• Check for updates is near the top of Privacy
-• A heads-up: from 1 January banks may stop SMS for payments of ₹500 or less
+• Real payments are no longer missed because the SMS also mentions OTPs, offers or due dates
+• Loan offers, prizes, promises and bill receipts no longer count as income
+• Bounced autopay and returned cheques no longer count as money moving
+• The balance or card limit is no longer mistaken for the payment
+• After updating, the app reads your past bank SMS once more to find missed payments
