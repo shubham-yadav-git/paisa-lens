@@ -99,6 +99,7 @@ class SmsRealPaymentTest {
         silent("Your verification code 482910. Rs 2,000 debited from A/c XX4821"),
         silent("OTP 482910. Rs 2,000 debited from A/c XX4821. Daily limit Rs 1.5 lakh"),
         silent("Rs 2,000 debited from A/c XX4821. Do not share OTP 482910 with anyone"),
+        silent("482910 is the secret code for Rs 2,000 debited from A/c XX4821"),
         silent("482910 for Rs 2,000 debited from A/c XX4821. Never share your OTP"),
         out("2000", "Rs 2,000.00 debited from A/c XX4821 to SHOP. Beware of OTP fraud"),
         out("2000", "Rs 2,000.00 spent on Card XX5678 at SHOP. Txn done without OTP"),

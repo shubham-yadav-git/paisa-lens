@@ -58,10 +58,10 @@ object SmsParser {
      * payment, whatever the footer goes on to say about OTPs, offers or due dates.
      */
     private val MOVED = Regex("""(?<!\b(?:get|win|won|earn|avail|want|need|up ?to|of up to) )$MONEY\s+(?:(?:has been|have been|is|was)\s+)?(?:successfully\s+)?$DONE\b|(?<!\bbe )(?<!\bnot )(?<!\bget )\b$DONE\s+(?:by|for|with|of)?\s*$MONEY""", I)
-    private const val OTP_WORDS = """\b(?:otp|o\.t\.p|one[- ]time (?:password|pin|code|passcode)|verification code|passcode)\b"""
+    private const val OTP_WORDS = """\b(?:otp|o\.t\.p|one[- ]time (?:password|pin|code|passcode)|(?:verification|secret|security|login) code|passcode)\b"""
     private val OTP = Regex(OTP_WORDS, I)
     /** A code beside "OTP", or opening a message that mentions one. */
-    private val OTP_CODE = Regex("""$OTP_WORDS[^.!?]{0,25}?\b\d{3,4}[- ]?\d{1,4}\b|^\W*(?:dear \w+\W+)?\d{3,4}-?\d{1,4}\b""", I)
+    private val OTP_CODE = Regex("""$OTP_WORDS[^.!?]{0,25}?\b\d{3,4}[- ]?\d{1,4}\b|^\W*(?:dear \w+\W+)?\d{3,4}-?\d{1,4}\b|(?<![\w*])\d{3,4}-?\d{1,4} is (?:the|your|ur)\b""", I)
     /** The only ways a payment's own message may say "OTP". */
     private val OTP_ADVICE = Regex("""\b(?:never|do not|don'?t|not)\s+(?:\w+\s+){0,2}?(?:share|disclose|reveal|asks?)\b[^.!?;]{0,80}|\bbeware of[^.!?;]{0,40}|\bwithout (?:an? )?otp\b""", I)
     /** Parts that say what might happen or what not to do. They are blanked before the verbs are read. */
