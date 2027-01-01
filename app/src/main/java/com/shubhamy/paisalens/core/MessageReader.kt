@@ -139,7 +139,7 @@ object AiValidation {
         val lower = text.lowercase()
         val kind = kindOf(c.kind, dir)
         val channel = when {
-            lower.contains("upi") || Regex("""[\w.\-]+@[a-z]+\b""").containsMatchIn(lower) -> Channel.UPI
+            lower.contains("upi") || Regex("""[\w.\-]+@[a-z]+\b(?!\.[a-z])""").containsMatchIn(lower) -> Channel.UPI
             lower.contains("card") -> Channel.CARD
             kind == Kind.CASH_WITHDRAWAL || Regex("""\batm\b""").containsMatchIn(lower) -> Channel.ATM
             Regex("""\b(neft|imps|rtgs|net ?banking)\b""").containsMatchIn(lower) -> Channel.NETBANKING
