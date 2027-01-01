@@ -15,7 +15,7 @@ import java.util.Locale
  * midnight when [hourTo] <= [hourFrom] (22..4 = 22:00 to 03:59); [hourTo] may be 24, and a missing
  * end defaults to 0 / 24. An hour range only matches
  * transactions with a known time (statement rows have none). [ids] is an explicit set, used
- * where a summary already holds its list. Merchant "Unknown" never matches a [merchantKey]. [accountLast4]
+ * where a summary already holds its list. A row without a payee name never matches a [merchantKey]. [accountLast4]
  * also matches rows on a debit card linked to that account (TxnView.rollupLast4).
  *
  * [basis] says which matching rows belong to the number and with what sign (the spec's
@@ -52,7 +52,7 @@ data class TxnFilter(
             if (weekday != null && at.dayOfWeek.value != weekday) return false
             if ((hourFrom != null || hourTo != null) && (!t.timeKnown || !inHours(at.hour, hourFrom ?: 0, hourTo ?: 24))) return false
         }
-        if (merchantKey != null && (t.merchant == "Unknown" || Similarity.key(t.merchant) != merchantKey)) return false
+        if (merchantKey != null && (!t.named || Similarity.key(t.merchant) != merchantKey)) return false
         return true
     }
 
@@ -95,7 +95,7 @@ data class TxnFilter(
             groups.entries.map { (k, l) -> val (label, f) = make(k, l); Chip(label, f.total(l).paise, f) }
                 .filter { it.paise != 0L }.sortedByDescending { kotlin.math.abs(it.paise) }.take(5)
         if (merchantKey == null) {
-            val groups = rows.filter { it.merchant != "Unknown" }.groupBy { Similarity.key(it.merchant) }.filterKeys { it.isNotEmpty() }
+            val groups = rows.filter { it.named }.groupBy { Similarity.key(it.merchant) }.filterKeys { it.isNotEmpty() }
             if (groups.size >= 2) return chips(groups) { k, l ->
                 val name = l.groupingBy { it.merchant }.eachCount().maxBy { it.value }.key
                 name to copy(merchantKey = k as String, title = name, subtitle = context)

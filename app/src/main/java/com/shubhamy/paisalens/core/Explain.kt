@@ -54,7 +54,7 @@ class ExplainWords(val zone: ZoneId, val now: Long) {
         private val TIME = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
         /** "₹450 Swiggy". */
-        fun money(t: TxnEntity) = "${Amounts.format(t.amountPaise)} ${Categorizer.displayName(t.counterparty)}"
+        fun money(t: TxnEntity) = "${Amounts.format(t.amountPaise)} ${t.title}"
 
         /** "PhonePe" for a package name, "HDFCBK" for "AD-HDFCBK". */
         fun senderName(sender: String) = NotificationParser.APPS[sender] ?: Banks.clean(sender)

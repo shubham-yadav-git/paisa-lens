@@ -1,3 +1,4 @@
+• Payments with no name now show how you paid, like "UPI payment" or "Card payment", instead of "Unknown"
 • Real payments are no longer missed because the SMS also mentions OTPs, offers or due dates
 • Loan offers, prizes, promises and bill receipts no longer count as income
 • Bounced autopay and returned cheques no longer count as money moving

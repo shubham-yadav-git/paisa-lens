@@ -30,6 +30,8 @@ data class TxnView(
     val rollupLast4: String? = accountLast4,
     /** Display name of that account ("Salary account", "HDFC ••1234"), for "How you paid". */
     val accountName: String? = null,
+    /** False when [merchant] only says how the money moved ("UPI payment"): such rows are not one payee. */
+    val named: Boolean = merchant != Categorizer.UNNAMED,
 ) {
     val counts get() = !excluded && !notMine && kind != Kind.FAILED
 
@@ -161,7 +163,7 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
     /** Subscriptions and other regular payments: same merchant, similar amount, steady interval. */
     fun recurring(txns: List<TxnView>): List<Recurring> {
         val out = mutableListOf<Recurring>()
-        txns.filter { it.isSpend && it.merchant != "Unknown" }.groupBy { Similarity.key(it.merchant) }.forEach { (_, list) ->
+        txns.filter { it.isSpend && it.named }.groupBy { Similarity.key(it.merchant) }.forEach { (_, list) ->
             val sorted = list.sortedBy { it.timestamp }
             if (sorted.size < 2) return@forEach
             val median = sorted.map { it.amountPaise }.sorted()[sorted.size / 2]
@@ -211,7 +213,8 @@ class Insights(private val zone: ZoneId = ZoneId.systemDefault()) {
                 }
             }
         }
-        cur.topMerchants.firstOrNull()?.let { (m, amt) ->
+        val named = cur.spendRows.filter { it.named }.mapTo(HashSet()) { it.merchant }
+        cur.topMerchants.firstOrNull { it.first in named }?.let { (m, amt) ->
             if (cur.spentPaise > 0) out += Insight("🏪", "Top merchant: $m", "${Amounts.format(amt)}, ${(amt * 100 / cur.spentPaise)}% of this month's spending.", cur.merchantDrill(m))
         }
         val subs = recurring(txns)

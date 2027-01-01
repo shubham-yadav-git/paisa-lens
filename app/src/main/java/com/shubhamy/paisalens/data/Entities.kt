@@ -29,10 +29,13 @@ data class TxnEntity(
     val offsetOfId: Long? = null,
     val note: String? = null,
 ) {
+    /** The payee, or how the money moved when no message named one ([Categorizer.title]). */
+    val title get() = Categorizer.title(counterparty, channel, kind, direction)
+
     /** [book] marks not-mine rows (left out of every total), rolls linked cards up to their account and names the account. */
-    fun toView(book: AccountBook) = TxnView(id, amountPaise, direction, kind, category, Categorizer.displayName(counterparty), timestamp, channel, timeKnown, excluded,
+    fun toView(book: AccountBook) = TxnView(id, amountPaise, direction, kind, category, title, timestamp, channel, timeKnown, excluded,
         accountLast4, counterparty, notMine = book.isNotMine(accountLast4), rollupLast4 = book.rootLast4(accountLast4),
-        accountName = accountLast4?.let { book.shortName(it) })
+        accountName = accountLast4?.let { book.shortName(it) }, named = !counterparty.isNullOrBlank())
 }
 
 /** One raw observation (SMS, notification, statement row, order). */

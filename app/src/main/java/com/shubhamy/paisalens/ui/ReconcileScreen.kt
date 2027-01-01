@@ -114,7 +114,7 @@ fun ReconcileScreen(vm: AppViewModel, o: Overlay.Reconcile, open: (Overlay) -> U
                 Text("Kept as they are: ${r.keptNotOnStatement.size}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
                 r.keptNotOnStatement.mapNotNull { byId[it] }.forEach { t ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${Categorizer.displayName(t.counterparty)} · ${Amounts.format(t.amountPaise)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text("${t.title} · ${Amounts.format(t.amountPaise)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         TextButton(onClick = { vm.unkeep(t.id) }) { Text("Undo") }
                     }
                 }
@@ -299,7 +299,7 @@ private fun MoveDialog(t: TxnEntity, choices: List<Account>, onDismiss: () -> Un
         title = { Text("Move to which account?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("${Categorizer.displayName(t.counterparty)} · ${Amounts.format(t.amountPaise)}", style = MaterialTheme.typography.bodySmall)
+                Text("${t.title} · ${Amounts.format(t.amountPaise)}", style = MaterialTheme.typography.bodySmall)
                 if (choices.isEmpty()) Text("No other accounts yet. Add one in My accounts.", style = MaterialTheme.typography.bodySmall)
                 choices.forEach { a ->
                     ListItem(headlineContent = { Text(a.fullName) }, supportingContent = { Text(a.type.label) }, modifier = Modifier.clickable { onPick(a.last4) })
