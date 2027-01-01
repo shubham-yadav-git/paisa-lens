@@ -213,7 +213,8 @@ object SmsParser {
         }
 
         val channel = when {
-            lower.contains("upi") || Regex("""[\w.\-]+@[a-z]+\b""").containsMatchIn(lower) -> Channel.UPI
+            // "care@bank.com" in a footer is an email address, not a UPI ID.
+            lower.contains("upi") || Regex("""[\w.\-]+@[a-z]+\b(?!\.[a-z])""").containsMatchIn(lower) -> Channel.UPI
             lower.contains("card") -> Channel.CARD
             kind == Kind.CASH_WITHDRAWAL -> Channel.ATM
             Regex("""\b(neft|imps|rtgs|net ?banking)\b""").containsMatchIn(lower) -> Channel.NETBANKING

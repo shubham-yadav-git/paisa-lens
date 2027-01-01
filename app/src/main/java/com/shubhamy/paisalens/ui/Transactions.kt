@@ -47,7 +47,7 @@ fun TransactionsScreen(vm: AppViewModel, open: (Long) -> Unit) {
     val list = remember(all, query, filter) {
         all.filter { t ->
             (filter == null || t.category == filter) &&
-                (query.isBlank() || Categorizer.displayName(t.counterparty).contains(query, true) || t.counterparty?.contains(query, true) == true ||
+                (query.isBlank() || t.title.contains(query, true) || t.counterparty?.contains(query, true) == true ||
                     Amounts.format(t.amountPaise).contains(query) || t.note?.contains(query, true) == true)
         }
     }
@@ -145,7 +145,7 @@ fun TxnRow(t: TxnEntity, selected: Boolean? = null, onLongClick: (() -> Unit)? =
         },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(Categorizer.displayName(t.counterparty), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (aiRead) AiBadge(Modifier.padding(start = 6.dp))
             }
         },
@@ -324,7 +324,7 @@ fun TxnDetailScreen(vm: AppViewModel, id: Long, open: (Overlay) -> Unit, close: 
             CategoryDot(txn.category)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(Categorizer.displayName(txn.counterparty), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(txn.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(Instant.ofEpochMilli(txn.timestamp).atZone(ZoneId.systemDefault()).let { it.format(DAY_FMT) + if (txn.timeKnown) " · " + it.format(TIME_FMT) else "" },
                     style = MaterialTheme.typography.bodySmall)
             }

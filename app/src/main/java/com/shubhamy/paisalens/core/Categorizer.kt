@@ -106,10 +106,32 @@ object Categorizer {
         return Category.OTHER to Why.UNKNOWN
     }
 
+    /** Shown when a payment has neither a name nor a known type. */
+    const val UNNAMED = "Unknown"
+
+    /**
+     * What a transaction is called on screen: the payee, or without one how the money moved ("UPI payment").
+     * For display only. Never save it as the counterparty: matching and categories rely on that being empty.
+     */
+    fun title(counterparty: String?, channel: Channel, kind: Kind, direction: Direction): String {
+        if (!counterparty.isNullOrBlank()) return displayName(counterparty)
+        // The kind first: a cash withdrawal's message often says "card" too.
+        if (kind != Kind.PAYMENT && kind != Kind.FAILED) return kind.label
+        val out = direction == Direction.DEBIT
+        return when (channel) {
+            Channel.UPI -> if (out) "UPI payment" else "UPI received"
+            Channel.CARD -> if (out) "Card payment" else "Card credit"
+            Channel.NETBANKING -> if (out) "Bank transfer" else "Bank transfer received"
+            Channel.WALLET -> if (out) "Wallet payment" else "Wallet credit"
+            Channel.ATM -> if (out) "ATM withdrawal" else "ATM deposit"
+            Channel.OTHER -> UNNAMED
+        }
+    }
+
     /** Human-friendly merchant label: "swiggy8@ybl" -> "Swiggy", "AMAZON PAY INDIA" -> "Amazon Pay India". */
     fun displayName(counterparty: String?): String {
         val n = counterparty?.trim().orEmpty()
-        if (n.isEmpty()) return "Unknown"
+        if (n.isEmpty()) return UNNAMED
         val base = if ('@' in n) n.substringBefore('@').replace(Regex("""\d+$"""), "").replace(Regex("""[._]"""), " ") else n
         if (base.isBlank()) return n
         return base.trim().split(Regex("""\s+""")).joinToString(" ") { w ->

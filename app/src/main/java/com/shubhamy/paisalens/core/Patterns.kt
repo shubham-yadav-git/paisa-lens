@@ -122,10 +122,10 @@ class Patterns(private val zone: ZoneId = ZoneId.systemDefault()) {
             }
             CategoryShare(c, v, (v * 100 / gross).toInt(), change, range(c.label).copy(category = c).copy(basis = Basis.SPEND))
         }
-        val merchants = spends.filter { it.merchant != "Unknown" }.groupBy { Similarity.key(it.merchant) }.map { (key, list) ->
+        val merchants = spends.filter { it.named }.groupBy { Similarity.key(it.merchant) }.map { (key, list) ->
             val total = list.sumOf { it.amountPaise }
             val name = list.groupingBy { it.merchant }.eachCount().maxBy { it.value }.key
-            // By ids: the group leaves out "Unknown", whose key another name could share.
+            // By ids: the group leaves out rows with no payee name, whose key another name could share.
             MerchantStat(name, total, list.size, total / list.size,
                 range(name, "${list.size} payment${if (list.size > 1) "s" else ""} · about ${Amounts.format(total / list.size)} each · $rangeText")
                     .copy(merchantKey = key, ids = list.mapTo(HashSet()) { it.id }).copy(basis = Basis.SPEND))

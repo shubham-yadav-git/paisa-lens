@@ -78,7 +78,7 @@ object Upcoming {
      */
     internal fun latestOccurrence(r: Recurring, txns: List<TxnView>): Triple<Long, Long?, Long> {
         val key = Similarity.key(r.merchant)
-        val same = txns.filter { it.isSpend && Similarity.key(it.merchant) == key }.sortedBy { it.timestamp }
+        val same = txns.filter { it.isSpend && it.named && Similarity.key(it.merchant) == key }.sortedBy { it.timestamp }
         // The occurrences recurring() counted: within 10% of the typical amount.
         val similar = same.filter { it.timestamp <= r.lastTimestamp && abs(it.amountPaise - r.typicalPaise) <= r.typicalPaise / 10 }
         val tolerance = if (r.intervalDays <= 14) 1.5 else r.intervalDays * 0.2
